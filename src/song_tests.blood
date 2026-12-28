@@ -1,0 +1,110 @@
+/// The sequencer and its two channels, without PipeWire or a window.
+namespace daw.song
+
+priv fn synth() -> audio.AnalogPolySynth { audio.AnalogPolySynth.new(audio.AnalogPatch.moog_lead_or_bass(), 7) }
+
+/// Plays `notes` for `total` frames in cycles of `block`.
+priv fn play(notes: Vec<Note>, loop_ticks: u64, total: u64, block: u64) -> Vec<f32> {
+    let s = Song.new(notes, loop_ticks)
+    let y = synth()
+    let out: Vec<f32> = Vec.filled(total * 2, 0.0)
+    s.apply(mut y, .Play)
+    let at: u64 = 0
+    while at < total {
+        let n = std.num.min(block, total - at)
+        s.render(mut y, mut out[at * 2..(at + n) * 2], n)
+        at += n
+    }
+    out
+}
+
+test "a note starts on its sample, and the cycle size does not change the sound" {
+    let notes: Vec<Note> = [Note { start: 100, len: 200, pitch: 60 }, Note { start: 150, len: 90, pitch: 67 }, Note { start: 240, len: 50, pitch: 67 }]
+    let a = play(notes, 960, 30000, 128)
+    let first: u64 = 0
+    while first < a.len() && a[first] == 0.0 { first += 1 }
+    // 100 ticks are 2500 frames at 120 bpm; the attack may start from exact silence.
+    assert first / 2 >= 2500 && first / 2 < 2510
+    assert a == play(notes, 960, 30000, 100)
+    assert a == play(notes, 960, 30000, 1024)
+}
+
+test "the loop repeats and nothing hangs after stopping" {
+    let s = Song.new([Note { start: 0, len: 400, pitch: 60 }], 480)
+    let y = synth()
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    s.apply(mut y, .Play)
+    let held: u64 = 0
+    let was = false
+    // 480 ticks are 12000 frames: ten loops.
+    for _ in 0..938u64 {
+        s.render(mut y, mut mix, 128)
+        let on = s.left[60] > 0
+        if on && !was { held += 1 }
+        was = on
+    }
+    assert held == 11
+    assert s.pos() == 938 * 128 % 12000
+    s.apply(mut y, .Stop)
+    for _ in 0..4000u64 { s.render(mut y, mut mix, 128) }
+    assert y.active_voices() == 0
+}
+
+test "removing a sounding note releases it" {
+    let s = Song.new([Note { start: 0, len: 900, pitch: 60 }], 960)
+    let y = synth()
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    s.apply(mut y, .Play)
+    s.render(mut y, mut mix, 128)
+    assert s.left[60] > 0
+    s.apply(mut y, .Set { slot: 0, note: Note { start: 0, len: 0, pitch: 0 } })
+    assert s.left[60] == 0
+}
+
+test "commands come out as they went in, and a full queue says so" {
+    let l = Link.new(48000)
+    let c: Cmd = .Set { slot: 1234, note: Note { start: 245_000, len: 77, pitch: 101, vel: 33 } }
+    // Enough rounds to wrap around the queue.
+    for _ in 0..3000u64 {
+        assert l.push(c) && l.push(.Play) && l.push(.Seek { tick: 9 })
+        assert l.push(.Preview { pitch: 90, vel: 12 })
+        assert l.pop() == .Some(c) && l.pop() == .Some(.Play) && l.pop() == .Some(.Seek { tick: 9 })
+        assert l.pop() == .Some(.Preview { pitch: 90, vel: 12 })
+    }
+    assert l.pop() is .None
+    for _ in 0..QUEUE { assert l.push(.Stop) }
+    assert !l.push(.Stop)
+}
+
+test "the playhead shows what is heard, not what is computed" {
+    let l = Link.new(48000)
+    // 25 frames per tick. Nothing heard yet: it waits.
+    l.publish(true, 0, 0, 1_000_000, 128)
+    assert l.heard(1_000_000) == .Some(0.0)
+    // 2628 computed, 128 on their way, and 10 ms gone.
+    l.publish(true, 0, 2628, 1_000_000, 128)
+    let .Some(t) = l.heard(11_000_000) else { assert false; return }
+    assert (t - 119.2).abs() < 0.01
+    // Just after the loop wraps, what is heard is still its end.
+    l.publish(true, 0, 48_028, 1_000_000, 128)
+    let .Some(e) = l.heard(1_000_000) else { assert false; return }
+    assert (e - 1916.0).abs() < 0.01
+}
+
+test "stretching a sounding note keeps it, and a preview ends by itself" {
+    let n = Note { start: 0, len: 100, pitch: 60 }
+    let s = Song.new([n], 960)
+    let y = synth()
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    s.apply(mut y, .Play)
+    s.render(mut y, mut mix, 128)
+    s.apply(mut y, .Set { slot: 0, note: Note { len: 200, ..n } })
+    assert s.left[60] == 5000 - 128 + 1
+    s.apply(mut y, .Stop)
+    let at = s.pos()
+    s.apply(mut y, .Preview { pitch: 64, vel: 90 })
+    s.render(mut y, mut mix, 128)
+    assert s.left[64] > 0
+    for _ in 0..75u64 { s.render(mut y, mut mix, 128) }
+    assert s.left[64] == 0 && s.pos() == at
+}

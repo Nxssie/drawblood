@@ -1,0 +1,43 @@
+/// `daw` opens the piano roll with 2,000 notes, `daw empty` with none and `daw sync` with one per beat. `daw probe` measures the audio output alone, and
+/// `daw bench SECONDS NOTES [SINK]` the drawing, playing on SINK too if there is one.
+namespace daw
+
+priv const QUANTUM: u32 = 128
+
+priv fn app(move r: daw.roll.Roll, secs: u64, sink: str) -> u8 needs { std.sys.Stdio, ui.WindowHost, daw.pw.Client, std.Unsafe } fails { std.sys.IoError } {
+    let notes = r.notes.len()
+    let b = daw.win.Bench.new(secs)
+    let song = daw.song.Song.new(r.notes, r.loop_ticks.to_u64())
+    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, 0.5, song), QUANTUM, sink)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("could not open the audio output: ${e}")
+            return 1
+        }
+    }
+    defer out.close()
+    if secs > 0 && !sink.is_empty() { daw.roll.play(mut r) }
+    let code = daw.win.run(mut r, mut b, out.link)
+    if secs > 0 {
+        std.sys.Stdio.write_out(b.report(notes))?
+        let line = out.stats.with() { s => daw.probe.report(s, secs) }
+        std.sys.Stdio.write_out(line)?
+    }
+    code
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == "probe" {
+        return provide { daw.pw.Client, std.Unsafe } { daw.probe.run(args[1..args.len()])? }
+    }
+    let secs: u64 = 0
+    let sink = ""
+    let r = if args.len() > 2 && args[0] == "bench" {
+        secs = std.num.parse_u64(args[1])?
+        if args.len() > 3 { sink = args[3].clone() }
+        daw.roll.Roll.demo(std.num.parse_u64(args[2])?)
+    } else if args.len() > 0 && args[0] == "sync" { daw.roll.Roll.beats() }
+    else if args.len() > 0 && args[0] == "empty" { daw.roll.Roll {} }
+    else { daw.roll.Roll.demo(2000) }
+    provide { ui.WindowHost, daw.pw.Client, std.Unsafe } { app(move r, secs, sink)? }
+}

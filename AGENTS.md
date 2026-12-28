@@ -1,0 +1,63 @@
+# blood-daw
+
+DAW nativo para Linux escrito en Blood. Nombre provisional.
+
+## Por qué
+
+- REAPER: la UI no gusta. Bitwig: no se quiere una UI sobre la JVM (su motor de audio sí es C++).
+- FL Studio y Ableton no funcionan bien en Linux.
+- El diferencial es la UI, no el motor. Referencia: el piano roll de FL Studio.
+- Blood es una decisión tomada, aunque sea pre-alpha. "Puro Blood" salvo el FFI imprescindible.
+
+## Primer experimento: piano roll
+
+Alcance:
+- Dibujar, mover y estirar notas, con zoom y scroll fluidos.
+- Un solo sinte de `pkg/audio` en bucle por PipeWire, con el playhead sincronizado.
+
+Pasa si, mientras se edita:
+- La UI va a la tasa de refresco del monitor con unas 2.000 notas en pantalla.
+- No hay xruns durante 10 minutos con buffer de 128 samples a 48 kHz (unos 2,7 ms).
+
+Fuera por ahora: plugins, mixer y guardar proyectos. Después: hosting CLAP.
+
+## Lo que se sabe (leído en la documentación, sin probar)
+
+- `pkg/audio`: DSP, sintes y WAV en memoria, sin allocs en caliente. Su README no menciona salida a un dispositivo; habrá que hacerla por FFI.
+- `pkg/ui`: ventanas nativas por GPU y `v.canvas`. En Linux necesita `wgpu-native` v29 y un wrapper de Clang (ver su README).
+- FFI: `extern service` para importar C, `@c_fn` para callbacks (`blood guide ffi`).
+- `@budget(max_heap_allocs: 0)` en wrappers de test comprueba que el código de audio no aloca.
+
+## Lo comprobado en este equipo (2026-12-28)
+
+- `src/daw.blood` abre una ventana Wayland y dibuja con Vulkan. `daw probe tone|mono|strings SEGUNDOS GANANCIA QUANTUM [SINK]` mide el audio sin ventana.
+- Audio por `pw_stream` sin C propio (`src/pipewire.blood`, `src/output.blood`). `pw_filter` funciona, pero WirePlumber no lo enlaza solo.
+- El estado del callback vive en una caja compartida de `std.hot`; solo la toma el hilo de audio. Con la interfaz se comparten atómicos.
+- Solo `daw.main` puede abrir `std.Unsafe`: los programas de prueba son subcomandos.
+- `AnalogPolySynth` con 8 notas gasta de media unos 0,5 ms (`mono`) o 1,1 ms (`strings`) de los 2,7 ms del ciclo. Ni `--opt 3`, ni LTO, ni `BLOOD_CPU=native` lo bajan.
+
+- 10 minutos a 128 samples por la salida de la placa, con el parche `strings`: 0 ciclos tarde, perdidos o con huecos (`daw probe`).
+- El reloj de animación de `pkg/ui` en Linux va a 120 Hz. `src/window.blood` tiene un bucle propio que no lo usa: 143 fps en el monitor de 144 Hz.
+- Las notas se pintan con `v.paint_rect` en un solo nodo. `daw bench SEGUNDOS NOTAS`: preparar un frame cuesta unos 0,4 ms con 2.000 notas y 1,7 ms con 10.000.
+- `src/song.blood`: secuenciador del hilo de audio (con su propia copia de las notas), cola sin bloqueos de la interfaz al audio y reloj del audio a la interfaz. Hoy el bucle es de 8 compases a 120 bpm fijos.
+- `daw bench SEGUNDOS NOTAS SINK` mide dibujo y audio a la vez: 143 fps y 0 xruns en 20 s, y el bucle repite con 0 ms de desfase.
+- Prueba final (2026-12-28), 10 minutos con 2.000 notas a la vista, bucle sonando y edición automática por la salida de la placa: 143 fps, 4 frames lentos de 86.383 (el peor, 83 ms, sin explicar) y 0 xruns en 225.398 ciclos.
+- Los fps siguen al monitor donde está la ventana: en DP-2 (60 Hz) da 60. Para medir, que esté en DP-1.
+- `src/edit.blood`: edición con el ratón. Las notas se cambian solo con `Roll.set`, que también avisa al audio. Una nota conserva su hueco (`slot`); borrar deja `len` a 0 y el hueco se reutiliza.
+- `daw sync` abre una nota por negra para juzgar la sincronía y `daw empty` abre vacío.
+- En `pkg/ui`, lee el tamaño de la ventana con `v.width()` y `v.height()`. Con `v.vp()` no se repinta al redimensionar.
+
+## Entorno (2026-12-28)
+
+- Blood 0.0.25, Clang 23.1.7, PipeWire 1.6.12 con cabeceras de desarrollo.
+- Están las dependencias de Wayland, XCB, xkbcommon, FreeType, HarfBuzz y Fontconfig.
+- `wgpu-native` 29.0.1.1 instalado desde AUR en `/usr`. El wrapper de Clang del README de `pkg/ui` no vale para un proyecto externo.
+- Si se instala una cabecera que `pkg/ui` detecta con `__has_include`, Blood puede reutilizar el `.o` viejo: borra `k2-objects` de este proyecto en `~/.cache/blood/v1/ws/`.
+- Hay una carpeta `~/Projects/oss/blood-lang`, sin revisar.
+
+## Reglas
+
+- Usa la skill `blood` antes de tocar `.blood`.
+- El callback de audio no aloca, no bloquea y no hace I/O.
+- Pregunta antes de instalar paquetes del sistema.
+- El brainstorming va en `~/Projects/scratch`; aquí solo el proyecto.

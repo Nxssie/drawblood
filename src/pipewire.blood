@@ -1,0 +1,101 @@
+/// The part of PipeWire's C API that audio output needs, with no C source of our own. The structs
+/// mirror PipeWire 1.6.12's headers.
+namespace daw.pw
+
+@repr(transparent) @derive(Copy)
+pub struct Loop { priv raw: u64 }
+@repr(transparent) @derive(Copy)
+pub struct ThreadLoop { priv raw: u64 }
+@repr(transparent) @derive(Copy)
+pub struct Stream { priv raw: u64 }
+@repr(transparent) @derive(Copy)
+pub struct Props { priv raw: u64 }
+
+pub const DIRECTION_OUTPUT: u32 = 1
+pub const ID_ANY: u32 = 0xffff_ffff
+/// `AUTOCONNECT | MAP_BUFFERS | RT_PROCESS`
+pub const STREAM_FLAGS: u32 = 21
+
+/// `struct pw_stream_events`, version 2. PipeWire keeps the pointer, so the table must outlive
+/// the stream. Slots that are never set stay null.
+@repr(C)
+pub struct StreamEvents {
+    version: u32 = 2
+    destroy: std.ffi.CFn<u64> = std.ffi.CFn.null()
+    state_changed: std.ffi.CFn<u64> = std.ffi.CFn.null()
+    control_info: std.ffi.CFn<u64> = std.ffi.CFn.null()
+    io_changed: std.ffi.CFn<u64> = std.ffi.CFn.null()
+    param_changed: std.ffi.CFn<u64> = std.ffi.CFn.null()
+    add_buffer: std.ffi.CFn<u64> = std.ffi.CFn.null()
+    remove_buffer: std.ffi.CFn<u64> = std.ffi.CFn.null()
+    process: std.ffi.CFn<fn(u64) -> ()>
+    drained: std.ffi.CFn<u64> = std.ffi.CFn.null()
+    command: std.ffi.CFn<u64> = std.ffi.CFn.null()
+    trigger_done: std.ffi.CFn<u64> = std.ffi.CFn.null()
+}
+
+/// `struct pw_buffer`
+@repr(C) @derive(Copy)
+pub struct Buffer { buffer: std.ffi.Ptr<SpaBuffer>, user_data: u64, size: u64, requested: u64, time: u64 }
+
+/// `struct spa_buffer`
+@repr(C) @derive(Copy)
+pub struct SpaBuffer { n_metas: u32, n_datas: u32, metas: u64, datas: std.ffi.Ptr<SpaData> }
+
+/// `struct spa_data`
+@repr(C) @derive(Copy)
+pub struct SpaData {
+    kind: u32, flags: u32, fd: i64, mapoffset: u32, maxsize: u32
+    data: std.ffi.MutPtr<f32>
+    chunk: std.ffi.MutPtr<SpaChunk>
+}
+
+/// `struct spa_chunk`
+@repr(C) @derive(Copy)
+pub struct SpaChunk { offset: u32, size: u32, stride: i32, flags: i32 }
+
+/// `struct pw_time`. `ticks` is the driver's clock and `delay` the samples still to be heard,
+/// both in units of `num / denom` seconds.
+@repr(C) @derive(Copy)
+pub struct Time {
+    now: i64 = 0, num: u32 = 0, denom: u32 = 0, ticks: u64 = 0, delay: i64 = 0
+    queued: u64 = 0, buffered: u64 = 0, queued_buffers: u32 = 0, avail_buffers: u32 = 0, size: u64 = 0
+}
+
+pub const TIME_SIZE: u64 = 64
+
+/// The `spa_pod` for "interleaved stereo f32 at 48 kHz", as `spa_format_audio_raw_build` lays it out.
+pub const STEREO_F32_48K: [u32; 42] = [
+    0xa0, 0xf, 0x40003, 3 // object of 160 bytes: Format, EnumFormat
+    1, 0, 4, 3, 1, 0 // mediaType = audio
+    2, 0, 4, 3, 1, 0 // mediaSubtype = raw
+    0x10001, 0, 4, 3, 0x11b, 0 // format = F32 LE
+    0x10003, 0, 4, 4, 48000, 0 // rate
+    0x10004, 0, 4, 4, 2, 0 // channels
+    0x10005, 0, 16, 13, 4, 3, 3, 4 // position = FL, FR
+]
+
+/// Called from the thread that owns the output.
+pub extern service Client {
+    fn init(argc: u64, argv: u64) = "pw_init"
+    fn loop_new(name: std.ffi.CStr, props: u64) -> Option<ThreadLoop> = "pw_thread_loop_new"
+    fn loop_get(l: ThreadLoop) -> Loop = "pw_thread_loop_get_loop"
+    fn loop_start(l: ThreadLoop) -> i32 = "pw_thread_loop_start"
+    fn loop_stop(l: ThreadLoop) = "pw_thread_loop_stop"
+    fn loop_destroy(l: ThreadLoop) = "pw_thread_loop_destroy"
+    fn props(args: std.ffi.CStr) -> Option<Props> = "pw_properties_new_string"
+    fn stream_new(l: Loop, name: std.ffi.CStr, move props: Option<Props>, @ptr events: [StreamEvents], data: u64) -> Option<Stream> = "pw_stream_new_simple"
+    fn stream_destroy(s: Stream) = "pw_stream_destroy"
+    fn connect(s: Stream, dir: u32, target: u32, flags: u32, @ptr params: [std.ffi.MutPtr<u32>], n: u32) -> i32 = "pw_stream_connect"
+    /// The address of `daw.out`'s realtime callback.
+    @c_symbol("daw_audio_process") fn on_process() -> std.ffi.CFn<fn(u64) -> ()>
+    fn malloc(n: u64) -> Option<std.ffi.MutPtr<u32>> = "malloc"
+    fn free(p: std.ffi.MutPtr<u32>) = "free"
+}
+
+/// Called from the realtime thread: only functions PipeWire marks RT safe.
+pub extern service Rt {
+    fn dequeue(s: Stream) -> Option<std.ffi.MutPtr<Buffer>> = "pw_stream_dequeue_buffer"
+    fn queue(s: Stream, b: std.ffi.MutPtr<Buffer>) -> i32 = "pw_stream_queue_buffer"
+    fn time(s: Stream, mut t: Time, size: u64) -> i32 = "pw_stream_get_time_n"
+}

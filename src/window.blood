@@ -1,0 +1,138 @@
+/// The window's own loop. `ui`'s animation clock on Linux ticks at 120 Hz, so while something
+/// moves this loop never waits for it: `present` already waits for the monitor.
+namespace daw.win
+
+/// Times in nanoseconds, one entry per frame shown. With `secs` at 0 nothing is measured.
+pub struct Bench {
+    secs: u64
+    every: Vec<u64>
+    cpu: Vec<u64>
+    frame: u64 = 0
+    /// The note the fake mouse is busy with, and how many it has finished with.
+    slot: u64 = 0
+    edits: u64 = 0
+}
+
+pub fn Bench.new(secs: u64) -> Bench {
+    Bench { secs, every: Vec.with_capacity(secs * 400), cpu: Vec.with_capacity(secs * 400) }
+}
+
+/// Moves the camera as a restless user would, with every note in view for most of the time.
+fn shake(mut r: daw.roll.Roll, t: f32, w: f32, h: f32) {
+    let all = (w - daw.roll.KEYS_W) / (64.0 * daw.roll.BAR)
+    r.cam.per_tick = all * (1.0 + 0.04 * std.f32.sin(t * 3.0))
+    r.cam.row = h / 60.0 * (1.0 + 0.04 * std.f32.sin(t * 2.0))
+    r.cam.x = 0.0
+    r.cam.y = 38.0 + 2.0 * std.f32.sin(t * 5.0)
+}
+
+/// Edits like a very fast user, through the same code as the mouse: once every 40 frames it
+/// draws a note inside the loop and drags it, stretches it and erases it.
+fn edit(mut r: daw.roll.Roll, mut m: Bench, h: f32) {
+    let step = m.frame % 40
+    let n = m.frame / 40
+    m.frame += 1
+    let x = daw.roll.KEYS_W + 2.0 + (n * 37 % 120).to_f32()
+    let y = h * (0.2 + (n * 13 % 50).to_f32() / 100.0)
+    let t = step.to_f32()
+    if step == 0 {
+        r.press(x, y, false)
+        if r.edit is .Some(e) { m.slot = e.slot }
+    } else if step < 20 { r.drag(x + t, y + t * 2.0, false) }
+    else if step == 20 || step == 38 { r.edit = .None }
+    else if m.slot < r.notes.len() {
+        let note = r.notes[m.slot]
+        let right = r.cam.x_of((note.start + note.len).to_f32())
+        let mid = r.cam.y_of(note.pitch) + r.cam.row * 0.5
+        if step == 21 { r.press(right - 0.1, mid, false) }
+        else if step < 38 { r.drag(right + 1.0, mid, false) }
+        else {
+            r.erase(right - 0.5, mid)
+            r.edit = .None
+            m.edits += 1
+        }
+    }
+}
+
+/// Hands over what the realtime thread has room for and asks it what is being heard.
+fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32) {
+    let sent = link.with() { l =>
+        let n: u64 = 0
+        while n < r.outbox.len() && l.push(r.outbox[n]) { n += 1 }
+        n
+    }
+    if sent > 0 { r.outbox.drop_front(sent) }
+    let now = std.perf.now_ns()
+    let heard = link.with() { l => l.heard(now) }
+    if r.playing && heard is .Some(tick) { r.follow(tick, w) }
+}
+
+/// Runs the window until it closes, or for `m.secs` seconds when measuring. Returns 2 if it
+/// could not open.
+pub fn run(mut r: daw.roll.Roll, mut m: Bench, link: std.sync.Shared<daw.song.Link>) -> u8 needs { ui.WindowHost } {
+    let sh = ui.Window.open(1280.0, 800.0, "blood-daw", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let scene = ui.Scene.new<daw.roll.Msg>(1280.0, 800.0)
+    scene.reserve_paint(4096)
+    let ev: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
+    let first = std.perf.now_ns()
+    let last: u64 = 0
+    let cursor: ui.PointerCursor = .Default
+    loop {
+        let start = std.perf.now_ns()
+        let live = m.secs > 0
+        if live {
+            shake(mut r, ((start - first).to_f64() / 1.0e9).to_f32(), scene.slab.v.vw, scene.slab.v.vh)
+            edit(mut r, mut m, scene.slab.v.vh)
+        }
+        sync(mut r, link, scene.slab.v.vw)
+        if live || r.playing { scene.invalidate() }
+        // The window may have grown since the last frame.
+        r.cam.fit(scene.slab.v.vh)
+        let kind = scene.step_host_with(r, mut sh, daw.roll.draw)
+        let built = std.perf.now_ns()
+        let shown = 0u64
+        if !(kind is .Idle) { shown = sh.present(mut scene, kind, live || r.playing || scene.wants_frame()) }
+        if live {
+            let now = std.perf.now_ns()
+            if shown > 0 {
+                // The first second includes opening the window and is not measured.
+                if last != 0 && now - first > 1_000_000_000 {
+                    m.every.push(now - last)
+                    m.cpu.push(built - start)
+                }
+                last = now
+            }
+            if now - first > (m.secs + 1) * 1_000_000_000 { break }
+        }
+        // With the window hidden nothing is shown and `present` may not wait, so this does.
+        let wait: u64 = if live || r.playing { if shown > 0 { 0 } else { 8 } } else if scene.wants_frame_now() { 0 } else { 100 }
+        let open = sh.poll_inputs_with(wait, mut ev, mut scene, mut r, ui.OutlineText {}, daw.roll.draw) { mut r, move msg, move cmds =>
+            daw.roll.update(mut r, msg, mut cmds)
+            move cmds
+        }
+        if !open || scene.quit { break }
+        if !(r.cursor == cursor) {
+            cursor = r.cursor
+            let _ = sh.set_cursor(cursor)
+        }
+    }
+    0
+}
+
+fn us(sorted: Vec<u64>, pct: u64) -> u64 { sorted[(sorted.len() - 1) * pct / 1000] / 1000 }
+
+/// One line for the terminal.
+pub fn Bench.report(mut b: Bench, notes: u64) -> str {
+    if b.every.is_empty() { return "no frames were shown\n" }
+    let total: u64 = 0
+    for x in b.every { total += x }
+    let n = b.every.len()
+    b.every.sort()
+    b.cpu.sort()
+    let mid = b.every[n / 2]
+    let slow: u64 = 0
+    for x in b.every { if x * 2 > mid * 3 { slow += 1 } }
+    "notes=$notes edits=${b.edits} frames=$n fps=${n * 1_000_000_000 / total} interval_us p50=${us(b.every, 500)} p99=${us(b.every, 990)} p99.9=${us(b.every, 999)} max=${us(b.every, 1000)} dropped=$slow | build_us p50=${us(b.cpu, 500)} p99=${us(b.cpu, 990)} max=${us(b.cpu, 1000)}\n"
+}

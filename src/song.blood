@@ -1,0 +1,269 @@
+/// The song as the realtime thread plays it, and the two one-way channels to the window: edits
+/// go in through a lock-free queue and the clock comes out through a sequence lock. The window
+/// may retry a read; the realtime thread never waits for anything.
+namespace daw.song
+
+/// Ticks in a quarter note.
+pub const PPQ: u64 = 960
+pub const BPM: u64 = 120
+/// How many notes a song can hold. The realtime thread scans them all every cycle.
+pub const MAX_NOTES: u64 = 16384
+/// Most notes that can start in one cycle; the synth has 16 voices.
+const MAX_HITS: u64 = 64
+const QUEUE: u64 = 4096
+/// Frames a preview lasts.
+const PREVIEW: u64 = 9600
+
+/// A note, in ticks. `pitch` is a MIDI number. A `len` of 0 marks an empty slot.
+@derive(Copy, Eq, Show)
+pub struct Note { start: u32, len: u32, pitch: u8, vel: u8 = 100 }
+
+@budget(max_heap_allocs: 0)
+pub fn frames_of(tick: u64) -> u64 { tick * 60 * daw.out.RATE.to_u64() / (BPM * PPQ) }
+
+pub fn ticks_of(frame: f64) -> f64 { frame * (BPM * PPQ).to_f64() / (60 * daw.out.RATE.to_u64()).to_f64() }
+
+@derive(Copy, Eq, Show)
+pub enum Cmd {
+    /// Puts `note` in `slot`, replacing what was there.
+    Set { slot: u32, note: Note }
+    Play
+    Stop
+    Seek { tick: u32 }
+    /// Sounds a short note now.
+    Preview { pitch: u8, vel: u8 }
+}
+
+@derive(Copy)
+struct Hit { at: u64, note: Note }
+
+pub struct Song {
+    notes: Vec<Note>
+    /// Length of the loop, which always starts at 0, in frames.
+    loop_len: u64
+    playing: bool = false
+    /// Where playing last started, and the frames played since.
+    origin: u64 = 0
+    played: u64 = 0
+    /// Frames until each pitch is released, or 0 when it is not held.
+    left: [u64; 128] = [0u64; 128]
+    hits: Vec<Hit>
+}
+
+pub fn Song.new(notes: Vec<Note>, loop_ticks: u64) -> Song {
+    let none = Note { start: 0, len: 0, pitch: 0 }
+    let all = Vec.filled(MAX_NOTES, none)
+    for i in 0..std.num.min(notes.len(), MAX_NOTES) { all[i] = notes[i] }
+    Song { notes: all, loop_len: frames_of(loop_ticks), hits: Vec.filled(MAX_HITS, Hit { at: 0, note: none }) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Song.pos(s: Song) -> u64 { (s.origin + s.played) % s.loop_len }
+
+@budget(max_heap_allocs: 0)
+fn Song.release(mut s: Song, mut synth: audio.AnalogPolySynth, pitch: u64) {
+    if s.left[pitch] == 0 { return }
+    s.left[pitch] = 0
+    synth.note_off_midi(pitch.to_f32())
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Song.apply(mut s: Song, mut synth: audio.AnalogPolySynth, c: Cmd) {
+    match c {
+        .Set { slot, note } => {
+            let i = slot.to_u64()
+            if i >= MAX_NOTES { return }
+            let old = s.notes[i]
+            let p = old.pitch.to_u64() % 128
+            let at = s.pos()
+            if s.playing && s.left[p] > 0 && at >= frames_of(old.start.to_u64()) && at < frames_of(old.start.to_u64() + old.len.to_u64()) {
+                // A sounding note that is only stretched goes on to its new end; any other edit
+                // stops it, so it can never hang.
+                let end = frames_of(note.start.to_u64() + note.len.to_u64())
+                if note.pitch == old.pitch && note.start == old.start && end > at { s.left[p] = end - at + 1 }
+                else { s.release(mut synth, p) }
+            }
+            s.notes[i] = note
+        }
+        .Play => s.playing = true
+        .Stop => s.jump(mut synth, s.pos(), false)
+        .Seek { tick } => s.jump(mut synth, frames_of(tick.to_u64()) % s.loop_len, s.playing)
+        .Preview { pitch, vel } => s.start(mut synth, pitch, vel, PREVIEW)
+    }
+}
+
+/// Sounds a note for `frames`, cutting the one that held the same pitch.
+@budget(max_heap_allocs: 0)
+fn Song.start(mut s: Song, mut synth: audio.AnalogPolySynth, pitch: u8, vel: u8, frames: u64) {
+    let p = pitch.to_u64() % 128
+    s.release(mut synth, p)
+    synth.note_on_midi(p.to_f32(), vel.to_f32() / 127.0)
+    // One more than its length: 1 means "release now".
+    s.left[p] = frames + 1
+}
+
+@budget(max_heap_allocs: 0)
+fn Song.jump(mut s: Song, mut synth: audio.AnalogPolySynth, to: u64, playing: bool) {
+    for p in 0..128u64 { s.release(mut synth, p) }
+    s.origin = to
+    s.played = 0
+    s.playing = playing
+}
+
+/// Finds the notes that start in `[from, to)` and leaves them in `s.hits` in order.
+@budget(max_heap_allocs: 0)
+fn Song.collect(mut s: Song, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.notes.len() {
+        let note = s.notes[i]
+        if note.len == 0 { continue }
+        let at = frames_of(note.start.to_u64())
+        if at < from || at >= to || n == MAX_HITS { continue }
+        let k = n
+        while k > 0 && s.hits[k - 1].at > at {
+            s.hits[k] = s.hits[k - 1]
+            k -= 1
+        }
+        s.hits[k] = Hit { at, note }
+        n += 1
+    }
+    n
+}
+
+/// Adds `frames` interleaved stereo frames to `mix`, starting and ending notes on their exact sample.
+@budget(max_heap_allocs: 0)
+pub fn Song.render(mut s: Song, mut synth: audio.AnalogPolySynth, mut mix: [f32], frames: u64) {
+    let done: u64 = 0
+    while done < frames {
+        // One span never crosses the end of the loop. Stopped, only previews sound.
+        let from = s.pos()
+        let span = if s.playing { std.num.min(frames - done, s.loop_len - from) } else { frames - done }
+        let n = if s.playing { s.collect(from, from + span) } else { 0 }
+        let next: u64 = 0
+        let t: u64 = 0
+        while t < span {
+            for p in 0..128u64 {
+                if s.left[p] == 1 { s.release(mut synth, p) }
+            }
+            while next < n && s.hits[next].at == from + t {
+                let note = s.hits[next].note
+                s.start(mut synth, note.pitch, note.vel, frames_of(note.len.to_u64()))
+                next += 1
+            }
+            let step = span - t
+            if next < n { step = std.num.min(step, s.hits[next].at - from - t) }
+            for p in 0..128u64 {
+                if s.left[p] > 1 { step = std.num.min(step, s.left[p] - 1) }
+            }
+            synth.render_stereo_add(mut mix[(done + t) * 2..(done + t + step) * 2], step)
+            for p in 0..128u64 {
+                if s.left[p] > 1 { s.left[p] -= step }
+            }
+            t += step
+        }
+        done += span
+        if s.playing { s.played += span }
+    }
+}
+
+/// What the window and the realtime thread share.
+pub struct Link {
+    /// Two words per command. Only the window moves `tail` and only the realtime thread `head`.
+    words: Vec<std.sync.Atomic<u64>>
+    head: std.sync.Atomic<u64>
+    tail: std.sync.Atomic<u64>
+    /// Odd while the realtime thread is writing the clock below.
+    seq: std.sync.Atomic<u64>
+    playing: std.sync.Atomic<u64>
+    origin: std.sync.Atomic<u64>
+    played: std.sync.Atomic<u64>
+    when: std.sync.Atomic<u64>
+    delay: std.sync.Atomic<u64>
+    loop_len: u64
+}
+
+fn zero() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
+
+/// `loop_len` is in frames.
+pub fn Link.new(loop_len: u64) -> Link {
+    Link {
+        words: Vec.zeroed_atomic_u64(QUEUE * 2), head: zero(), tail: zero(), seq: zero(), playing: zero()
+        origin: zero(), played: zero(), when: zero(), delay: zero(), loop_len
+    }
+}
+
+/// Window side. Returns `false` when the queue is full.
+pub fn Link.push(l: Link, c: Cmd) -> bool {
+    let tail = l.tail.load(.Relaxed)
+    if tail - l.head.load(.Acquire) == QUEUE { return false }
+    let (a, b): (u64, u64) = match c {
+        .Set { slot, note } => (slot.to_u64() << 32 | note.pitch.to_u64() << 16 | note.vel.to_u64() << 8, note.start.to_u64() << 32 | note.len.to_u64())
+        .Play => (1, 0)
+        .Stop => (2, 0)
+        .Seek { tick } => (3, tick.to_u64())
+        .Preview { pitch, vel } => (4, pitch.to_u64() << 8 | vel.to_u64())
+    }
+    let i = tail % QUEUE * 2
+    l.words[i].store(a, .Relaxed)
+    l.words[i + 1].store(b, .Relaxed)
+    l.tail.store(tail + 1, .Release)
+    true
+}
+
+/// Realtime side.
+@budget(max_heap_allocs: 0)
+pub fn Link.pop(l: Link) -> Option<Cmd> {
+    let head = l.head.load(.Relaxed)
+    if head == l.tail.load(.Acquire) { return .None }
+    let i = head % QUEUE * 2
+    let a = l.words[i].load(.Relaxed)
+    let b = l.words[i + 1].load(.Relaxed)
+    l.head.store(head + 1, .Release)
+    .Some(match a & 0xff {
+        0 => .Set {
+            slot: (a >> 32).to_u32()
+            note: Note { start: (b >> 32).to_u32(), len: (b & 0xffff_ffff).to_u32(), pitch: (a >> 16 & 0xff).to_u8(), vel: (a >> 8 & 0xff).to_u8() }
+        }
+        1 => .Play
+        2 => .Stop
+        3 => .Seek { tick: b.to_u32() }
+        _ => .Preview { pitch: (b >> 8).to_u8(), vel: (b & 0xff).to_u8() }
+    })
+}
+
+/// Realtime side: at `when` nanoseconds the next sample to write was `s`'s position, and it will
+/// be heard `delay` frames later.
+@budget(max_heap_allocs: 0)
+pub fn Link.publish(l: Link, playing: bool, origin: u64, played: u64, when: u64, delay: u64) {
+    let _ = l.seq.fetch_add(1, .SeqCst)
+    l.playing.store(if playing { 1 } else { 0 }, .SeqCst)
+    l.origin.store(origin, .SeqCst)
+    l.played.store(played, .SeqCst)
+    l.when.store(when, .SeqCst)
+    l.delay.store(delay, .SeqCst)
+    let _ = l.seq.fetch_add(1, .SeqCst)
+}
+
+/// Window side: the tick being heard at `now`, or nothing if the clock kept changing.
+pub fn Link.heard(l: Link, now: u64) -> Option<f32> {
+    for _ in 0..8u64 {
+        let seq = l.seq.load(.SeqCst)
+        let playing = l.playing.load(.SeqCst) == 1
+        let origin = l.origin.load(.SeqCst)
+        let played = l.played.load(.SeqCst).to_f64()
+        let when = l.when.load(.SeqCst)
+        let delay = l.delay.load(.SeqCst).to_f64()
+        if seq % 2 == 1 || l.seq.load(.SeqCst) != seq { continue }
+        let since = 0.0f64
+        if playing {
+            // Capped, so the line stops if the audio does.
+            let gone = if now > when { std.num.min(now - when, 100_000_000) } else { 0 }
+            // Until the first sample is heard the line waits where it started.
+            since = std.num.max(played + gone.to_f64() * daw.out.RATE.to_f64() / 1.0e9 - delay, 0.0)
+        }
+        let at = origin.to_f64() + since
+        let len = l.loop_len.to_f64()
+        return .Some(ticks_of(at - std.f64.floor(at / len) * len).to_f32())
+    }
+    .None
+}

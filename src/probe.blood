@@ -1,0 +1,37 @@
+/// Measures the audio output: `daw probe tone|mono|strings SECONDS GAIN QUANTUM [SINK]`.
+namespace daw.probe
+
+priv fn load(a: std.sync.Atomic<u64>) -> u64 { a.load(.Relaxed) }
+
+pub fn report(s: daw.out.Stats, at: u64) -> str {
+    let n = std.num.max(load(s.cycles), 1)
+    "t=${at}s cycles=${load(s.cycles)} quantum=${load(s.quantum)} rate=${load(s.rate)} avg_us=${load(s.sum_ns) / n / 1000} max_us=${load(s.max_ns) / 1000} late=${load(s.late)} missed=${load(s.missed)} allocs=${load(s.allocs)} gaps=${load(s.gaps)} delay=${load(s.delay)}\n"
+}
+
+/// `a` is what follows `probe` on the command line.
+pub fn run(a: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.pw.Client, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    if a.len < 4 {
+        std.sys.Stdio.eprintln("usage: daw probe tone|mono|strings SECONDS GAIN QUANTUM [SINK]")
+        return 2
+    }
+    let source: daw.out.Source = if a[0] == "mono" { .Mono } else if a[0] == "strings" { .Strings } else { .Tone }
+    let secs = std.num.parse_u64(a[1])?
+    let gain = std.num.parse_f64(a[2])?.to_f32()
+    let quantum = std.num.parse_u64(a[3])?.to_u32()
+    let sink = if a.len > 4 { a[4].clone() } else { "" }
+    let out = try { daw.out.Output.open(daw.out.Voice.new(source, gain), quantum, sink)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("could not open the audio output: ${e}")
+            return 1
+        }
+    }
+    defer out.close()
+    for t in 1..=secs {
+        std.sys.Clock.sleep(std.time.seconds(1))
+        if t % 10 == 0 || t == secs || t == 1 {
+            let line = out.stats.with() { s => report(s, t) }
+            std.sys.Stdio.write_out(line)?
+        }
+    }
+    0
+}

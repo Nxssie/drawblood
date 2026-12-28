@@ -1,0 +1,45 @@
+/// Everything the realtime callback computes, checked without PipeWire.
+namespace daw.out
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn render_cycles(mut v: Voice, cycles: u64, frames: u64) -> f32 {
+    let peak: f32 = 0.0
+    for _ in 0..cycles {
+        v.render(frames)
+        for i in 0..frames * 2 {
+            assert std.f32.is_finite(v.mix[i])
+            if v.mix[i].abs() > peak { peak = v.mix[i].abs() }
+        }
+    }
+    peak
+}
+
+test "the synth renders two seconds of chords without allocating" {
+    let v = Voice.new(.Strings, 0.2)
+    let peak = render_cycles(mut v, 750, 128)
+    assert peak > 0.001 && peak < 1.0
+    assert v.frame == 96000
+}
+
+test "the tone is 440 Hz whatever the block size" {
+    let v = Voice.new(.Tone, 0.5)
+    let ups: u64 = 0
+    let prev: f32 = 0.0
+    for _ in 0..480u64 {
+        v.render(100)
+        for i in 0..100u64 {
+            if prev <= 0.0 && v.mix[i * 2] > 0.0 { ups += 1 }
+            prev = v.mix[i * 2]
+        }
+    }
+    assert ups >= 439 && ups <= 441
+}
+
+test "C structs have the sizes PipeWire uses" {
+    assert std.mem.size_of<daw.pw.StreamEvents>() == 96
+    assert std.mem.size_of<daw.pw.Buffer>() == 40
+    assert std.mem.size_of<daw.pw.SpaBuffer>() == 24
+    assert std.mem.size_of<daw.pw.SpaData>() == 40
+    assert std.mem.size_of<daw.pw.SpaChunk>() == 16
+    assert std.mem.size_of<daw.pw.Time>() == daw.pw.TIME_SIZE
+}

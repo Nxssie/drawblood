@@ -1,0 +1,145 @@
+/// The camera's arithmetic, and the mouse and keyboard through a window without a screen.
+namespace daw.roll
+
+priv fn near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() < by }
+
+test "zoom keeps what is under the pointer still" {
+    let c = Camera { x: 5000.0, y: 40.0 }
+    let tick = c.tick_at(400.0)
+    c.zoom_x(400.0, 1.7)
+    assert near(c.tick_at(400.0), tick, 0.5)
+    let row = c.y + 300.0 / c.row
+    c.zoom_y(300.0, 1.3, 600.0)
+    assert near(c.y + 300.0 / c.row, row, 0.01)
+}
+
+test "panning stops at the edges" {
+    let c = Camera {}
+    c.pan(-1.0e6, -1.0e6, 700.0)
+    assert c.x == 0.0 && c.y == 0.0
+    c.pan(0.0, 1.0e6, 700.0)
+    assert near(c.y, 128.0 - 700.0 / c.row, 0.01)
+}
+
+test "growing the window leaves no space below the last row" {
+    for row in [4.0f32, 14.0] {
+        let c = Camera { y: 90.0, row }
+        c.fit(400.0)
+        c.fit(1402.0)
+        assert c.y >= 0.0 && c.y_of(0) + c.row >= 1401.9
+    }
+}
+
+/// Sends what the Wayland host sends: positions in 1/16 point and Ctrl as bit 0 of `mods`.
+priv fn send(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut r: Roll, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } {
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: 1000 }
+    let _ = sh.route_event_with(ev, mut w, mut r, draw) { mut r, move msg, move cmds =>
+        update(mut r, msg, mut cmds)
+        move cmds
+    }
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+}
+
+test "wheel, Ctrl and wheel, middle drag and Escape do their jobs" {
+    let r = Roll.demo(200)
+    let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+    provide { ui.WindowHost } {
+        let start = r.cam
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 400 * 16, 300 * 16)
+        // One notch down: the host's sign is the opposite of ours.
+        send(mut sh, mut w, mut r, ui.engine.EV_SCROLL, 0, 0, -24 * 16)
+        assert r.cam.y > start.y && r.cam.x == start.x && r.cam.per_tick == start.per_tick
+        send(mut sh, mut w, mut r, ui.engine.EV_SCROLL, 1, 0, 24 * 16)
+        assert r.cam.per_tick > start.per_tick
+        send(mut sh, mut w, mut r, ui.engine.EV_SCROLL, 2, 0, -24 * 16)
+        let x = r.cam.x
+        assert x > 0.0
+        let middle: u32 = 2 << ui.engine.BUTTON_SHIFT
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, middle, 400 * 16, 300 * 16)
+        assert r.grab is .Some(_)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 350 * 16, 300 * 16)
+        assert r.cam.x > x
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, middle, 350 * 16, 300 * 16)
+        assert r.grab is .None
+        send(mut sh, mut w, mut r, ui.engine.EV_KEY, 0, 27, 0)
+        assert w.quit
+    }
+}
+
+test "growing the window paints the new space" {
+    let r = Roll.demo(200)
+    let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+    provide { ui.WindowHost } {
+        send(mut sh, mut w, mut r, ui.engine.EV_RESIZE, 0, 1920 * 16, 1000 * 16)
+    }
+    let right: f32 = 0.0
+    let bottom: f32 = 0.0
+    for p in w.slab.v.decl.paints {
+        right = std.num.max(right, p.mark.at.right())
+        bottom = std.num.max(bottom, p.mark.at.bottom())
+    }
+    assert right >= 1920.0 && bottom >= 1000.0
+}
+
+test "Space plays and stops, and the view follows the playhead only if it was in view" {
+    let r = Roll.demo(200)
+    let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+    provide { ui.WindowHost } {
+        send(mut sh, mut w, mut r, ui.engine.EV_KEY, 0, 32, 0)
+        assert r.playing
+        send(mut sh, mut w, mut r, ui.engine.EV_KEY, 0, 32, 0)
+        assert !r.playing && r.outbox == [daw.song.Cmd.Play, .Stop]
+    }
+    r.follow(20_000.0, 800.0)
+    assert r.cam.x == 20_000.0
+    r.follow(10.0, 800.0)
+    assert r.cam.x == 10.0
+    r.cam.x = 25_000.0
+    r.follow(20.0, 800.0)
+    assert r.cam.x == 25_000.0
+}
+
+test "the mouse draws, moves, stretches and erases, and the sound gets every change" {
+    // 12 points per sixteenth and 20 per row, from tick 0 and pitch 87.
+    let r = Roll { cam: Camera { x: 0.0, y: 40.0, per_tick: 0.05, row: 20.0 } }
+    let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+    let right: u32 = 1 << ui.engine.BUTTON_SHIFT
+    provide { ui.WindowHost } {
+        // Draws inside the third sixteenth and, without letting go, moves it one right and one down.
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 85 * 16, 70 * 16)
+        assert r.notes == [daw.song.Note { start: 480, len: 960, pitch: 84 }]
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 97 * 16, 90 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 97 * 16, 90 * 16)
+        assert r.notes == [daw.song.Note { start: 720, len: 960, pitch: 83 }]
+        // It spans 92..140. Its edge stretches it by two sixteenths.
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 137 * 16, 90 * 16)
+        assert r.cursor == .ResizeEW
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 137 * 16, 90 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 161 * 16, 90 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 161 * 16, 90 * 16)
+        assert r.notes == [daw.song.Note { start: 720, len: 1440, pitch: 83 }]
+        // A new note takes the last length, and a right drag across both erases them.
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 300 * 16, 90 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 300 * 16, 90 * 16)
+        assert r.notes.len() == 2 && r.notes[1].len == 1440
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, right, 400 * 16, 90 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 70 * 16, 90 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, right, 70 * 16, 90 * 16)
+        assert r.notes[0].len == 0 && r.notes[1].len == 0 && r.edit is .None
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 300 * 16, 90 * 16)
+        assert r.notes.len() == 2
+    }
+    // The realtime thread ends up with the same notes.
+    let s = daw.song.Song.new([], 30720)
+    let y = audio.AnalogPolySynth.new(audio.AnalogPatch.moog_lead_or_bass(), 7)
+    for c in r.outbox { s.apply(mut y, c) }
+    for i in 0..r.notes.len() { assert s.notes[i] == r.notes[i] }
+}
