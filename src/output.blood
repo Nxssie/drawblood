@@ -209,7 +209,7 @@ priv fn connect(s: daw.pw.Stream) needs { daw.pw.Client, std.Unsafe } fails { Er
 /// plays on the default sink; otherwise it is a sink's `node.name`.
 pub fn Output.open(move voice: Voice, quantum: u32, target: str) -> Output needs { daw.pw.Client, std.Unsafe } fails { Error } {
     let to = if target.is_empty() { "" } else { " target.object = \"$target\"" }
-    let args = "{ media.type = Audio media.category = Playback media.role = Production node.name = blood-daw node.latency = $quantum/$RATE node.force-quantum = $quantum$to }"
+    let args = "{ media.type = Audio media.category = Playback media.role = Production node.name = drawblood node.latency = $quantum/$RATE node.force-quantum = $quantum$to }"
     let stats = std.sync.Shared.new(Stats.new())
     let link = std.sync.Shared.new(daw.song.Link.new(voice.song.loop_len))
     let state = match std.hot.try_box_new_shared(RtState { voice, stats: stats.share(), link: link.share() }) {
@@ -230,7 +230,7 @@ pub fn Output.open(move voice: Voice, quantum: u32, target: str) -> Output needs
     let events: Vec<daw.pw.StreamEvents> = [daw.pw.StreamEvents { process: daw.pw.Client.on_process() }]
     let stream = provide { std.mem.Arena } {
         let c = try { std.ffi.CStr.from_str(args)? } catch { std.Malformed { .. } => fail .BadTarget }
-        daw.pw.Client.stream_new(daw.pw.Client.loop_get(thread), c"blood-daw", daw.pw.Client.props(c), events, state) ?? fail .NoStream
+        daw.pw.Client.stream_new(daw.pw.Client.loop_get(thread), c"drawblood", daw.pw.Client.props(c), events, state) ?? fail .NoStream
     }
     errdefer daw.pw.Client.stream_destroy(stream)
     let _ = std.hot.try_with_box_mut<RtState, bool>(state) { mut st =>

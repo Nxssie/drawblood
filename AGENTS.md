@@ -1,6 +1,6 @@
-# blood-daw
+# drawblood
 
-DAW nativo para Linux escrito en Blood. Nombre provisional.
+DAW nativo para Linux escrito en Blood. El paquete y los namespaces siguen siendo `daw`; el binario es `build/drawblood`.
 
 ## Por qué
 
@@ -30,23 +30,23 @@ Fuera por ahora: plugins, mixer y guardar proyectos. Después: hosting CLAP.
 
 ## Lo comprobado en este equipo (2026-12-28)
 
-- `src/daw.blood` abre una ventana Wayland y dibuja con Vulkan. `daw probe tone|mono|strings SEGUNDOS GANANCIA QUANTUM [SINK]` mide el audio sin ventana.
+- `src/daw.blood` abre una ventana Wayland y dibuja con Vulkan. `drawblood probe tone|mono|strings SEGUNDOS GANANCIA QUANTUM [SINK]` mide el audio sin ventana.
 - Audio por `pw_stream` sin C propio (`src/pipewire.blood`, `src/output.blood`). `pw_filter` funciona, pero WirePlumber no lo enlaza solo.
 - El estado del callback vive en una caja compartida de `std.hot`; solo la toma el hilo de audio. Con la interfaz se comparten atómicos.
 - Solo `daw.main` puede abrir `std.Unsafe`: los programas de prueba son subcomandos.
 - `AnalogPolySynth` con 8 notas gasta de media unos 0,5 ms (`mono`) o 1,1 ms (`strings`) de los 2,7 ms del ciclo. Ni `--opt 3`, ni LTO, ni `BLOOD_CPU=native` lo bajan.
 
-- 10 minutos a 128 samples por la salida de la placa, con el parche `strings`: 0 ciclos tarde, perdidos o con huecos (`daw probe`).
+- 10 minutos a 128 samples por la salida de la placa, con el parche `strings`: 0 ciclos tarde, perdidos o con huecos (`drawblood probe`).
 - El reloj de animación de `pkg/ui` en Linux va a 120 Hz. `src/window.blood` tiene un bucle propio que no lo usa: 143 fps en el monitor de 144 Hz.
-- Las notas se pintan con `v.paint_rect` en un solo nodo. `daw bench SEGUNDOS NOTAS`: preparar un frame cuesta unos 0,4 ms con 2.000 notas y 1,7 ms con 10.000.
+- Las notas se pintan con `v.paint_rect` en un solo nodo. `drawblood bench SEGUNDOS NOTAS`: preparar un frame cuesta unos 0,4 ms con 2.000 notas y 1,7 ms con 10.000.
 - `src/song.blood`: secuenciador del hilo de audio (con su propia copia de las notas), cola sin bloqueos de la interfaz al audio y reloj del audio a la interfaz. Hoy el bucle es de 8 compases a 120 bpm fijos.
-- `daw bench SEGUNDOS NOTAS SINK` mide dibujo y audio a la vez: 143 fps y 0 xruns en 20 s, y el bucle repite con 0 ms de desfase.
+- `drawblood bench SEGUNDOS NOTAS SINK` mide dibujo y audio a la vez: 143 fps y 0 xruns en 20 s, y el bucle repite con 0 ms de desfase.
 - Prueba final (2026-12-28), 10 minutos con 2.000 notas a la vista, bucle sonando y edición automática por la salida de la placa: 143 fps, 4 frames lentos de 86.383 (el peor, 83 ms, sin explicar) y 0 xruns en 225.398 ciclos.
-- Para medir sin ruido usa ganancia 0 (`daw bench SEGUNDOS NOTAS SINK 0`). No silencies el stream con `pactl`: WirePlumber lo recuerda y la app se queda muda la próxima vez.
+- Para medir sin ruido usa ganancia 0 (`drawblood bench SEGUNDOS NOTAS SINK 0`). No silencies el stream con `pactl`: WirePlumber lo recuerda y la app se queda muda la próxima vez.
 - Los fps siguen al monitor donde está la ventana: en DP-2 (60 Hz) da 60. Para medir, que esté en DP-1.
 - `src/edit.blood`: edición con el ratón. Las notas se cambian solo con `Roll.set`, que también avisa al audio. Una nota conserva su hueco (`slot`); borrar deja `len` a 0 y el hueco se reutiliza.
 - Deshacer (`Roll.step_back`) va por gestos: todo lo que cambia entre pulsar y soltar el botón es un paso. En Wayland, una letra con Shift llega en mayúscula.
-- `daw sync` abre una nota por negra para juzgar la sincronía y `daw empty` abre vacío.
+- `drawblood sync` abre una nota por negra para juzgar la sincronía y `drawblood empty` abre vacío.
 - En `pkg/ui`, lee el tamaño de la ventana con `v.width()` y `v.height()`. Con `v.vp()` no se repinta al redimensionar.
 
 ## Entorno (2026-12-28)

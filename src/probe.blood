@@ -1,4 +1,4 @@
-/// Measures the audio output: `daw probe tone|mono|strings SECONDS GAIN QUANTUM [SINK]`.
+/// Measures the audio output: `drawblood probe tone|mono|strings SECONDS GAIN QUANTUM [SINK]`.
 namespace daw.probe
 
 priv fn load(a: std.sync.Atomic<u64>) -> u64 { a.load(.Relaxed) }
@@ -11,7 +11,7 @@ pub fn report(s: daw.out.Stats, at: u64) -> str {
 /// `a` is what follows `probe` on the command line.
 pub fn run(a: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.pw.Client, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     if a.len < 4 {
-        std.sys.Stdio.eprintln("usage: daw probe tone|mono|strings SECONDS GAIN QUANTUM [SINK]")
+        std.sys.Stdio.eprintln("usage: drawblood probe tone|mono|strings SECONDS GAIN QUANTUM [SINK]")
         return 2
     }
     let source: daw.out.Source = if a[0] == "mono" { .Mono } else if a[0] == "strings" { .Strings } else { .Tone }

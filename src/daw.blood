@@ -1,5 +1,5 @@
-/// `daw` opens the piano roll with 2,000 notes, `daw empty` with none and `daw sync` with one per beat. `daw probe` measures the audio output alone, and
-/// `daw bench SECONDS NOTES [SINK [GAIN]]` the drawing, playing on SINK too if there is one.
+/// `drawblood` opens the piano roll with 2,000 notes, `drawblood empty` with none and `drawblood sync` with one per beat. `drawblood probe` measures the audio output alone, and
+/// `drawblood bench SECONDS NOTES [SINK [GAIN]]` the drawing, playing on SINK too if there is one.
 namespace daw
 
 priv const QUANTUM: u32 = 128
