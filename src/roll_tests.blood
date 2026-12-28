@@ -143,3 +143,78 @@ test "the mouse draws, moves, stretches and erases, and the sound gets every cha
     for c in r.outbox { s.apply(mut y, c) }
     for i in 0..r.notes.len() { assert s.notes[i] == r.notes[i] }
 }
+
+test "undo takes back whole strokes, redo puts them back, and slots stay sound" {
+    let r = Roll { cam: Camera { x: 0.0, y: 40.0, per_tick: 0.05, row: 20.0 } }
+    let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+    r.press(100.0, 90.0, false)
+    r.drag(160.0, 130.0, false)
+    r.drag(220.0, 170.0, false)
+    r.finish()
+    let first = r.notes[0]
+    r.press(500.0, 90.0, false)
+    r.finish()
+    // One sweep that erases nothing is not a step.
+    r.erase(700.0, 500.0)
+    r.finish()
+    assert r.undo.len() == 2
+    provide { ui.WindowHost } {
+        let z: i32 = 122
+        send(mut sh, mut w, mut r, ui.engine.EV_KEY, 1, z, 0)
+        assert r.notes[1].len == 0 && r.notes[0] == first && r.free == [1u64]
+        send(mut sh, mut w, mut r, ui.engine.EV_KEY, 1, z, 0)
+        assert r.notes[0].len == 0 && r.free.len() == 2
+        send(mut sh, mut w, mut r, ui.engine.EV_KEY, 1, z, 0)
+        send(mut sh, mut w, mut r, ui.engine.EV_KEY, 1 | 2, 90, 0)
+        assert r.notes[0] == first && r.free == [1u64]
+    }
+    // A new stroke forgets what could be redone.
+    r.press(500.0, 300.0, false)
+    r.finish()
+    assert r.redo.is_empty() && r.notes.len() == 2 && r.free.is_empty()
+}
+
+/// Passes the outbox through the real queue, as the window and the realtime thread do.
+priv fn deliver(mut r: Roll, l: daw.song.Link, mut s: daw.song.Song, mut y: audio.AnalogPolySynth) {
+    for c in r.outbox { assert l.push(c) }
+    r.outbox = []
+    loop {
+        let .Some(c) = l.pop() else { break }
+        s.apply(mut y, c)
+    }
+}
+
+priv fn silent(mut s: daw.song.Song, mut y: audio.AnalogPolySynth) -> bool {
+    // Two whole loops after a second for the tails to die.
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    for _ in 0..1000u64 { s.render(mut y, mut mix, 128) }
+    let quiet = true
+    for _ in 0..12000u64 {
+        s.render(mut y, mut mix, 128)
+        if y.active_voices() > 0 { quiet = false }
+    }
+    quiet
+}
+
+test "what undo takes away stops sounding, and what redo brings back sounds" {
+    let r = Roll { cam: Camera { x: 0.0, y: 40.0, per_tick: 0.05, row: 20.0 } }
+    let l = daw.song.Link.new(daw.song.frames_of(30720))
+    let s = daw.song.Song.new(r.notes, 30720)
+    let y = audio.AnalogPolySynth.new(audio.AnalogPatch.moog_lead_or_bass(), 7)
+    daw.roll.play(mut r)
+    r.press(100.0, 90.0, false)
+    r.drag(160.0, 130.0, false)
+    r.finish()
+    deliver(mut r, l, mut s, mut y)
+    assert !silent(mut s, mut y)
+    r.step_back(false)
+    deliver(mut r, l, mut s, mut y)
+    assert s.notes[0] == r.notes[0]
+    assert silent(mut s, mut y)
+    r.step_back(true)
+    deliver(mut r, l, mut s, mut y)
+    assert s.notes[0] == r.notes[0] && s.notes[0].len > 0
+    assert !silent(mut s, mut y)
+}

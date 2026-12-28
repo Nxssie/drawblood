@@ -66,6 +66,10 @@ pub struct Roll {
     edit: Option<Edit> = .None
     /// Slots of erased notes, to use again. The other notes never change slot.
     free: Vec<u64> = []
+    /// What the stroke in progress has changed so far, and the finished ones.
+    stroke: Vec<Before> = []
+    undo: Vec<Vec<Before>> = []
+    redo: Vec<Vec<Before>> = []
     /// Length of the last note touched, which is what a new one gets.
     last_len: u32 = 960
     cursor: ui.PointerCursor = .Default
@@ -117,6 +121,8 @@ pub enum Msg {
     Erase { x: f32, y: f32 }
     Point { x: f32, y: f32, h: f32, exact: bool }
     Release
+    Undo
+    Redo
     PlayStop
     Rewind
     Close
@@ -165,8 +171,10 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Release => {
             r.grab = .None
-            r.edit = .None
+            r.finish()
         }
+        .Undo => r.step_back(false)
+        .Redo => r.step_back(true)
         .PlayStop => play(mut r)
         .Rewind => {
             r.outbox.push(.Seek { tick: 0 })
@@ -245,6 +253,11 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.stack("roll", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v => paint(r, mut v, size.w, size.h) }
     v.on_input() { move e => input(e) }
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Close)
+    v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+    // With Shift, Wayland sends the capital.
+    v.key(ui.KeyIn.Char { ch: 'Z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(ui.KeyIn.Char { ch: 'y' }, ui.Mods { cmd: true }, .Redo)
     v.key(ui.KeyIn.Space, ui.Mods {}, .PlayStop)
     v.key(ui.KeyIn.Home, ui.Mods {}, .Rewind)
 }

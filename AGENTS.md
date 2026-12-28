@@ -42,8 +42,10 @@ Fuera por ahora: plugins, mixer y guardar proyectos. Después: hosting CLAP.
 - `src/song.blood`: secuenciador del hilo de audio (con su propia copia de las notas), cola sin bloqueos de la interfaz al audio y reloj del audio a la interfaz. Hoy el bucle es de 8 compases a 120 bpm fijos.
 - `daw bench SEGUNDOS NOTAS SINK` mide dibujo y audio a la vez: 143 fps y 0 xruns en 20 s, y el bucle repite con 0 ms de desfase.
 - Prueba final (2026-12-28), 10 minutos con 2.000 notas a la vista, bucle sonando y edición automática por la salida de la placa: 143 fps, 4 frames lentos de 86.383 (el peor, 83 ms, sin explicar) y 0 xruns en 225.398 ciclos.
+- Para medir sin ruido usa ganancia 0 (`daw bench SEGUNDOS NOTAS SINK 0`). No silencies el stream con `pactl`: WirePlumber lo recuerda y la app se queda muda la próxima vez.
 - Los fps siguen al monitor donde está la ventana: en DP-2 (60 Hz) da 60. Para medir, que esté en DP-1.
 - `src/edit.blood`: edición con el ratón. Las notas se cambian solo con `Roll.set`, que también avisa al audio. Una nota conserva su hueco (`slot`); borrar deja `len` a 0 y el hueco se reutiliza.
+- Deshacer (`Roll.step_back`) va por gestos: todo lo que cambia entre pulsar y soltar el botón es un paso. En Wayland, una letra con Shift llega en mayúscula.
 - `daw sync` abre una nota por negra para juzgar la sincronía y `daw empty` abre vacío.
 - En `pkg/ui`, lee el tamaño de la ventana con `v.width()` y `v.height()`. Con `v.vp()` no se repinta al redimensionar.
 

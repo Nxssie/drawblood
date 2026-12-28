@@ -37,9 +37,28 @@ pub fn Roll.hit(r: Roll, x: f32, y: f32) -> Option<(u64, bool)> {
     .None
 }
 
-/// The only way to change a note: the realtime thread's copy changes with ours.
+/// A note as it was before a stroke changed it.
+@derive(Copy)
+pub struct Before { slot: u64, note: daw.song.Note }
+
+/// The only way to change a note: the realtime thread's copy, the list of free slots and the
+/// stroke that undo takes back all change with it.
 fn Roll.set(mut r: Roll, slot: u64, n: daw.song.Note) {
-    if r.notes[slot] == n { return }
+    let old = r.notes[slot]
+    if old == n { return }
+    let known = false
+    for b in r.stroke { if b.slot == slot { known = true } }
+    if !known { r.stroke.push(Before { slot, note: old }) }
+    if n.len == 0 { r.free.push(slot) }
+    if old.len == 0 {
+        for i in 0..r.free.len() {
+            if r.free[i] == slot {
+                r.free[i] = r.free[r.free.len() - 1]
+                r.free.truncate(r.free.len() - 1)
+                break
+            }
+        }
+    }
     r.notes[slot] = n
     r.outbox.push(.Set { slot: slot.to_u32(), note: n })
 }
@@ -47,8 +66,24 @@ fn Roll.set(mut r: Roll, slot: u64, n: daw.song.Note) {
 fn Roll.erase_at(mut r: Roll, x: f32, y: f32) {
     if r.hit(x, y) is .Some(h) {
         r.set(h.0, daw.song.Note { start: 0, len: 0, pitch: 0 })
-        r.free.push(h.0)
     }
+}
+
+/// The button went up: everything since it went down is one step of undo.
+pub fn Roll.finish(mut r: Roll) {
+    r.edit = .None
+    if r.stroke.is_empty() { return }
+    r.undo.push(std.mem.take(mut r.stroke))
+    r.redo = []
+}
+
+/// Takes back the last stroke, or with `again` the last one taken back.
+pub fn Roll.step_back(mut r: Roll, again: bool) {
+    if r.edit is .Some(_) { return }
+    let step = if again { r.redo.pop() ?? return } else { r.undo.pop() ?? return }
+    for b in step { r.set(b.slot, b.note) }
+    let other = std.mem.take(mut r.stroke)
+    if again { r.undo.push(move other) } else { r.redo.push(move other) }
 }
 
 /// Lets a stopped song be heard while it is edited.
@@ -72,9 +107,12 @@ pub fn Roll.press(mut r: Roll, x: f32, y: f32, exact: bool) {
     let start = if exact { tick } else { std.f32.floor(tick / SNAP) * SNAP }
     let n = daw.song.Note { start: std.num.max(start, 0.0).to_u32(), len: r.last_len, pitch: (127.0 - row).to_u8() }
     let slot = r.notes.len()
-    if !r.free.is_empty() { slot = r.free.pop() ?? slot }
+    if !r.free.is_empty() { slot = r.free[r.free.len() - 1] }
     else if slot >= daw.song.MAX_NOTES { return }
-    else { r.notes.push(daw.song.Note { start: 0, len: 0, pitch: 0 }) }
+    else {
+        r.notes.push(daw.song.Note { start: 0, len: 0, pitch: 0 })
+        r.free.push(slot)
+    }
     r.set(slot, n)
     r.preview(n)
     r.edit = .Some(Edit { tool: .Move, slot, was: n, tick, row, x, y })
