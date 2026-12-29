@@ -1,0 +1,61 @@
+/// The index against looking at every note.
+namespace daw.song
+
+priv fn next(mut seed: u64) -> u64 {
+    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    seed >> 33
+}
+
+/// The notes that start in `[lo, hi)`, the slow way.
+priv fn naive(p: Part, lo: u64, hi: u64, from: u64, tempo: u64) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for i in 0..MAX_NOTES {
+        let note = p.notes[i]
+        let start = note.start.to_u64()
+        if note.len > 0 && start >= lo && start < hi { out.push(Hit { at: std.num.max(frames_of(start, tempo), from), slot: i, note }) }
+    }
+    out.sort_by() { a, b => if a.at == b.at { a.slot.cmp(b.slot) } else { a.at.cmp(b.at) } }
+    out.truncate(MAX_HITS)
+    out
+}
+
+test "the index finds the same notes as looking at all of them" {
+    let p = Part.new(MAX_NOTES)
+    let seed: u64 = 7
+    let found: u64 = 0
+    let full: u64 = 0
+    for round in 0..400u64 {
+        for _ in 0..60u64 {
+            // Few slots, to change many of them more than once, and starts that share a chain.
+            let slot = next(mut seed) % if round % 2 == 0 { 300 } else { MAX_NOTES }
+            let start = next(mut seed) % 3000 + if next(mut seed) % 8 == 0 { 983_040 } else { 0 }
+            p.put(slot, Note { start: start.to_u32(), len: (next(mut seed) % 4).to_u32(), pitch: 60 })
+        }
+        let lo = next(mut seed) % 3000 + if round % 9 == 0 { 983_040 } else { 0 }
+        let hi = lo + if round % 50 == 0 { 2_000_000 } else { next(mut seed) % 600 }
+        let from = frames_of(lo, 11_111) + next(mut seed) % 40
+        let want = naive(p, lo, hi, from, 11_111)
+        let n = p.collect(lo, hi, from, 11_111)
+        assert n == want.len()
+        assert p.starts(lo, hi) == (n > 0)
+        for i in 0..n { assert p.hits[i].slot == want[i].slot && p.hits[i].at == want[i].at }
+        found += n
+        if n == MAX_HITS { full += 1 }
+    }
+    assert found > 1000 && full > 0
+}
+
+test "the held pitches are found in order" {
+    let p = Part.new(1)
+    assert p.next_held(0) == 128
+    for i in [127u8, 0, 63, 64, 90] { p.start(i, 100, 500) }
+    let seen: Vec<u64> = []
+    let i = p.next_held(0)
+    while i < 128 {
+        seen.push(i)
+        i = p.next_held(i + 1)
+    }
+    assert seen == [0u64, 63, 64, 90, 127]
+    p.silence()
+    assert p.next_held(0) == 128
+}
