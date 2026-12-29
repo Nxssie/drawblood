@@ -17,7 +17,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 This is version 0.1.0, the first one. It is young: it only runs on Linux, it has to be built from
 source, and a plugin that crashes takes it down. Keep copies of what matters to you.
 
-![Copying clips, mixing and choosing an instrument](docs/drawblood.webp)
+![Copying and splitting clips, and the mixer](docs/drawblood.webp)
 
 The song in the pictures is "Olympus", by Nxssie.
 
