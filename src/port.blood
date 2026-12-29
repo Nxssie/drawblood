@@ -318,14 +318,6 @@ priv fn prepare_folder(dir: str) -> bool needs { std.os.Libc } {
     ok
 }
 
-/// Like `daw.files.alive`: a process that is a drawblood.
-priv fn alive(pid: u32) -> bool needs { std.sys.Fs } {
-    try { std.text.starts_with(std.sys.Fs.read_text("/proc/$pid/comm")?, "drawblood") } catch {
-        std.sys.IoError { .. } => false
-        std.Malformed { .. } => false
-    }
-}
-
 /// Removes sockets left by drawblood processes that are gone.
 priv fn clean_stale(dir: str) needs { std.sys.Fs, std.os.Libc } {
     let all = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
@@ -336,7 +328,7 @@ priv fn clean_stale(dir: str) needs { std.sys.Fs, std.os.Libc } {
             std.Malformed { .. } => continue
             std.Overflow { .. } => continue
         }
-        if alive(pid) { continue }
+        if daw.files.alive(pid) { continue }
         std.os.unlink_quiet("$dir/${e.name}")
     }
 }

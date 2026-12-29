@@ -141,9 +141,12 @@ pub fn look(path: str, mine: str) -> Found needs { std.sys.Fs, std.sys.Clock } {
     f
 }
 
-/// Whether the program `pid` is one of ours.
-fn alive(pid: u32) -> bool needs { std.sys.Fs } {
-    try { std.text.starts_with(std.sys.Fs.read_text("/proc/$pid/comm")?, "drawblood") } catch {
+/// Whether the program `pid` is one of ours. Out of an AppImage it is called `AppRun`.
+pub fn alive(pid: u32) -> bool needs { std.sys.Fs } {
+    try {
+        let name = std.sys.Fs.read_text("/proc/$pid/comm")?
+        std.text.starts_with(name, "drawblood") || std.text.starts_with(name, "AppRun")
+    } catch {
         std.sys.IoError { .. } => false
         std.Malformed { .. } => false
     }
