@@ -8,11 +8,13 @@ test "a song survives being saved and opened, without its erased notes" {
     r.step_back(false)
     r.loop_ticks = 7680.0
     provide { std.sys.MemFs } {
-        let d = Doc { path: "song.vein" }
+        let d = Doc { path: "song.vein", sound: Sound { path: "/my synths/Vital.vst3", state: text_of([1u8, 2, 250]) } }
         assert r.dirty
         d.save(mut r)?
         assert !r.dirty && !d.failed
-        let back = read(std.sys.Fs.read_text("song.vein")?)?
+        let file = read(std.sys.Fs.read_text("song.vein")?)?
+        assert file.sound == d.sound && bytes_of(file.sound.state)? == [1u8, 2, 250]
+        let back = move file.roll
         assert back.loop_ticks == 7680.0 && !back.dirty
         assert back.notes.len() == 500
         for i in 0..500u64 { assert back.notes[i] == r.notes[i] }
@@ -47,6 +49,7 @@ test "broken files say what is wrong and where" {
     assert why("vein 1\nnote 0 x 60 100\n") == "2: \"x\" is not a whole number"
     assert why("vein 1\nnote 4294967295 1 60 100\n") == "2: 4294967295 is not between 0 and 1000000000"
     assert why("vein 1\nnote 0 240\n") == "2: \"note 0 240\" is not understood"
+    assert why("vein 1\nplugin a\nstate %%%\n") == "3: the plugin's state is damaged"
     assert why("vein 1\nnote 0 240 60 100\n") == "read"
 }
 
@@ -74,4 +77,10 @@ test "a recovered copy is saved over its song and goes away" {
         // What an older drawblood could leave behind.
         assert Doc.named("song.vein.recovered.recovered").path == "song.vein"
     }
+}
+
+test "a plugin's state is only replaced when it changes" {
+    let d = Doc { sound: Sound { path: "/a.vst3", state: "saved" }, heard: "same sound, other bytes" }
+    assert !d.hear("same sound, other bytes") && !d.hear("") && d.sound.state == "saved"
+    assert d.hear("new") && d.sound.state == "new" && !d.hear("new")
 }

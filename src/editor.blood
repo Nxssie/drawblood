@@ -49,9 +49,10 @@ const RECT: u64 = 192
 /// The size the plugin asked for: width and height, or zeros.
 const WANTED: u64 = 208
 const ATOM: u64 = 216
-const POLLFD: u64 = 224
 const EVENT: u64 = 256
 const TEXT: u64 = 512
+/// One `pollfd` for each entry of `FILES`.
+const POLLFDS: u64 = 640
 const FILES: u64 = 1024
 const TIMERS: u64 = 2048
 /// Entries in each list: a handler and its file, or a handler, its period and when it is due.
@@ -136,7 +137,11 @@ fn on_frame_resize(this: u64, _view: u64, rect: u64) -> i32 {
 
 /// An open plugin window.
 @derive(Copy)
-pub struct Editor { display: u64, window: u64, view: u64, mem: u64, w: i32, h: i32 }
+pub struct Editor {
+    display: u64, window: u64, view: u64, mem: u64, w: i32, h: i32
+    /// The last `pump` ran out of time with events still waiting.
+    behind: bool = false
+}
 
 /// Opens the plugin's window, or nothing if it has none or there is no X11 to show it on.
 pub fn Editor.open(p: daw.vst3.Plugin) -> Option<Editor> needs { X, daw.vst3.Sys, std.Unsafe } {
@@ -176,8 +181,10 @@ pub fn Editor.open(p: daw.vst3.Plugin) -> Option<Editor> needs { X, daw.vst3.Sys
     .Some(e)
 }
 
-/// Runs what is due, without waiting. Returns `false` once the user closes the window.
-pub fn Editor.pump(mut e: Editor) -> bool needs { X, daw.vst3.Sys, std.Unsafe } {
+/// Runs what is due and keeps answering the plugin for `rest` nanoseconds. A single click takes
+/// several trips between the plugin's threads and this one, so being here when each arrives is
+/// what makes its window feel quick. Returns `false` once the user closes the window.
+pub fn Editor.pump(mut e: Editor, rest: u64) -> bool needs { X, daw.vst3.Sys, std.Unsafe } {
     let mem = e.mem
     let open = true
     let (w, h) = (e.w, e.h)
@@ -208,23 +215,40 @@ pub fn Editor.pump(mut e: Editor) -> bool needs { X, daw.vst3.Sys, std.Unsafe } 
         e.w = w
         e.h = h
     }
-    let until = std.perf.now_ns() + 2_000_000
-    let ready = true
-    while ready && std.perf.now_ns() < until {
-        ready = false
+    let start = std.perf.now_ns()
+    // Work already waiting gets 2 ms even with no time to rest.
+    let until = start + std.num.max(rest, 2_000_000)
+    e.behind = false
+    loop {
+        e.timers()
+        let now = std.perf.now_ns()
+        let left = if now < start + rest { (start + rest - now) / 1_000_000 } else { 0 }
+        // Checked again each time: a handler may add or remove others, or itself.
         for i in 0..MOST {
-            // Read again each time: a handler may remove others, or itself.
-            let handler = word(mem + FILES + i * 16)
-            if handler == 0 { continue }
-            let fd = word(mem + FILES + i * 16 + 8).to_i32()
-            put_int(mem + POLLFD, fd)
-            put_int(mem + POLLFD + 4, 1)
-            if X.poll(mem + POLLFD, 1, 0) > 0 {
-                daw.vst3.Sys.fire_fd(daw.vst3.slot(handler, FIRE), handler, fd)
-                ready = true
-            }
+            let used = word(mem + FILES + i * 16) != 0
+            put_int(mem + POLLFDS + i * 8, if used { word(mem + FILES + i * 16 + 8).to_i32() } else { -1 })
+            put_int(mem + POLLFDS + i * 8 + 4, 1)
         }
+        if X.poll(mem + POLLFDS, MOST, std.num.min(left, 1).to_i32()) > 0 {
+            for i in 0..MOST {
+                let fd = int(mem + POLLFDS + i * 8)
+                let got = int(mem + POLLFDS + i * 8 + 4) >> 16
+                let handler = word(mem + FILES + i * 16)
+                if fd < 0 || got == 0 || handler == 0 || word(mem + FILES + i * 16 + 8).to_i32() != fd { continue }
+                daw.vst3.Sys.fire_fd(daw.vst3.slot(handler, FIRE), handler, fd)
+            }
+            if std.perf.now_ns() >= until {
+                e.behind = true
+                break
+            }
+        } else if left == 0 { break }
     }
+    true
+}
+
+/// Runs the timers that are due.
+fn Editor.timers(e: Editor) needs { daw.vst3.Sys, std.Unsafe } {
+    let mem = e.mem
     for i in 0..MOST {
         let at = mem + TIMERS + i * 24
         let handler = word(at)
@@ -233,7 +257,6 @@ pub fn Editor.pump(mut e: Editor) -> bool needs { X, daw.vst3.Sys, std.Unsafe } 
         put(at + 16, now + word(at + 8))
         daw.vst3.Sys.fire(daw.vst3.slot(handler, FIRE), handler)
     }
-    true
 }
 
 fn Editor.rect(e: Editor, w: i32, h: i32) needs { std.Unsafe } {

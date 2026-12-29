@@ -7,6 +7,10 @@ pub struct Bench {
     secs: u64
     every: Vec<u64>
     cpu: Vec<u64>
+    /// Time spent in the plugin's window, and between one visit and the next.
+    pump: Vec<u64> = []
+    gap: Vec<u64> = []
+    behind: u64 = 0
     frame: u64 = 0
     /// The note the fake mouse is busy with, and how many it has finished with.
     slot: u64 = 0
@@ -81,7 +85,12 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
     let last: u64 = 0
     let cursor: ui.PointerCursor = .Default
     let editor: Option<daw.editor.Editor> = .None
-    if plugin is .Some(p) { editor = daw.editor.Editor.open(p) }
+    let edits: u64 = 0
+    let pumped: u64 = 0
+    if plugin is .Some(p) {
+        editor = daw.editor.Editor.open(p)
+        edits = p.edits()
+    }
     loop {
         let start = std.perf.now_ns()
         let live = m.secs > 0
@@ -114,11 +123,22 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
         // The plugin's window lives on our loop too.
         if editor is .Some(e) {
             let own = e
-            if own.pump() { editor = .Some(own) } else {
+            let from = std.perf.now_ns()
+            // While drawing there is time to spare before the next frame; otherwise this is where
+            // the loop waits, briefly, as our own window cannot wake it from here.
+            let alive = own.pump(if shown > 0 { 3_000_000 } else { 4_000_000 })
+            if live {
+                let now = std.perf.now_ns()
+                m.pump.push(now - from)
+                if pumped != 0 { m.gap.push(from - pumped) }
+                pumped = now
+                if own.behind { m.behind += 1 }
+            }
+            if alive { editor = .Some(own) } else {
                 own.close()
                 editor = .None
             }
-            wait = std.num.min(wait, 8)
+            wait = 0
         }
         let open = sh.poll_inputs_with(wait, mut ev, mut scene, mut r, ui.OutlineText {}, daw.roll.draw) { mut r, move msg, move cmds =>
             daw.roll.update(mut r, msg, mut cmds)
@@ -126,6 +146,10 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
         }
         if r.save {
             r.save = false
+            if plugin is .Some(p) {
+                let _ = d.hear(daw.vein.text_of(p.state()))
+                edits = p.edits()
+            }
             try { d.save(mut r)? } catch { e => std.sys.Stdio.eprintln("could not save ${d.path}: ${e}") }
         }
         if r.editor {
@@ -136,7 +160,9 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
             } else if plugin is .Some(p) { editor = daw.editor.Editor.open(p) }
         }
         if !open || scene.quit { break }
-        let now_title = d.title(r.dirty)
+        let touched = false
+        if plugin is .Some(p) { touched = p.edits() != edits }
+        let now_title = d.title(r.dirty || touched)
         if now_title != title {
             title = now_title
             let _ = sh.set_title(title)
@@ -161,7 +187,10 @@ pub fn Bench.report(mut b: Bench, notes: u64) -> str {
     b.every.sort()
     b.cpu.sort()
     let mid = b.every[n / 2]
+    b.pump.sort()
+    b.gap.sort()
+    let plugin = if b.gap.is_empty() { "" } else { " | plugin_us p50=${us(b.pump, 500)} p99=${us(b.pump, 990)} max=${us(b.pump, 1000)} gap_us p50=${us(b.gap, 500)} p99=${us(b.gap, 990)} max=${us(b.gap, 1000)} behind=${b.behind}/${b.pump.len()}" }
     let slow: u64 = 0
     for x in b.every { if x * 2 > mid * 3 { slow += 1 } }
-    "notes=$notes edits=${b.edits} frames=$n fps=${n * 1_000_000_000 / total} interval_us p50=${us(b.every, 500)} p99=${us(b.every, 990)} p99.9=${us(b.every, 999)} max=${us(b.every, 1000)} dropped=$slow | build_us p50=${us(b.cpu, 500)} p99=${us(b.cpu, 990)} max=${us(b.cpu, 1000)}\n"
+    "notes=$notes edits=${b.edits} frames=$n fps=${n * 1_000_000_000 / total} interval_us p50=${us(b.every, 500)} p99=${us(b.every, 990)} p99.9=${us(b.every, 999)} max=${us(b.every, 1000)} dropped=$slow | build_us p50=${us(b.cpu, 500)} p99=${us(b.cpu, 990)} max=${us(b.cpu, 1000)}$plugin\n"
 }

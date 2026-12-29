@@ -14,6 +14,12 @@ pub shareable extern service Sys {
     @c_symbol("daw_vst3_event_count") fn event_count() -> std.ffi.CFn<fn(u64) -> i32>
     @c_symbol("daw_vst3_event_get") fn event_get() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
     @c_symbol("daw_vst3_event_add") fn event_add() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    fn realloc(p: u64, size: u64) -> u64 = "realloc"
+    fn memcpy(to: u64, from: u64, size: u64) -> u64 = "memcpy"
+    @c_symbol("daw_stream_read") fn stream_read() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
+    @c_symbol("daw_stream_write") fn stream_write() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
+    @c_symbol("daw_stream_seek") fn stream_seek() -> std.ffi.CFn<fn(u64, i64, i32, u64) -> i32>
+    @c_symbol("daw_stream_tell") fn stream_tell() -> std.ffi.CFn<fn(u64, u64) -> i32>
     @c_symbol("daw_vst3_accept") fn accept() -> std.ffi.CFn<fn(u64, u32) -> i32>
     @c_symbol("daw_vst3_edit") fn edit() -> std.ffi.CFn<fn(u64, u32, f64) -> i32>
     @indirect fn enter(f: u64, lib: u64) -> u8
@@ -37,6 +43,11 @@ const CONTROLLER_CLASS: u64 = 5
 const SET_HANDLER: u64 = 16
 const CONNECT: u64 = 3
 const DISCONNECT: u64 = 4
+
+const SET_STATE: u64 = 12
+const GET_STATE: u64 = 13
+/// `IEditController::setComponentState`: the controller hears what the component was told.
+const TELL_STATE: u64 = 5
 
 const AUDIO: i32 = 0
 const EVENT: i32 = 1
@@ -70,6 +81,7 @@ const ICONNECTION: [u32; 4] = [0x70A4156F, 0x6E6E4026, 0x989148BF, 0xAA60D8D1]
 const IHANDLER: [u32; 4] = [0x93A0BEA3, 0x0BD045DB, 0x8E890B0C, 0xC1E46AC6]
 const IFRAME: [u32; 4] = [0x367FAF01, 0xAFA94693, 0x8D4DA2A0, 0xED0882A3]
 const IRUNLOOP: [u32; 4] = [0x18C35366, 0x97764F1A, 0x9C5B8385, 0x7A871389]
+const ISTREAM: [u32; 4] = [0xC3BF6EA2, 0x30994752, 0x9B6BF990, 0x1EE33E9B]
 const IUNKNOWN: [u32; 4] = [0, 0, 0xC0000000, 0x00000046]
 
 /// `Steinberg::Vst::Event` holding a note. The two kinds of note event order their fields
@@ -118,6 +130,8 @@ pub const IS_EVENTS: u64 = 1
 pub const IS_HANDLER: u64 = 2
 pub const IS_FRAME: u64 = 3
 pub const IS_RUNLOOP: u64 = 4
+/// Its bytes are at `a`, with room for `b`; its length and position follow the object.
+pub const IS_STREAM: u64 = 5
 
 pub const MAX_EVENTS: u64 = 512
 const kPlaying: u32 = 2
@@ -147,7 +161,7 @@ fn put_id(at: u64, id: [u32; 4]) needs { std.Unsafe } {
 fn on_query(this: u64, id: u64, out: u64) -> i32 {
     provide { std.Unsafe } {
         let kind = word(this + 8)
-        let mine = match kind { IS_HOST => IHOST, IS_EVENTS => IEVENTS, IS_HANDLER => IHANDLER, IS_FRAME => IFRAME, _ => IRUNLOOP }
+        let mine = match kind { IS_HOST => IHOST, IS_EVENTS => IEVENTS, IS_HANDLER => IHANDLER, IS_FRAME => IFRAME, IS_STREAM => ISTREAM, _ => IRUNLOOP }
         let to: u64 = 0
         if is_id(id, IUNKNOWN) || is_id(id, mine) { to = this }
         // Plugins look for the run loop in the frame or in the host.
@@ -192,9 +206,77 @@ fn on_event_get(this: u64, index: i32, out: u64) -> i32 {
 @c_fn("daw_vst3_event_add")
 fn on_event_add(_this: u64, _e: u64) -> i32 { -1 }
 
-/// `beginEdit`, `endEdit` and `restartComponent`: nothing to do yet.
+/// More than any plugin should need to remember a sound.
+const MAX_STATE: u64 = 268_435_456
+
+@c_fn("daw_stream_read")
+fn on_stream_read(this: u64, to: u64, n: i32, done: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Sys } {
+            let (len, pos) = (word(this + 32), word(this + 40))
+            let k = std.num.min(if n > 0 { n.to_u64() } else { 0 }, len - pos)
+            if k > 0 { let _ = Sys.memcpy(to, word(this + 16) + pos, k) }
+            poke<u64>(this + 40, pos + k)
+            if done != 0 { poke<i32>(done, k.to_i32()) }
+        }
+    }
+    OK
+}
+
+@c_fn("daw_stream_write")
+fn on_stream_write(this: u64, from: u64, n: i32, done: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Sys } {
+            if done != 0 { poke<i32>(done, 0) }
+            let pos = word(this + 40)
+            let k: u64 = if n > 0 { n.to_u64() } else { 0 }
+            if !room(this, pos + k) { return -1 }
+            if k > 0 { let _ = Sys.memcpy(word(this + 16) + pos, from, k) }
+            poke<u64>(this + 40, pos + k)
+            poke<u64>(this + 32, std.num.max(word(this + 32), pos + k))
+            if done != 0 { poke<i32>(done, k.to_i32()) }
+        }
+    }
+    OK
+}
+
+@c_fn("daw_stream_seek")
+fn on_stream_seek(this: u64, by: i64, from: i32, at: u64) -> i32 {
+    provide { std.Unsafe } {
+        let len = word(this + 32).to_i64()
+        let base = if from == 0 { 0i64 } else if from == 1 { word(this + 40).to_i64() } else { len }
+        if by > MAX_STATE.to_i64() || by < -MAX_STATE.to_i64() { return 2 }
+        let to = std.num.clamp(base + by, 0, len)
+        poke<u64>(this + 40, to.to_u64())
+        if at != 0 { poke<i64>(at, to) }
+    }
+    OK
+}
+
+@c_fn("daw_stream_tell")
+fn on_stream_tell(this: u64, at: u64) -> i32 {
+    provide { std.Unsafe } { poke<u64>(at, word(this + 40)) }
+    OK
+}
+
+/// Makes the stream able to hold `n` bytes.
+fn room(stream: u64, n: u64) -> bool needs { Sys, std.Unsafe } {
+    if n <= word(stream + 24) { return true }
+    if n > MAX_STATE { return false }
+    let size = std.num.max(n * 2, 65536)
+    let p = Sys.realloc(word(stream + 16), size)
+    if p == 0 { return false }
+    poke<u64>(stream + 16, p)
+    poke<u64>(stream + 24, size)
+    true
+}
+
+/// `beginEdit`, `endEdit` and `restartComponent`, which is how a change of preset shows.
 @c_fn("daw_vst3_accept")
-fn on_accept(_this: u64, _x: u32) -> i32 { OK }
+fn on_accept(this: u64, _x: u32) -> i32 {
+    provide { std.Unsafe } { poke<u64>(this + 16, word(this + 16) + 1) }
+    OK
+}
 
 /// A knob moved in the plugin's window. Only counted for now: plugins made of one piece, like
 /// Vital, already hear it; the others would need it sent to their processor.
@@ -219,6 +301,8 @@ const HANDLER: u64 = 576
 pub const NAME: u64 = 52
 const DATA: u64 = 896
 const CONTEXT: u64 = 1024
+const STREAM_TABLE: u64 = 1344
+const STREAM: u64 = 1408
 const LEFT: u64 = 2048
 const RIGHT: u64 = 34816
 const EVENTS: u64 = 67584
@@ -297,6 +381,10 @@ pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } 
     for i in 0..4u64 { poke<u64>(handler_table + 24 + i * 8, edits[i]) }
     poke(host, Object { table: host_table, kind: IS_HOST, a: daw.editor.prepare(mem + UI) })
     poke(list, Object { table: list_table, kind: IS_EVENTS, b: events })
+    for i in 0..3u64 { poke<u64>(mem + STREAM_TABLE + i * 8, ours[i]) }
+    let file: [u64; 4] = [Sys.stream_read().raw(), Sys.stream_write().raw(), Sys.stream_seek().raw(), Sys.stream_tell().raw()]
+    for i in 0..4u64 { poke<u64>(mem + STREAM_TABLE + 24 + i * 8, file[i]) }
+    poke(mem + STREAM, Object { table: mem + STREAM_TABLE, kind: IS_STREAM })
     poke(mem + HANDLER, Object { table: handler_table, kind: IS_HANDLER })
 
     let class = "Audio Module Class"
@@ -379,6 +467,39 @@ pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, playing: bool, pos: u64, 
         mix[i * 2] = std.num.clamp(mix[i * 2] + l.read_at(i) * gain, -1.0, 1.0)
         mix[i * 2 + 1] = std.num.clamp(mix[i * 2 + 1] + r.read_at(i) * gain, -1.0, 1.0)
     }
+}
+
+/// How many times something was changed in the plugin's window.
+pub fn Plugin.edits(p: Plugin) -> u64 needs { std.Unsafe } { word(p.mem + HANDLER + 16) }
+
+/// Everything the plugin needs to sound the same another day, in its own format. Empty if it
+/// cannot say.
+pub fn Plugin.state(p: Plugin) -> Vec<u8> needs { Sys, std.Unsafe } {
+    let st = p.mem + STREAM
+    poke<u64>(st + 32, 0)
+    poke<u64>(st + 40, 0)
+    if Sys.call_ptr(slot(p.component, GET_STATE), p.component, st) != OK { return [] }
+    let n = word(st + 32)
+    let bytes: Vec<u8> = Vec.filled(n, 0u8)
+    let from = std.ffi.MutPtr.from_raw<u8>(word(st + 16))
+    for i in 0..n { bytes[i] = from.read_at(i) }
+    bytes
+}
+
+/// Gives back what `state` returned.
+pub fn Plugin.restore(p: Plugin, bytes: [u8]) -> bool needs { Sys, std.Unsafe } {
+    let st = p.mem + STREAM
+    if !room(st, bytes.len) { return false }
+    let to = std.ffi.MutPtr.from_raw<u8>(word(st + 16))
+    for i in 0..bytes.len { to.write_at(i, bytes[i]) }
+    poke<u64>(st + 32, bytes.len)
+    poke<u64>(st + 40, 0)
+    if Sys.call_ptr(slot(p.component, SET_STATE), p.component, st) != OK { return false }
+    if p.controller != 0 {
+        poke<u64>(st + 40, 0)
+        let _ = Sys.call_ptr(slot(p.controller, TELL_STATE), p.controller, st)
+    }
+    true
 }
 
 /// Stops the plugin. Its library stays loaded: plugins often leave threads behind.
