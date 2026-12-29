@@ -4,6 +4,7 @@
 /// back than with the curve alone.
 namespace daw.grit
 
+@derive(Copy)
 pub struct Grit {
     /// The gain into the curve and the one after it, now and wanted. 0 leaves the sound as it is.
     drive: f32 = 0.0

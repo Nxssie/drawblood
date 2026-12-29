@@ -76,7 +76,7 @@ test "turning it on and off does not click" {
     assert jump < 0.4
 }
 
-test "it never allocates" { let _ = quiet() }
+test "it never allocates" { assert quiet() > 0.0 }
 
 @budget(max_heap_allocs: 0)
 priv fn quiet() -> f32 {
