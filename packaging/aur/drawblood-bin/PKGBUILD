@@ -1,0 +1,33 @@
+# Maintainer: Nxssie
+# The program of the AppImage, which has wgpu-native inside, without the AppImage around it.
+pkgname=drawblood-bin
+pkgver=0.1.1
+pkgrel=1
+pkgdesc='A small studio to write music on a piano roll (already built)'
+arch=('x86_64')
+url='https://github.com/Nxssie/drawblood'
+license=('GPL-3.0-or-later' 'MIT' 'Apache-2.0')
+depends=('alsa-lib' 'fontconfig' 'freetype2' 'gcc-libs' 'glibc' 'harfbuzz' 'libpipewire' 'libx11' 'libxcb' 'libxkbcommon' 'wayland')
+optdepends=('kdialog: to choose files on KDE'
+            'zenity: to choose files elsewhere')
+provides=("drawblood=$pkgver")
+conflicts=('drawblood')
+options=('!strip' '!debug')
+_app="drawblood-$pkgver-x86_64.AppImage"
+source=("$url/releases/download/v$pkgver/$_app")
+noextract=("$_app")
+sha256sums=('SKIP')
+
+prepare() {
+    chmod +x "$_app"
+    "./$_app" --appimage-extract >/dev/null
+}
+
+package() {
+    install -d "$pkgdir/usr"
+    cp -r squashfs-root/usr/. "$pkgdir/usr/"
+    chmod -R u=rwX,go=rX "$pkgdir/usr"
+    install -d "$pkgdir/usr/share/licenses/$pkgname"
+    mv "$pkgdir/usr/share/doc/drawblood"/* "$pkgdir/usr/share/licenses/$pkgname/"
+    rm -r "$pkgdir/usr/share/doc"
+}

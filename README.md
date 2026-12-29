@@ -19,8 +19,8 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - The tracks are played on several cores.
 - A recovery copy every minute, in case something goes wrong.
 
-This is version 0.1.0, the first one. It is young: it only runs on Linux, it has to be built from
-source, and a plugin that crashes takes it down. Keep copies of what matters to you.
+This is version 0.1.1. It is young: it only runs on Linux, and a plugin that crashes takes it down.
+Keep copies of what matters to you.
 
 ![Copying and splitting clips, and the mixer](docs/drawblood.webp)
 
@@ -28,12 +28,24 @@ The song in the pictures is "Olympus", by Nxssie.
 
 ## Install
 
-You need Linux on x86-64, PipeWire, a GPU with Vulkan, and:
+You need Linux on x86-64, PipeWire and a GPU with Vulkan. Download the AppImage from
+[Releases](https://github.com/Nxssie/drawblood/releases/latest) and run it:
 
-- [Blood](https://github.com/anomalyco/blood) 0.0.26 and Clang 16 or later, to build.
+```sh
+chmod +x drawblood-*.AppImage
+./drawblood-*.AppImage
+```
+
+It runs on systems from the end of 2023 on: Ubuntu 24.04, Debian 13, Fedora 39 or later. Install
+`kdialog` or `zenity` too, if neither is there: they are what asks for files.
+
+New to it? "Open the demo song", under "File", and F1 for the keys.
+
+### From source
+
+- [Blood](https://github.com/anomalyco/blood) 0.0.26 and Clang 19 or later, to build.
 - `libpipewire`, `alsa-lib`, `libX11`, `libxcb`, `libxkbcommon`, `wayland`, `harfbuzz`, `fontconfig`, `freetype`
   and [`wgpu-native`](https://github.com/gfx-rs/wgpu-native) 29, with their headers.
-- `kdialog` or `zenity`, to choose files.
 
 ```sh
 blood build -o build/drawblood
@@ -42,7 +54,7 @@ packaging/install.sh
 
 That installs into `~/.local`. `PREFIX=/usr/local packaging/install.sh` puts it somewhere else, and
 `packaging/install.sh --uninstall` takes it away. On Arch, with `wgpu-native` from the AUR,
-`cd packaging && makepkg -si` makes a package.
+`cd packaging && makepkg -si` makes a package. `packaging/appimage/build.sh` makes the AppImage, with Docker.
 
 ## Use
 

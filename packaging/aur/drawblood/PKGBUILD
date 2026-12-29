@@ -1,0 +1,28 @@
+# Maintainer: Nxssie
+pkgname=drawblood
+pkgver=0.1.1
+pkgrel=1
+pkgdesc='A small studio to write music on a piano roll'
+arch=('x86_64')
+url='https://github.com/Nxssie/drawblood'
+license=('GPL-3.0-or-later')
+depends=('alsa-lib' 'fontconfig' 'freetype2' 'gcc-libs' 'glibc' 'harfbuzz' 'libpipewire' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'wgpu-native')
+makedepends=('blood-lang' 'clang')
+optdepends=('kdialog: to choose files on KDE'
+            'zenity: to choose files elsewhere')
+# Blood already links it as it should be.
+options=('!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    export HOME="$srcdir/home" XDG_CACHE_HOME="$srcdir/home/.cache" XDG_STATE_HOME="$srcdir/home/.local/state"
+    mkdir -p "$HOME"
+    blood build -o build/drawblood
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    DESTDIR="$pkgdir" PREFIX=/usr packaging/install.sh
+}
