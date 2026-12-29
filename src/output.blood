@@ -115,9 +115,13 @@ pub fn Voice.finish(mut v: Voice, frames: u64) -> f32 {
     peak
 }
 
-/// Lets every track that plays on a plugin sound.
+/// Lets every track that plays on a plugin, or on the sampler, sound.
 pub fn Voice.host(mut v: Voice, before: daw.song.Clock, frames: u64) needs { std.Unsafe, daw.vst3.Sys } {
     for i in 0..daw.song.MAX_TRACKS {
+        if v.song.parts[i].synth.own.kind == .Sampler {
+            v.song.parts[i].synth.own.sampler.play(v.song.parts[i].synth.notes, v.song.parts[i].synth.count, mut v.song.parts[i].one, frames)
+            v.song.parts[i].synth.handed()
+        }
         let .Some(p) = v.song.parts[i].plugin else { continue }
         p.render(v.song.parts[i].synth.notes, v.song.parts[i].synth.count, before, mut v.song.parts[i].one, frames)
         v.song.parts[i].synth.handed()
@@ -129,7 +133,7 @@ pub fn Voice.rehost(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>, k
     v.song.parts[track].silence()
     v.song.parts[track].synth.handed()
     v.song.parts[track].plugin = plugin
-    v.song.parts[track].synth.hosted = plugin is .Some(_)
+    v.song.parts[track].synth.hosted = plugin is .Some(_) || kind == .Sampler
     v.song.parts[track].synth.own.kind = kind
     v.song.parts[track].synth.own.sampler.load(sample)
 }
