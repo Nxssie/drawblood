@@ -291,16 +291,17 @@ test "the tempo is dragged, spun and typed, and undo takes it back" {
     let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+    let x = (TEMPO_X.to_i32() + 8) * 16
     provide { ui.WindowHost } {
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 220 * 16, 18 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, x, 18 * 16)
         send(mut sh, mut w, mut r, ui.engine.EV_SCROLL, 0, 0, 24 * 16)
         assert r.tempo == 12100
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 220 * 16, 18 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 220 * 16, 38 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 220 * 16, 38 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, x, 18 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, x, 38 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, x, 38 * 16)
         assert r.tempo == 11100 && r.typing is .None
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 220 * 16, 18 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 220 * 16, 18 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, x, 18 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, x, 18 * 16)
         assert r.typing is .Some(_)
         for ch in [57i32, 51, 44, 53, 55] { send(mut sh, mut w, mut r, ui.engine.EV_KEY, 0, ch, 0) }
         send(mut sh, mut w, mut r, ui.engine.EV_KEY, 0, 127, 0)

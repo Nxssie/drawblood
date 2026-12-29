@@ -1,0 +1,64 @@
+/// The pedal, unplugging and keyboards that share a key, without a sequencer.
+namespace daw.midi
+
+/// What sounds start (+) and stop (-) after these events, in order.
+priv fn heard(all: Vec<Event>) -> str {
+    let k = Keys {}
+    let out: Vec<Hit> = []
+    for e in all { k.hear(e, 5, mut out) }
+    let s = ""
+    for h in out { s.push(if h.on { "+${h.pitch}" } else { "-${h.pitch}" }) }
+    s
+}
+
+priv fn on(from: u32, pitch: u8) -> Event { .Note { from, channel: 0, pitch, vel: 90 } }
+priv fn off(from: u32, pitch: u8) -> Event { .Note { from, channel: 0, pitch, vel: 0 } }
+priv fn pedal(from: u32, down: bool) -> Event { .Pedal { from, channel: 0, down } }
+
+test "the pedal holds what was let go, and only that" {
+    assert heard([on(1, 60), off(1, 60)]) == "+60-60"
+    assert heard([on(1, 60), pedal(1, true), off(1, 60), on(1, 64)]) == "+60+64"
+    // 64 is still down when the pedal goes up.
+    assert heard([on(1, 60), pedal(1, true), off(1, 60), on(1, 64), pedal(1, false), off(1, 64)]) == "+60+64-60-64"
+    // Played again under the pedal, it stops once.
+    assert heard([pedal(1, true), on(1, 60), off(1, 60), on(1, 60), off(1, 60), pedal(1, false)]) == "+60+60-60"
+    // The pedal of another keyboard or channel is another pedal.
+    assert heard([pedal(2, true), .Pedal { from: 1, channel: 3, down: true }, on(1, 60), off(1, 60)]) == "+60-60"
+    assert heard([on(1, 60), pedal(1, true), off(1, 60), .Hush { from: 1, channel: 0 }]) == "+60-60"
+}
+
+test "unplugging lets go of its keys, held by hand or by the pedal, and of no others" {
+    let (a, b) = (24u32 << 8, 24u32 << 8 | 1)
+    let c = 30u32 << 8
+    let start: Vec<Event> = [on(a, 60), on(b, 62), on(c, 64), pedal(a, true), off(a, 60)]
+    let gone = start.clone()
+    gone.push(.Gone { from: a })
+    assert heard(gone) == "+60+62+64-60"
+    let left = start.clone()
+    left.push(.Left { client: 24 })
+    assert heard(left).starts_with("+60+62+64-6") && !heard(left).contains("-64") && heard(left).len() == 15
+    // Its pedal is gone with it.
+    assert heard([pedal(a, true), .Gone { from: a }, on(a, 60), off(a, 60)]) == "+60-60"
+    let lost = start.clone()
+    lost.push(.Lost)
+    assert heard(lost).len() == 18
+}
+
+test "a pitch held on two keyboards sounds until both let go" {
+    assert heard([on(1, 60), on(2, 60), off(1, 60)]) == "+60+60"
+    assert heard([on(1, 60), on(2, 60), off(1, 60), .Gone { from: 2 }]) == "+60+60-60"
+}
+
+test "a release waits for room and is never lost" {
+    let l = daw.song.Link.new()
+    let n: u64 = 0
+    while l.key(1, 1, true) { n += 1 }
+    let owed: Vec<u8> = []
+    pass(l, [Hit { pitch: 60, vel: 0, on: false, at: 0 }, Hit { pitch: 61, vel: 9, on: true, at: 0 }, Hit { pitch: 61, vel: 0, on: false, at: 0 }], mut owed)
+    assert owed == [60u8, 61]
+    for _ in 0..n { let _ = l.pop_key() }
+    pass(l, [Hit { pitch: 62, vel: 9, on: true, at: 0 }], mut owed)
+    assert owed.is_empty()
+    assert l.pop_key() == .Some(.Key { pitch: 60, vel: 0, on: false }) && l.pop_key() == .Some(.Key { pitch: 61, vel: 0, on: false })
+    assert l.pop_key() == .Some(.Key { pitch: 62, vel: 9, on: true }) && l.pop_key() is .None
+}

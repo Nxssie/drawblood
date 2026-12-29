@@ -134,6 +134,10 @@ fn Part.release(mut p: Part, pitch: u64) {
     p.synth.note(pitch, 0.0, false)
 }
 
+/// Whether a key that is still down sounds this pitch.
+@budget(max_heap_allocs: 0)
+fn Part.held(p: Part, pitch: u64) -> bool { p.left[pitch] > HELD / 2 }
+
 @budget(max_heap_allocs: 0)
 fn Part.silence(mut p: Part) { for i in 0..128u64 { p.release(i) } }
 
@@ -177,9 +181,11 @@ fn Part.play(mut p: Part, n: u64, from: u64, span: u64, tempo: u64, mut mix: [f3
         for i in 0..128u64 { if p.left[i] == 1 { p.release(i) } }
         while next < n && p.hits[next].at <= from + t {
             let note = p.hits[next].note
+            next += 1
+            // The key that holds this pitch goes on: it may be the very note being recorded.
+            if p.held(note.pitch.to_u64() % 128) { continue }
             let len = frames_of(note.start.to_u64() + note.len.to_u64(), tempo) - frames_of(note.start.to_u64(), tempo)
             p.start(note.pitch, note.vel, len)
-            next += 1
         }
         let step = span - t
         if next < n { step = std.num.min(step, p.hits[next].at - from - t) }
@@ -269,7 +275,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             let p = old.pitch.to_u64() % 128
             let at = s.pos()
             let tempo = s.tempo
-            if old.len > 0 && s.playing && s.parts[k].left[p] > 0 && at >= frames_of(old.start.to_u64(), tempo) && at < frames_of(old.start.to_u64() + old.len.to_u64(), tempo) {
+            if old.len > 0 && s.playing && s.parts[k].left[p] > 0 && !s.parts[k].held(p) && at >= frames_of(old.start.to_u64(), tempo) && at < frames_of(old.start.to_u64() + old.len.to_u64(), tempo) {
                 // A sounding note that is only stretched goes on to its new end; any other edit
                 // stops it, so it can never hang.
                 let end = frames_of(note.start.to_u64() + note.len.to_u64(), tempo)
@@ -293,7 +299,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             s.move_to(std.num.min(at, s.loop_at + s.loop_len - 1))
             for i in 0..MAX_TRACKS {
                 for p in 0..128u64 {
-                    if s.parts[i].left[p] > 1 { s.parts[i].left[p] = (s.parts[i].left[p] - 1) * old / new + 1 }
+                    if s.parts[i].left[p] > 1 && !s.parts[i].held(p) { s.parts[i].left[p] = (s.parts[i].left[p] - 1) * old / new + 1 }
                 }
             }
         }
@@ -320,7 +326,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
         }
         .Key { pitch, vel, on } => {
             if on { s.parts[s.armed].start(pitch, vel, HELD) } else {
-                for i in 0..MAX_TRACKS { if s.parts[i].left[pitch.to_u64() % 128] > HELD / 2 { s.parts[i].release(pitch.to_u64() % 128) } }
+                for i in 0..MAX_TRACKS { if s.parts[i].held(pitch.to_u64() % 128) { s.parts[i].release(pitch.to_u64() % 128) } }
             }
         }
     }
@@ -589,29 +595,42 @@ pub fn Link.publish(l: Link, c: Clock) {
     let _ = l.seq.fetch_add(1, .SeqCst)
 }
 
-/// Window side: the tick being heard at `now`, or nothing if the clock kept changing.
-pub fn Link.heard(l: Link, now: u64) -> Option<f32> {
+/// Window side: the clock last published, or nothing if it kept changing.
+fn Link.read(l: Link) -> Option<Clock> {
     for _ in 0..8u64 {
         let seq = l.seq.load(.SeqCst)
-        let playing = l.playing.load(.SeqCst) == 1
-        let origin = l.origin.load(.SeqCst)
-        let played = l.played.load(.SeqCst).to_f64()
-        let when = l.when.load(.SeqCst)
-        let delay = l.delay.load(.SeqCst).to_f64()
-        let tempo = l.tempo.load(.SeqCst)
-        let start = l.loop_at.load(.SeqCst).to_f64()
-        let len = l.loop_len.load(.SeqCst).to_f64()
-        if seq % 2 == 1 || l.seq.load(.SeqCst) != seq { continue }
-        let since = 0.0f64
-        if playing {
-            // Capped, so the line stops if the audio does.
-            let gone = if now > when { std.num.min(now - when, 100_000_000) } else { 0 }
-            // Until the first sample is heard the line waits where it started.
-            since = std.num.max(played + gone.to_f64() * daw.out.RATE.to_f64() / 1.0e9 - delay, 0.0)
+        let c = Clock {
+            playing: l.playing.load(.SeqCst) == 1, origin: l.origin.load(.SeqCst), played: l.played.load(.SeqCst), when: l.when.load(.SeqCst)
+            delay: l.delay.load(.SeqCst), tempo: l.tempo.load(.SeqCst), loop_at: l.loop_at.load(.SeqCst), loop_len: l.loop_len.load(.SeqCst)
         }
-        let at = origin.to_f64() + since
-        if at >= start + len { at -= std.f64.floor((at - start) / len) * len }
-        return .Some(ticks_of(at, tempo).to_f32())
+        if seq % 2 == 0 && l.seq.load(.SeqCst) == seq { return .Some(c) }
     }
     .None
+}
+
+/// The tick `since` frames after playing last started.
+fn Clock.tick(c: Clock, since: f64) -> f32 {
+    let start = c.loop_at.to_f64()
+    let len = c.loop_len.to_f64()
+    // Until the first sample is heard the line waits where it started.
+    let at = c.origin.to_f64() + if c.playing { std.num.max(since, 0.0) } else { 0.0 }
+    if at >= start + len { at -= std.f64.floor((at - start) / len) * len }
+    ticks_of(at, c.tempo).to_f32()
+}
+
+/// Window side: the tick being heard at `now`, or nothing if the clock kept changing.
+pub fn Link.heard(l: Link, now: u64) -> Option<f32> {
+    let .Some(c) = l.read() else { return .None }
+    // Capped, so the line stops if the audio does.
+    let gone = if now > c.when { std.num.min(now - c.when, 100_000_000) } else { 0 }
+    .Some(c.tick(c.played.to_f64() + gone.to_f64() * daw.out.RATE.to_f64() / 1.0e9 - c.delay.to_f64()))
+}
+
+/// Window side: the tick that was being heard at `at`, a moment ago. Never one the realtime thread
+/// had not computed yet, however wrong the sound card is about its delay: a note recorded there
+/// is behind it, so it does not start it again until the loop comes round.
+pub fn Link.heard_then(l: Link, at: u64) -> Option<f32> {
+    let .Some(c) = l.read() else { return .None }
+    let gone = (at.to_f64() - c.when.to_f64()) * daw.out.RATE.to_f64() / 1.0e9 - c.delay.to_f64()
+    .Some(c.tick(c.played.to_f64() + std.num.min(gone, 0.0)))
 }

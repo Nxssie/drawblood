@@ -7,13 +7,13 @@ namespace daw
 
 priv const QUANTUM: u32 = 128
 
-priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, gain: f32, asks: std.sync.Channel<daw.host.Ask>, told: std.sync.Channel<daw.host.Told>) -> u8 needs { std.sys.Stdio, std.sys.Fs, ui.WindowHost, daw.pw.Client, std.Unsafe } fails { std.sys.IoError } {
+priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, gain: f32, asks: std.sync.Channel<daw.host.Ask>, told: std.sync.Channel<daw.host.Told>, link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<daw.midi.Hit>, keys: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, ui.WindowHost, daw.pw.Client, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
     let notes = r.tracks[0].notes.len()
     let b = daw.win.Bench.new(secs)
     let k = daw.host.Desk.new()
     let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
     r.give(mut song)
-    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), QUANTUM, sink)? } catch {
+    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), QUANTUM, sink, link)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not open the audio output: ${e}")
             return 1
@@ -22,7 +22,7 @@ priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, g
     // Before the plugins: until this returns the realtime thread may be using them.
     defer out.close()
     if secs > 0 && !sink.is_empty() { daw.roll.play(mut r) }
-    let code = daw.win.run(mut r, mut b, mut d, mut k, out.link, asks, told)
+    let code = daw.win.run(mut r, mut b, mut d, mut k, link, asks, told, hits, keys)
     if secs > 0 {
         std.sys.Stdio.write_out(b.report(notes))?
         let line = out.stats.with() { s => daw.probe.report(s, secs) }
@@ -60,6 +60,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
             args = rest
             break
         }
+    }
+    if args.len() > 2 && args[0] == "probe" && args[1] == "midi" {
+        return provide { std.tasks.PoolTasks, daw.midi.Seq, std.Unsafe } { daw.probe.midi(std.num.parse_u64(args[2])?)? }
     }
     if args.len() > 0 && args[0] == "probe" {
         return provide { daw.pw.Client, std.Unsafe } { daw.probe.run(args[1..args.len()])? }
@@ -144,19 +147,29 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let told = std.sync.Channel.unbounded<daw.host.Told>()
     defer std.sync.Channel.release(move asks)
     defer std.sync.Channel.release(move told)
+    let link = std.sync.Shared.new(daw.song.Link.new())
+    let hits = std.sync.Channel.unbounded<daw.midi.Hit>()
+    defer std.sync.Shared.release(move link)
+    defer std.sync.Channel.release(move hits)
     provide { std.tasks.PoolTasks, std.Unsafe } {
-        provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X } {
+        provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X, daw.midi.Seq, daw.wl.Wl } {
+            let keys = daw.wl.prepare()
+            let bell = daw.midi.Bell.new()
+            defer bell.close()
             scope {
                 let plugins = fork { daw.host.run(asks, told) }
+                let keyboards = fork { daw.midi.run(link, hits, bell) }
                 // Whatever happens to the window, the plugins' thread has to hear that it is over.
-                let code = try { app(move r, move d, secs, sink, gain, asks, told)? } catch {
+                let code = try { app(move r, move d, secs, sink, gain, asks, told, link, hits, keys)? } catch {
                     e => {
                         std.sys.Stdio.eprintln("${e}")
                         1u8
                     }
                 }
                 let _ = asks.send(.Quit)
+                bell.ring()
                 plugins.join_ok()
+                keyboards.join_ok()
                 code
             }
         }

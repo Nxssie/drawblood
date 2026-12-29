@@ -116,6 +116,7 @@ pub fn Roll.finish(mut r: Roll) {
 /// Takes back the last stroke, or with `again` the last one taken back.
 pub fn Roll.step_back(mut r: Roll, again: bool) {
     if r.edit is .Some(_) || r.knob is .Some(_) { return }
+    r.cut_tape()
     let step = if again { r.redo.pop() ?? return } else { r.undo.pop() ?? return }
     let now = r.globals()
     r.sel = []

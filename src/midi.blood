@@ -1,0 +1,276 @@
+/// MIDI keyboards, through ALSA's sequencer. One thread of its own sleeps until a key moves and
+/// hands it straight to the realtime thread; the window hears of it too, with the time it came,
+/// to record it. Every keyboard is connected by itself, also one plugged in later.
+namespace daw.midi
+
+pub shareable extern service Seq {
+    fn open(mut seq: u64, name: std.ffi.CStr, streams: i32, mode: i32) -> i32 = "snd_seq_open"
+    fn close(seq: u64) -> i32 = "snd_seq_close"
+    fn rename(seq: u64, name: std.ffi.CStr) -> i32 = "snd_seq_set_client_name"
+    fn id(seq: u64) -> i32 = "snd_seq_client_id"
+    fn port(seq: u64, name: std.ffi.CStr, caps: u32, kind: u32) -> i32 = "snd_seq_create_simple_port"
+    fn connect(seq: u64, port: i32, client: i32, from: i32) -> i32 = "snd_seq_connect_from"
+    fn files(seq: u64, @ptr mut fds: [PollFd], space: u32, events: i16) -> i32 = "snd_seq_poll_descriptors"
+    fn input(seq: u64, mut ev: u64) -> i32 = "snd_seq_event_input"
+    fn client_info(mut info: u64) -> i32 = "snd_seq_client_info_malloc"
+    fn client_info_free(info: u64) = "snd_seq_client_info_free"
+    fn client_first(info: u64, client: i32) = "snd_seq_client_info_set_client"
+    fn client_next(seq: u64, info: u64) -> i32 = "snd_seq_query_next_client"
+    fn client_get(seq: u64, client: i32, info: u64) -> i32 = "snd_seq_get_any_client_info"
+    fn client_of(info: u64) -> i32 = "snd_seq_client_info_get_client"
+    fn client_name(info: u64) -> u64 = "snd_seq_client_info_get_name"
+    fn port_info(mut info: u64) -> i32 = "snd_seq_port_info_malloc"
+    fn port_info_free(info: u64) = "snd_seq_port_info_free"
+    fn port_first(info: u64, port: i32) = "snd_seq_port_info_set_port"
+    fn port_client(info: u64, client: i32) = "snd_seq_port_info_set_client"
+    fn port_next(seq: u64, info: u64) -> i32 = "snd_seq_query_next_port"
+    fn port_get(seq: u64, client: i32, port: i32, info: u64) -> i32 = "snd_seq_get_any_port_info"
+    fn port_of(info: u64) -> i32 = "snd_seq_port_info_get_port"
+    fn port_caps(info: u64) -> u32 = "snd_seq_port_info_get_capability"
+    fn eventfd(start: u32, flags: i32) -> i32 = "eventfd"
+    fn ring(fd: i32, n: u64) -> i32 = "eventfd_write"
+    fn shut(fd: i32) -> i32 = "close"
+    fn poll(@ptr mut fds: [PollFd], n: u64, ms: i32) -> i32 = "poll"
+}
+
+@repr(C) @derive(Copy)
+pub struct PollFd { fd: i32, events: i16 = 1, revents: i16 = 0 }
+
+const DUPLEX: i32 = 3
+const NONBLOCK: i32 = 1
+/// `READ | SUBS_READ`: others may listen to it.
+const READABLE: u32 = 33
+/// `WRITE | SUBS_WRITE`: others may send to it.
+const WRITABLE: u32 = 66
+/// `MIDI_GENERIC | SOFTWARE | APPLICATION`
+const KIND: u32 = 1179650
+const EAGAIN: i32 = 11
+
+// `snd_seq_event_type`
+const NOTE_ON: u8 = 6
+const NOTE_OFF: u8 = 7
+const CONTROLLER: u8 = 10
+const CLIENT_EXIT: u8 = 61
+const PORT_START: u8 = 63
+const PORT_EXIT: u8 = 64
+const UNSUBSCRIBED: u8 = 67
+
+const PEDAL: u32 = 64
+const ALL_SOUND_OFF: u32 = 120
+const ALL_NOTES_OFF: u32 = 123
+
+/// A key that went down or up, and when, by `std.perf.now_ns()`.
+@derive(Copy, Eq, Show)
+pub struct Hit { pitch: u8, vel: u8, on: bool, at: u64 }
+
+/// What a keyboard can tell us. `from` is its client and port.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    /// A `vel` of 0 lets the key go.
+    Note { from: u32, channel: u8, pitch: u8, vel: u8 }
+    Pedal { from: u32, channel: u8, down: bool }
+    /// Lets go of everything on one channel.
+    Hush { from: u32, channel: u8 }
+    /// It was unplugged.
+    Gone { from: u32 }
+    /// All the ports of a client were.
+    Left { client: u32 }
+    /// Some were missed: nothing known about any key is sure.
+    Lost
+}
+
+/// A note that sounds. Once its key is up only the pedal holds it.
+@derive(Copy)
+struct Held { from: u32, channel: u8, pitch: u8, down: bool = true }
+
+/// The keys and pedals of every keyboard.
+pub struct Keys { held: Vec<Held> = [], pedals: Vec<(u32, u8)> = [] }
+
+/// Takes one event and adds to `out` what it makes start or stop.
+pub fn Keys.hear(mut k: Keys, e: Event, at: u64, mut out: Vec<Hit>) {
+    match e {
+        .Note { from, channel, pitch, vel } => {
+            if vel == 0 {
+                let pedal = k.pedals.contains((from, channel))
+                for h in mut k.held { if h.from == from && h.channel == channel && h.pitch == pitch { h.down = false } }
+                if !pedal { k.drop_if({ h => !h.down && h.from == from && h.channel == channel }, at, mut out) }
+                return
+            }
+            // Played again while the pedal held it: one note, not two.
+            k.held.retain() { h => h.from != from || h.channel != channel || h.pitch != pitch }
+            k.held.push(Held { from, channel, pitch })
+            out.push(Hit { pitch, vel, on: true, at })
+        }
+        .Pedal { from, channel, down } => {
+            k.pedals.retain() { p => p.0 != from || p.1 != channel }
+            if down { k.pedals.push((from, channel)) }
+            else { k.drop_if({ h => !h.down && h.from == from && h.channel == channel }, at, mut out) }
+        }
+        .Hush { from, channel } => k.drop_if({ h => h.from == from && h.channel == channel }, at, mut out)
+        .Gone { from } => {
+            k.pedals.retain() { p => p.0 != from }
+            k.drop_if({ h => h.from == from }, at, mut out)
+        }
+        .Left { client } => {
+            k.pedals.retain() { p => p.0 >> 8 != client }
+            k.drop_if({ h => h.from >> 8 == client }, at, mut out)
+        }
+        .Lost => {
+            k.pedals = []
+            k.drop_if({ _h => true }, at, mut out)
+        }
+    }
+}
+
+/// Lets go of the notes `which` says, unless another keyboard still holds the same pitch.
+fn Keys.drop_if(mut k: Keys, which: Held -> bool, at: u64, mut out: Vec<Hit>) {
+    let i: u64 = 0
+    while i < k.held.len() {
+        let h = k.held[i]
+        if !which(h) {
+            i += 1
+            continue
+        }
+        let last = k.held.len() - 1
+        k.held[i] = k.held[last]
+        k.held.truncate(last)
+        let still = false
+        for o in k.held { if o.pitch == h.pitch { still = true } }
+        if !still { out.push(Hit { pitch: h.pitch, vel: 0, on: false, at }) }
+    }
+}
+
+fn byte(p: u64, i: u64) -> u8 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u8>(p + i).read() }
+fn int(p: u64, i: u64) -> u32 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(p + i).read() }
+
+/// Reads a `snd_seq_event_t`. `me` is our own client.
+fn event_at(p: u64, me: u8) -> Option<Event> needs { std.Unsafe } {
+    let kind = byte(p, 0)
+    let from = byte(p, 12).to_u32() << 8 | byte(p, 13).to_u32()
+    let channel = byte(p, 16)
+    // For the announcements, what they are about.
+    let about = byte(p, 16).to_u32() << 8 | byte(p, 17).to_u32()
+    if kind == NOTE_ON { return .Some(.Note { from, channel, pitch: byte(p, 17) & 127, vel: byte(p, 18) & 127 }) }
+    if kind == NOTE_OFF { return .Some(.Note { from, channel, pitch: byte(p, 17) & 127, vel: 0 }) }
+    if kind == CONTROLLER {
+        let param = int(p, 20)
+        if param == PEDAL { return .Some(.Pedal { from, channel, down: int(p, 24) >= 64 }) }
+        if param == ALL_SOUND_OFF || param == ALL_NOTES_OFF { return .Some(.Hush { from, channel }) }
+    }
+    // Anyone can write to our port; only the system tells who left.
+    if from >> 8 != 0 { return .None }
+    if kind == PORT_EXIT || kind == UNSUBSCRIBED && byte(p, 18) == me { return .Some(.Gone { from: about }) }
+    if kind == CLIENT_EXIT { return .Some(.Left { client: about >> 8 }) }
+    .None
+}
+
+/// What wakes the thread up to end.
+@derive(Copy)
+pub struct Bell { priv fd: i32 }
+
+/// `EFD_NONBLOCK | EFD_CLOEXEC`
+pub fn Bell.new() -> Bell needs { Seq } { Bell { fd: Seq.eventfd(0, 526336) } }
+pub fn Bell.ring(b: Bell) needs { Seq } { let _ = Seq.ring(b.fd, 1) }
+pub fn Bell.close(b: Bell) needs { Seq } { let _ = Seq.shut(b.fd) }
+
+/// Our side of the sequencer.
+@derive(Copy)
+struct Desk { seq: u64, me: i32, port: i32, client: u64, info: u64 }
+
+fn open() -> Option<Desk> needs { Seq } {
+    let seq: u64 = 0
+    if Seq.open(mut seq, c"default", DUPLEX, NONBLOCK) < 0 { return .None }
+    let _ = Seq.rename(seq, c"drawblood")
+    let port = Seq.port(seq, c"drawblood", WRITABLE, KIND)
+    let client: u64 = 0
+    let info: u64 = 0
+    if port < 0 || Seq.client_info(mut client) < 0 || Seq.port_info(mut info) < 0 {
+        let _ = Seq.close(seq)
+        return .None
+    }
+    .Some(Desk { seq, me: Seq.id(seq), port, client, info })
+}
+
+fn Desk.close(d: Desk) needs { Seq } {
+    Seq.client_info_free(d.client)
+    Seq.port_info_free(d.info)
+    let _ = Seq.close(d.seq)
+}
+
+/// Whether `client` can be a keyboard: not the system, ourselves, nor what only repeats others.
+fn Desk.wants(d: Desk, client: i32) -> bool needs { Seq, std.Unsafe } {
+    if client == 0 || client == d.me || Seq.client_get(d.seq, client, d.client) < 0 { return false }
+    let name = Seq.client_name(d.client)
+    let through = "Midi Through"
+    for i in 0..through.len() { if byte(name, i) != through.byte(i) { return true } }
+    false
+}
+
+/// Listens to a port, if it is one to listen to.
+fn Desk.welcome(d: Desk, client: i32, port: i32) needs { Seq, std.Unsafe } {
+    if !d.wants(client) || Seq.port_get(d.seq, client, port, d.info) < 0 { return }
+    if Seq.port_caps(d.info) & READABLE == READABLE { let _ = Seq.connect(d.seq, d.port, client, port) }
+}
+
+/// Listens to the system's news and to every keyboard there is.
+fn Desk.greet(d: Desk) needs { Seq, std.Unsafe } {
+    // First the news, so nothing plugged in meanwhile is missed.
+    let _ = Seq.connect(d.seq, d.port, 0, 1)
+    let found: Vec<(i32, i32)> = []
+    Seq.client_first(d.client, -1)
+    while Seq.client_next(d.seq, d.client) >= 0 {
+        let client = Seq.client_of(d.client)
+        Seq.port_client(d.info, client)
+        Seq.port_first(d.info, -1)
+        while Seq.port_next(d.seq, d.info) >= 0 { found.push((client, Seq.port_of(d.info))) }
+    }
+    for f in found { d.welcome(f.0, f.1) }
+}
+
+/// The keyboards' thread, until `bell` rings. Without a sequencer it ends at once.
+pub fn run(link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<Hit>, bell: Bell) needs { Seq, std.Unsafe } {
+    let .Some(d) = open() else { return }
+    d.greet()
+    let fds: Vec<PollFd> = [PollFd { fd: bell.fd }, PollFd { fd: -1 }]
+    let _ = Seq.files(d.seq, mut fds[1..2], 1, 1)
+    let keys = Keys {}
+    let out: Vec<Hit> = []
+    // Releases the realtime thread had no room for. A lost one would sound forever.
+    let owed: Vec<u8> = []
+    loop {
+        if Seq.poll(mut fds, 2, if owed.is_empty() { -1 } else { 2 }) > 0 && fds[0].revents != 0 { break }
+        // The sequencer is gone.
+        if fds[1].revents & ~1 != 0 { break }
+        let at = std.perf.now_ns()
+        out.clear()
+        loop {
+            let p: u64 = 0
+            let code = Seq.input(d.seq, mut p)
+            if code == -EAGAIN { break }
+            if code < 0 || p == 0 {
+                keys.hear(.Lost, at, mut out)
+                break
+            }
+            if byte(p, 0) == PORT_START && byte(p, 12) == 0 { d.welcome(byte(p, 16).to_i32(), byte(p, 17).to_i32()) }
+            if event_at(p, d.me.to_u8()) is .Some(e) { keys.hear(e, at, mut out) }
+        }
+        link.with() { l => pass(l, out, mut owed) }
+        for h in out { let _ = hits.send(h) }
+    }
+    out.clear()
+    keys.hear(.Lost, std.perf.now_ns(), mut out)
+    link.with() { l => pass(l, out, mut owed) }
+    d.close()
+}
+
+/// Gives the realtime thread the releases it is owed and then `out`, in order.
+fn pass(l: daw.song.Link, out: Vec<Hit>, mut owed: Vec<u8>) {
+    let n: u64 = 0
+    while n < owed.len() && l.key(owed[n], 0, false) { n += 1 }
+    owed.drop_front(n)
+    for h in out {
+        if owed.is_empty() && l.key(h.pitch, h.vel, h.on) { continue }
+        // A note that comes this late is better not played.
+        if !h.on { owed.push(h.pitch) }
+    }
+}
