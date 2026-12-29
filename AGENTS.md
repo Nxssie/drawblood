@@ -4,10 +4,11 @@ DAW nativo para Linux escrito en Blood. El paquete y los namespaces siguen siend
 
 ## Por qué
 
-- REAPER: la UI no gusta. Bitwig: no se quiere una UI sobre la JVM (su motor de audio sí es C++).
-- FL Studio y Ableton no funcionan bien en Linux.
-- El diferencial es la UI, no el motor. Referencia: el piano roll de FL Studio.
+- Un DAW nativo para Linux, sin capas de compatibilidad ni máquinas virtuales por debajo.
+- El diferencial es la UI, no el motor. Por defecto se parece a Ableton; la otra disposición, a FL Studio.
 - Blood es una decisión tomada, aunque sea pre-alpha. "Puro Blood" salvo el FFI imprescindible.
+- Licencia GPL-3.0-or-later. No se acepta código de otros hasta decidir cómo se licencia.
+- Si existe `AGENTS.local.md`, léelo: son las notas de este equipo y no se suben.
 
 ## Primer experimento: piano roll
 
@@ -35,14 +36,13 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - El estado del callback vive en una caja compartida de `std.hot`; solo la toma el hilo de audio. Con la interfaz se comparten atómicos.
 - Solo `daw.main` puede abrir `std.Unsafe`: los programas de prueba son subcomandos.
 
-- 10 minutos a 128 samples por la salida de la placa, con el parche `strings`: 0 ciclos tarde, perdidos o con huecos (`drawblood probe`).
-- El reloj de animación de `pkg/ui` en Linux va a 120 Hz. `src/window.blood` tiene un bucle propio que no lo usa: 143 fps en el monitor de 144 Hz.
+- 10 minutos a 128 samples, con el parche `strings`: 0 ciclos tarde, perdidos o con huecos (`drawblood probe`).
+- El reloj de animación de `pkg/ui` en Linux va a 120 Hz. `src/window.blood` tiene un bucle propio que no lo usa: 143 fps en un monitor de 144 Hz.
 - Las notas se pintan con `v.paint_rect` en un solo nodo. `drawblood bench SEGUNDOS NOTAS`: preparar un frame cuesta unos 0,4 ms con 2.000 notas y 1,7 ms con 10.000.
 - `src/song.blood`: secuenciador del hilo de audio (con su propia copia de las notas), cola sin bloqueos de la interfaz al audio y reloj del audio a la interfaz. Hasta 16 pistas (`Part`). El tempo va en centésimas de bpm y las notas en ticks; `Song.next` es el primer tick pendiente, para que cambiar el tempo no salte ni repita notas.
 - `drawblood bench SEGUNDOS NOTAS SINK` mide dibujo y audio a la vez: 143 fps y 0 xruns en 20 s, y el bucle repite con 0 ms de desfase.
-- Prueba final (2026-12-28), 10 minutos con 2.000 notas a la vista, bucle sonando y edición automática por la salida de la placa: 143 fps, 4 frames lentos de 86.383 (el peor, 83 ms, sin explicar) y 0 xruns en 225.398 ciclos.
+- Prueba final (2026-12-28), 10 minutos con 2.000 notas a la vista, bucle sonando y edición automática: 143 fps, 4 frames lentos de 86.383 (el peor, 83 ms, sin explicar) y 0 xruns en 225.398 ciclos.
 - Para medir sin ruido usa ganancia 0 (`drawblood bench SEGUNDOS NOTAS SINK 0`). No silencies el stream con `pactl`: WirePlumber lo recuerda y la app se queda muda la próxima vez.
-- Los fps siguen al monitor donde está la ventana: en DP-2 (60 Hz) da 60. Para medir, que esté en DP-1.
 - `src/edit.blood`: edición con el ratón, selección (Ctrl), copiar, pegar y repetir (Ctrl+B). Las notas se cambian solo con `Roll.set`, que también avisa al audio. Una nota conserva su hueco (`slot`); borrar deja `len` a 0 y el hueco se reutiliza. Alt ignora la rejilla.
 - `src/bar.blood`: barra (tempo y bucle: arrastrar, rueda o clic y escribir), regla y tarjetas de pistas. `src/paint.blood` lo dibuja todo en un nodo; el texto siempre queda encima de los rectángulos, así que no se puede tapar.
 - Deshacer (`Roll.step_back`) va por gestos: todo lo que cambia entre pulsar y soltar el botón es un paso. Incluye tempo, bucle y añadir o quitar pistas (`Globals`); no volumen, M, S ni instrumento. Una pista quitada sigue en memoria hasta cerrar, y cuenta para las 16. En Wayland, una letra con Shift llega en mayúscula.
@@ -79,11 +79,9 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - Están las dependencias de Wayland, XCB, xkbcommon, FreeType, HarfBuzz y Fontconfig.
 - `wgpu-native` 29.0.1.1 instalado desde AUR en `/usr`. El wrapper de Clang del README de `pkg/ui` no vale para un proyecto externo.
 - Si se instala una cabecera que `pkg/ui` detecta con `__has_include`, Blood puede reutilizar el `.o` viejo: borra `k2-objects` de este proyecto en `~/.cache/blood/v1/ws/`.
-- Hay una carpeta `~/Projects/oss/blood-lang`, sin revisar.
 
 ## Reglas
 
 - Usa la skill `blood` antes de tocar `.blood`.
 - El callback de audio no aloca, no bloquea y no hace I/O.
 - Pregunta antes de instalar paquetes del sistema.
-- El brainstorming va en `~/Projects/scratch`; aquí solo el proyecto.
