@@ -7,7 +7,7 @@ pkgdesc='A small studio to write music on a piano roll'
 arch=('x86_64')
 url='https://github.com/Nxssie/drawblood'
 # wgpu-native is in the AUR.
-depends=('fontconfig' 'freetype2' 'glibc' 'harfbuzz' 'libpipewire' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'wgpu-native')
+depends=('alsa-lib' 'fontconfig' 'freetype2' 'glibc' 'harfbuzz' 'libpipewire' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'wgpu-native')
 makedepends=('clang')
 optdepends=('kdialog: to choose files on KDE'
             'zenity: to choose files elsewhere')

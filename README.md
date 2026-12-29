@@ -1,6 +1,6 @@
 # drawblood
 
-A small native studio for Linux to write music on a piano roll. It is written in
+A small native studio for Linux: an arrangement with clips, a piano roll and a mixer. It is written in
 [Blood](https://github.com/anomalyco/blood), draws with the GPU and plays through PipeWire.
 
 ![drawblood](docs/drawblood.png)
@@ -8,7 +8,10 @@ A small native studio for Linux to write music on a piano roll. It is written in
 - Up to 16 tracks, each on a built-in synth, drums, a WAV file or a VST3 instrument.
 - A mixer with volume, pan, reverb and delay.
 - Songs are `.vein` files: plain text that you can read and compare.
-- Export to 24-bit WAV, from the window or the command line.
+- A browser with instruments, presets, plugins and samples to drag onto a track.
+- MIDI keyboards, or the computer's own, to play and to record. Metronome and quantise.
+- Export to 24-bit WAV, from the window or the command line. `.mid` files in and out.
+- The tracks are played on several cores.
 - A recovery copy every minute, in case something goes wrong.
 
 This is version 0.1.0. It is young: keep copies of what matters to you.
@@ -18,7 +21,7 @@ This is version 0.1.0. It is young: keep copies of what matters to you.
 You need Linux on x86-64, PipeWire, a GPU with Vulkan, and:
 
 - [Blood](https://github.com/anomalyco/blood) 0.0.25 and Clang 16 or later, to build.
-- `libpipewire`, `libX11`, `libxcb`, `libxkbcommon`, `wayland`, `harfbuzz`, `fontconfig`, `freetype`
+- `libpipewire`, `alsa-lib`, `libX11`, `libxcb`, `libxkbcommon`, `wayland`, `harfbuzz`, `fontconfig`, `freetype`
   and [`wgpu-native`](https://github.com/gfx-rs/wgpu-native) 29, with their headers.
 - `kdialog` or `zenity`, to choose files.
 
@@ -36,7 +39,7 @@ That installs into `~/.local`. `PREFIX=/usr/local packaging/install.sh` puts it 
 ```sh
 drawblood                                  # a new song
 drawblood song.vein                        # open a song, or start it
-drawblood demo                             # 2,000 notes to play with
+drawblood demo/demo.vein                   # a song to look around in
 drawblood export song.vein out.wav         # without a window; --loop for only the loop
 drawblood song.vein --vst Synth.vst3       # put the first track on a plugin
 ```
@@ -53,6 +56,10 @@ click to erase it.
 | Ctrl+A, C, X, V | Select all, copy, cut, paste |
 | Ctrl+B | Repeat the selection after itself |
 | Arrows, Shift+Up or Down | Move the selection, by an octave |
+| Ctrl+E, F2 | Split a clip, name it or its track |
+| R, Q | Record, move to the grid |
+| Ctrl+K | Play with the letters: A to P are notes, Z and X change the octave, C and V how hard |
+| Ctrl+Alt+B, Ctrl+F | Show the browser, search in it |
 | Alt | Ignore the grid while dragging |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+wheel | Zoom |
