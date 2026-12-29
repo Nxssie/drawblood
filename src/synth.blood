@@ -40,12 +40,16 @@ priv const COUNT: u64 = 24
 
 priv const NAMES: [str; 24] = [
     "Shape 1", "Shape 2", "Mix", "Tune 2", "Detune", "Unison", "Sub", "Noise"
-    "Cutoff", "Reso", "Env Amt", "Keytrack", "F Attack", "F Decay", "F Sustain"
-    "Attack", "Decay", "Sustain", "Release", "LFO Rate", "LFO Amt", "Glide", "Velocity", "Level"
+    "Cutoff", "Reso", "Envelope", "Keytrack", "Attack", "Decay", "Sustain"
+    "Attack", "Decay", "Sustain", "Release", "Rate", "Amount", "Glide", "Velocity", "Level"
 ]
 priv const START: [u32; 24] = [500, 500, 350, 500, 380, 0, 200, 0, 560, 200, 680, 400, 0, 520, 300, 120, 550, 700, 420, 650, 500, 0, 500, 800]
 
-pub fn params() -> Vec<daw.inst.Param> { [daw.inst.Param { name: NAMES[i].clone(), start: START[i] } for i in 0..COUNT] }
+pub fn params() -> Vec<daw.inst.Param> { [daw.inst.Param { name: NAMES[i].clone(), start: START[i], group: group_of(i) } for i in 0..COUNT] }
+
+priv fn group_of(i: u64) -> str {
+    if i < CUTOFF { "Oscillators" } else if i < ATTACK { "Filter" } else if i < LFO_RATE { "Amp" } else if i < GLIDE { "LFO" } else { "Voice" }
+}
 
 // What each control means. The sound and the words under the knob both come from here.
 
@@ -802,9 +806,7 @@ pub fn Synth.render(mut s: Synth, mut mix: [f32], frames: u64) {
 }
 
 /// A sound to start from. Its controls are in the order of `params`.
-pub struct Preset { name: str, params: Vec<u32> }
-
-pub fn presets() -> Vec<Preset> {
+pub fn presets() -> Vec<daw.inst.Preset> {
     [
         preset("Warm Keys", [500, 500, 350, 500, 380, 0, 200, 0, 600, 200, 720, 500, 0, 560, 350, 120, 600, 650, 440, 650, 500, 0, 500, 857])
         preset("Round Bass", [500, 0, 400, 500, 0, 0, 450, 0, 500, 250, 680, 300, 0, 520, 250, 80, 600, 650, 250, 600, 500, 0, 350, 803])
@@ -825,4 +827,4 @@ pub fn presets() -> Vec<Preset> {
     ]
 }
 
-priv fn preset(name: str, x: [u32; 24]) -> Preset { Preset { name: name.clone(), params: [v for v in x] } }
+priv fn preset(name: str, x: [u32; 24]) -> daw.inst.Preset { daw.inst.Preset { name: name.clone(), params: [v for v in x] } }

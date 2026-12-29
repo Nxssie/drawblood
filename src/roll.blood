@@ -80,6 +80,8 @@ pub struct Track {
     heard: str = ""
     /// Plugins it played on before, in case the user goes back to one.
     past: Vec<daw.vein.Sound> = []
+    /// The name of the last preset chosen for it.
+    preset: str = ""
 }
 
 /// Takes the plugin's state of now, and says whether it really changed. If not, the saved one stays.
@@ -126,6 +128,9 @@ pub struct Roll {
     record: bool = false
     /// How loud each track is, and last the master: 1 is as loud as it goes.
     meters: [f32; 17] = [0.0f32; 17]
+    /// The loudest each was lately, and how many seconds that stays.
+    peaks: [f32; 17] = [0.0f32; 17]
+    kept: [f32; 17] = [0.0f32; 17]
     layout: Layout = .Full
     view: View = .Notes
     detail: Detail = .Closed
@@ -161,6 +166,13 @@ pub struct Roll {
     /// A control of the bar or the tracks being dragged, and the one being typed into.
     knob: Option<Knob> = .None
     typing: Option<Typing> = .None
+    /// The knob or fader of the panels being turned.
+    twist: Option<Twist> = .None
+    /// How far the mixer is scrolled, and whether its scroll bar is held.
+    mixer_x: f32 = 0.0
+    sliding: bool = false
+    /// Presses in a row at the same place: 2 is a double click.
+    clicks: u32 = 1
     menu: Option<Menu> = .None
     /// What a track can play on besides our synth: paths.
     instruments: Vec<str> = []
@@ -294,7 +306,7 @@ pub fn Roll.beats() -> Roll {
 pub enum Msg {
     Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods }
     Grab { x: f32, y: f32 }
-    Press { x: f32, y: f32, mods: ui.Mods }
+    Press { x: f32, y: f32, mods: ui.Mods, clicks: u32 = 1 }
     Erase { x: f32, y: f32 }
     Point { x: f32, y: f32, mods: ui.Mods }
     Release
@@ -331,7 +343,7 @@ fn input(e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {
         .Wheel { dx, dy, .. } => .Send(.Wheel { x: e.x, y: e.y, dx, dy, mods: e.mods })
         .Down { button: .Middle, .. } => .Send(.Grab { x: e.x, y: e.y })
-        .Down { button: .Left, .. } => .Send(.Press { x: e.x, y: e.y, mods: e.mods })
+        .Down { button: .Left, clicks } => .Send(.Press { x: e.x, y: e.y, mods: e.mods, clicks })
         .Down { button: .Right, .. } => .Send(.Erase { x: e.x, y: e.y })
         .Move => .Send(.Point { x: e.x, y: e.y, mods: e.mods })
         .Up { .. } => .Send(.Release)
@@ -389,7 +401,8 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Grab { x, y } => if r.held is .None && r.area_at(y) == .Notes { r.grab = .Some((x, y)) }
-        .Press { x, y, mods } => {
+        .Press { x, y, mods, clicks } => {
+            r.clicks = clicks
             if r.down(x, y, mods, false) is .Some(m) { update(mut r, m, mut cmds) }
         }
         .Erase { x, y } => { let _ = r.down(x, y, ui.Mods {}, true) }

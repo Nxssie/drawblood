@@ -1,0 +1,92 @@
+/// The gestures over the velocities.
+namespace daw.roll
+
+/// 48 points per beat. The lane is 72 tall.
+priv fn lane(vels: Vec<u8>) -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0, velocity: true }
+    for i in 0..vels.len() { let _ = r.add(daw.song.Note { start: (i * 960).to_u32(), len: 240, pitch: 60, vel: vels[i] }) }
+    r.finish()
+    r
+}
+
+priv fn vels(r: Roll) -> Vec<u8> { [n.vel for n in r.tracks[r.cur].notes] }
+
+/// Moves along the points with the button down, given as a beat and a velocity.
+priv fn stroke(mut r: Roll, points: Vec<(f32, f32)>, mods: ui.Mods) {
+    let p = r.place(.Velocity)
+    let cmds = ui.Cmds.new<Msg>()
+    for i in 0..points.len() {
+        let (x, y) = (r.cam.x_of(points[i].0 * PPQ), p.y + vel_y(points[i].1, p.h))
+        update(mut r, if i == 0 { .Press { x, y, mods } } else { .Point { x, y, mods } }, mut cmds)
+    }
+    update(mut r, .Release, mut cmds)
+}
+
+test "a stem goes where it is dragged, as one step of undo" {
+    let r = lane([100, 100])
+    stroke(mut r, [(1.0, 100.0), (1.0, 80.0), (1.0, 40.0)], ui.Mods {})
+    assert vels(r) == [100, 40] && r.undo.len() == 2 && r.edit is .None
+    // Off its head it comes to the pointer at once, and it never goes past the ends.
+    stroke(mut r, [(0.0, 20.0)], ui.Mods {})
+    assert vels(r) == [20, 40]
+    stroke(mut r, [(0.0, 20.0), (0.0, -300.0)], ui.Mods {})
+    assert vels(r) == [1, 40]
+    stroke(mut r, [(0.0, 1.0), (0.0, 400.0)], ui.Mods {})
+    assert vels(r) == [127, 40]
+    for _ in 0..4u64 { r.step_back(false) }
+    assert vels(r) == [100, 100]
+}
+
+test "a click on a head changes nothing, and Alt is ten times slower" {
+    let r = lane([100])
+    stroke(mut r, [(0.03, 97.0)], ui.Mods {})
+    assert vels(r) == [100] && r.undo.len() == 1
+    stroke(mut r, [(0.0, 100.0), (0.0, 50.0)], ui.Mods { opt: true })
+    assert vels(r) == [95]
+}
+
+test "a drag across leaves a line over the notes it passed, however fast" {
+    let r = lane([100, 100, 100, 100, 100])
+    stroke(mut r, [(0.5, 20.0), (3.5, 110.0)], ui.Mods {})
+    assert vels(r) == [100, 35, 65, 95, 100] && r.undo.len() == 2
+    // From a stem and back over it.
+    stroke(mut r, [(4.0, 100.0), (4.0, 60.0), (2.0, 60.0), (3.0, 10.0)], ui.Mods {})
+    assert vels(r) == [100, 35, 60, 10, 60]
+}
+
+test "one of the selected ones moves all by the same, and they come back from the end as they were" {
+    let r = lane([100, 60, 30, 90])
+    for i in 0..3u64 { r.pick(i, true) }
+    stroke(mut r, [(1.0, 60.0), (1.0, 100.0), (1.0, 80.0)], ui.Mods {})
+    assert vels(r) == [120, 80, 50, 90] && r.selected() == 3 && r.undo.len() == 2
+    stroke(mut r, [(0.0, 120.0), (0.0, 127.0), (0.0, 400.0), (0.0, 120.0)], ui.Mods {})
+    assert vels(r) == [120, 80, 50, 90]
+    // One that is not lets the others go.
+    stroke(mut r, [(3.0, 90.0), (3.0, 70.0)], ui.Mods {})
+    assert vels(r) == [120, 80, 50, 70] && r.selected() == 0
+}
+
+test "in a chord the nearest head goes, but a selected one first" {
+    let r = lane([])
+    for vel in [120u8, 70, 20] { let _ = r.add(daw.song.Note { start: 960, len: 240, pitch: vel, vel }) }
+    r.finish()
+    stroke(mut r, [(1.0, 72.0), (1.0, 60.0)], ui.Mods {})
+    assert vels(r) == [120, 58, 20]
+    r.pick(2, true)
+    stroke(mut r, [(1.0, 118.0), (1.0, 113.0)], ui.Mods {})
+    assert vels(r) == [120, 58, 15]
+    // A line across takes only the selected one too.
+    r.sel = []
+    r.pick(0, true)
+    stroke(mut r, [(0.5, 40.0), (1.5, 40.0)], ui.Mods {})
+    assert vels(r) == [40, 58, 15]
+}
+
+test "the keyboard waits while a velocity is dragged" {
+    let r = lane([100, 100])
+    let p = r.place(.Velocity)
+    let _ = r.down(r.cam.x_of(0.0), p.y + vel_y(100.0, p.h), ui.Mods {}, false)
+    r.delete_selected()
+    r.step_back(false)
+    assert vels(r) == [100, 100] && r.tracks[0].notes[0].len > 0 && r.undo.len() == 1
+}

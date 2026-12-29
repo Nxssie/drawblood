@@ -25,7 +25,8 @@ pub fn Kind.word(k: Kind) -> u64 { match k { .Synth => 0, .Drums => 1, .Sampler 
 pub fn Kind.from_word(w: u64) -> Kind { if w == 1 { .Drums } else if w == 2 { .Sampler } else { .Synth } }
 
 /// A control, as its panel shows it.
-pub struct Param { name: str, start: u32 }
+/// Those in a row with the same `group` go together under that title.
+pub struct Param { name: str, start: u32, group: str = "" }
 
 /// The controls of an instrument, in the order `Inst.set` numbers them.
 pub fn params(k: Kind) -> Vec<Param> {
@@ -35,6 +36,19 @@ pub fn params(k: Kind) -> Vec<Param> {
         .Sampler => daw.sampler.params()
     }
 }
+
+/// What control `i` says when it is at `value`.
+pub fn text_of(k: Kind, i: u64, value: u32) -> str {
+    match k {
+        .Synth => daw.synth.text_of(i, value)
+        _ => "${(value + 5) / 10} %"
+    }
+}
+
+/// A sound to start from: a value for each control.
+pub struct Preset { name: str, params: Vec<u32> }
+
+pub fn presets(k: Kind) -> Vec<Preset> { if k == .Synth { daw.synth.presets() } else { [] } }
 
 /// A sound in memory for the sampler: `frames` interleaved stereo frames at 48 kHz. The plugins'
 /// thread owns the memory and frees it once the realtime thread has let go.

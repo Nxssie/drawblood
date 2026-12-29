@@ -7,6 +7,8 @@ pub enum Menus {
     Files
     /// What a track can play on.
     Instrument { track: u64 }
+    /// The presets of the track's instrument.
+    Preset { track: u64 }
 }
 
 /// An open list and the point of the window it grows from: down, or up if there is no room.
@@ -36,6 +38,10 @@ pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
             for path in r.instruments { out.push((label(path), path == now)) }
             out.push(("A WAV file...", false))
             out.push(("Its controls   E", false))
+        }
+        .Preset { track } => {
+            let now = if r.preset_of(track) is .Some(p) { p.0 } else { std.u64.MAX }
+            for p in presets_of(r, track) { out.push((p.name.clone(), out.len() == now)) }
         }
     }
     out
@@ -75,6 +81,7 @@ fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
             let path = if i == 0 { "" } else { r.instruments[i - 1].clone() }
             if path != r.tracks[track].sound.path { r.swap = .Some(Swap { track, path }) }
         }
+        .Preset { track } => r.set_preset(track, i)
     }
     .None
 }

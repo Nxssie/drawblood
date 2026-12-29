@@ -16,6 +16,9 @@ pub enum Tool {
     Erase
     /// Selects what the box from where it started touches.
     Box
+    /// Changes how hard notes are played: `src/velocity.blood`. `all` is for the selected ones,
+    /// `across` for those the pointer goes over. `at` is the height the hand is at.
+    Velocity { all: bool, across: bool, at: f32 }
 }
 
 /// A drag in progress. `was` is the note as it was when the button went down at `tick` and `row`.
@@ -261,6 +264,7 @@ pub fn Roll.drag(mut r: Roll, x: f32, y: f32, exact: bool) {
                 r.set(b.track, b.slot, daw.song.Note { len: std.num.max(b.note.len.to_i64() + more, 30).to_u32(), ..b.note })
             }
         }
+        .Velocity { .. } => {}
         .Erase => {
             // A fast mouse skips points: erase along the whole way.
             let steps = std.f32.floor(std.num.max((x - e.x).abs(), (y - e.y).abs()) / 2.0) + 1.0
