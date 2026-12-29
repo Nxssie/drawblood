@@ -34,6 +34,45 @@ pub enum Cmd {
     Preview { pitch: u8, vel: u8 }
 }
 
+/// What the song plays on: our own synth, or a plugin. A plugin wants the notes of a whole cycle
+/// at once, so for one they are only written down here, and `daw.out` hands them over.
+pub struct Synth {
+    own: audio.AnalogPolySynth
+    hosted: bool = false
+    notes: Vec<daw.vst3.Note>
+    count: u64 = 0
+    /// Frames of this cycle already rendered.
+    at: u64 = 0
+}
+
+pub fn Synth.new(patch: audio.AnalogPatch) -> Synth {
+    Synth { own: audio.AnalogPolySynth.new(patch, 7), notes: Vec.filled(daw.vst3.MAX_EVENTS, daw.vst3.Note { at: 0, on: false, pitch: 0, vel: 0.0 }) }
+}
+
+@budget(max_heap_allocs: 0)
+fn Synth.note(mut y: Synth, pitch: u64, vel: f32, on: bool) {
+    if !y.hosted {
+        if on { y.own.note_on_midi(pitch.to_f32(), vel) } else { y.own.note_off_midi(pitch.to_f32()) }
+        return
+    }
+    // The last places are kept for releases: losing one would leave a note hanging.
+    if y.count >= (if on { daw.vst3.MAX_EVENTS - 256 } else { daw.vst3.MAX_EVENTS }) { return }
+    y.notes[y.count] = daw.vst3.Note { at: y.at.to_u32(), on, pitch: pitch.to_u8(), vel }
+    y.count += 1
+}
+
+@budget(max_heap_allocs: 0)
+fn Synth.render(mut y: Synth, mut mix: [f32], frames: u64) {
+    if y.hosted { y.at += frames } else { y.own.render_stereo_add(mut mix, frames) }
+}
+
+/// The plugin has the notes: the next cycle starts empty.
+@budget(max_heap_allocs: 0)
+pub fn Synth.handed(mut y: Synth) {
+    y.count = 0
+    y.at = 0
+}
+
 @derive(Copy)
 struct Hit { at: u64, note: Note }
 
@@ -61,14 +100,14 @@ pub fn Song.new(notes: Vec<Note>, loop_ticks: u64) -> Song {
 pub fn Song.pos(s: Song) -> u64 { (s.origin + s.played) % s.loop_len }
 
 @budget(max_heap_allocs: 0)
-fn Song.release(mut s: Song, mut synth: audio.AnalogPolySynth, pitch: u64) {
+fn Song.release(mut s: Song, mut synth: Synth, pitch: u64) {
     if s.left[pitch] == 0 { return }
     s.left[pitch] = 0
-    synth.note_off_midi(pitch.to_f32())
+    synth.note(pitch, 0.0, false)
 }
 
 @budget(max_heap_allocs: 0)
-pub fn Song.apply(mut s: Song, mut synth: audio.AnalogPolySynth, c: Cmd) {
+pub fn Song.apply(mut s: Song, mut synth: Synth, c: Cmd) {
     match c {
         .Set { slot, note } => {
             let i = slot.to_u64()
@@ -94,16 +133,16 @@ pub fn Song.apply(mut s: Song, mut synth: audio.AnalogPolySynth, c: Cmd) {
 
 /// Sounds a note for `frames`, cutting the one that held the same pitch.
 @budget(max_heap_allocs: 0)
-fn Song.start(mut s: Song, mut synth: audio.AnalogPolySynth, pitch: u8, vel: u8, frames: u64) {
+fn Song.start(mut s: Song, mut synth: Synth, pitch: u8, vel: u8, frames: u64) {
     let p = pitch.to_u64() % 128
     s.release(mut synth, p)
-    synth.note_on_midi(p.to_f32(), vel.to_f32() / 127.0)
+    synth.note(p, vel.to_f32() / 127.0, true)
     // One more than its length: 1 means "release now".
     s.left[p] = frames + 1
 }
 
 @budget(max_heap_allocs: 0)
-fn Song.jump(mut s: Song, mut synth: audio.AnalogPolySynth, to: u64, playing: bool) {
+fn Song.jump(mut s: Song, mut synth: Synth, to: u64, playing: bool) {
     for p in 0..128u64 { s.release(mut synth, p) }
     s.origin = to
     s.played = 0
@@ -132,7 +171,7 @@ fn Song.collect(mut s: Song, from: u64, to: u64) -> u64 {
 
 /// Adds `frames` interleaved stereo frames to `mix`, starting and ending notes on their exact sample.
 @budget(max_heap_allocs: 0)
-pub fn Song.render(mut s: Song, mut synth: audio.AnalogPolySynth, mut mix: [f32], frames: u64) {
+pub fn Song.render(mut s: Song, mut synth: Synth, mut mix: [f32], frames: u64) {
     let done: u64 = 0
     while done < frames {
         // One span never crosses the end of the loop. Stopped, only previews sound.
@@ -155,7 +194,7 @@ pub fn Song.render(mut s: Song, mut synth: audio.AnalogPolySynth, mut mix: [f32]
             for p in 0..128u64 {
                 if s.left[p] > 1 { step = std.num.min(step, s.left[p] - 1) }
             }
-            synth.render_stereo_add(mut mix[(done + t) * 2..(done + t + step) * 2], step)
+            synth.render(mut mix[(done + t) * 2..(done + t + step) * 2], step)
             for p in 0..128u64 {
                 if s.left[p] > 1 { s.left[p] -= step }
             }

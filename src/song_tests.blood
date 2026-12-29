@@ -1,7 +1,7 @@
 /// The sequencer and its two channels, without PipeWire or a window.
 namespace daw.song
 
-priv fn synth() -> audio.AnalogPolySynth { audio.AnalogPolySynth.new(audio.AnalogPatch.moog_lead_or_bass(), 7) }
+priv fn synth() -> daw.song.Synth { daw.song.Synth.new(audio.AnalogPatch.moog_lead_or_bass()) }
 
 /// Plays `notes` for `total` frames in cycles of `block`.
 priv fn play(notes: Vec<Note>, loop_ticks: u64, total: u64, block: u64) -> Vec<f32> {
@@ -47,7 +47,7 @@ test "the loop repeats and nothing hangs after stopping" {
     assert s.pos() == 938 * 128 % 12000
     s.apply(mut y, .Stop)
     for _ in 0..4000u64 { s.render(mut y, mut mix, 128) }
-    assert y.active_voices() == 0
+    assert y.own.active_voices() == 0
 }
 
 test "removing a sounding note releases it" {
@@ -107,4 +107,21 @@ test "stretching a sounding note keeps it, and a preview ends by itself" {
     assert s.left[64] > 0
     for _ in 0..75u64 { s.render(mut y, mut mix, 128) }
     assert s.left[64] == 0 && s.pos() == at
+}
+
+test "a plugin gets every note of the cycle on its frame" {
+    // 25 frames per tick: starts at frame 50, ends at 125.
+    let s = Song.new([Note { start: 2, len: 3, pitch: 60, vel: 127 }], 960)
+    let y = synth()
+    y.hosted = true
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    s.apply(mut y, .Play)
+    s.render(mut y, mut mix, 128)
+    assert y.count == 2
+    assert y.notes[0].on && y.notes[0].at == 50 && y.notes[0].pitch == 60 && y.notes[0].vel == 1.0
+    assert !y.notes[1].on && y.notes[1].at == 125
+    y.handed()
+    s.render(mut y, mut mix, 128)
+    assert y.count == 0
+    for x in mix { assert x == 0.0 }
 }

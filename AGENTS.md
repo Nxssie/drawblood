@@ -19,7 +19,7 @@ Pasa si, mientras se edita:
 - La UI va a la tasa de refresco del monitor con unas 2.000 notas en pantalla.
 - No hay xruns durante 10 minutos con buffer de 128 samples a 48 kHz (unos 2,7 ms).
 
-Fuera por ahora: plugins, mixer y guardar proyectos. Después: hosting CLAP.
+Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está hecho). Después: hosting CLAP.
 
 ## Lo que se sabe (leído en la documentación, sin probar)
 
@@ -46,6 +46,10 @@ Fuera por ahora: plugins, mixer y guardar proyectos. Después: hosting CLAP.
 - Los fps siguen al monitor donde está la ventana: en DP-2 (60 Hz) da 60. Para medir, que esté en DP-1.
 - `src/edit.blood`: edición con el ratón. Las notas se cambian solo con `Roll.set`, que también avisa al audio. Una nota conserva su hueco (`slot`); borrar deja `len` a 0 y el hueco se reutiliza.
 - Deshacer (`Roll.step_back`) va por gestos: todo lo que cambia entre pulsar y soltar el botón es un paso. En Wayland, una letra con Shift llega en mayúscula.
+- `src/vein.blood`: archivos `.vein`, de texto y con versión. `drawblood cancion` abre o empieza `cancion.vein`; Ctrl+S guarda. Al cerrar con cambios se escribe `cancion.vein.recovered`; al abrir esa copia se sigue trabajando en `cancion.vein`, y al guardar se borra la copia. El archivo guarda los bpm, pero de momento solo se aceptan 120.
+- `src/vst3.blood`: carga un instrumento VST3 y lo toca dentro del proceso (si el plugin se cae, la app también). Las llamadas a C++ van por puntero con `@indirect`; los tamaños de las estructuras se compararon con los de Clang. Aún no hay ventana del plugin, ni parámetros, ni se guarda en el `.vein`.
+- `drawblood CANCION --vst RUTA.vst3` suena con el plugin; `drawblood vst RUTA.vst3` lo prueba sin ventana ni sonido. Con Vital 1.x y 2.000 notas: 0,1 ms de media por ciclo, máximo 1,3 ms, 0 xruns y 143 fps en 18 s.
+- Vital está en `vst/` (fuera de git) y necesita `libcurl-gnutls`. No está instalada: hay una copia en `vst/lib`, que se usa con `LD_LIBRARY_PATH=vst/lib`.
 - `drawblood sync` abre una nota por negra para juzgar la sincronía y `drawblood empty` abre vacío.
 - En `pkg/ui`, lee el tamaño de la ventana con `v.width()` y `v.height()`. Con `v.vp()` no se repinta al redimensionar.
 

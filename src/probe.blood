@@ -35,3 +35,41 @@ pub fn run(a: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.pw.Client, 
     }
     0
 }
+
+/// Loads a VST3 and renders ten seconds of chords without a sound card: `drawblood vst PATH`.
+pub fn plugin(path: str) -> u8 needs { std.sys.Stdio, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
+    let p = try { daw.vst3.Plugin.load(path)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("could not load $path: ${e}")
+            return 1
+        }
+    }
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    let notes: Vec<daw.vst3.Note> = []
+    let max: u64 = 0
+    let sum: u64 = 0
+    let late: u64 = 0
+    let peak: f32 = 0.0
+    let first: u64 = 0
+    // Two warm-up cycles, then a chord of eight every half second, held for a quarter.
+    for c in 0..3750u64 {
+        notes.clear()
+        if c >= 2 && c % 188 == 2 || c % 188 == 96 {
+            for k in 0..8u64 { notes.push(daw.vst3.Note { at: 64, on: c % 188 == 2, pitch: (48 + k * 3).to_u8(), vel: 0.8 }) }
+        }
+        for i in 0..256u64 { mix[i] = 0.0 }
+        let start = std.perf.now_ns()
+        p.render(notes, notes.len(), true, c * 128, 1.0, mut mix, 128)
+        let spent = std.perf.now_ns() - start
+        sum += spent
+        max = std.num.max(max, spent)
+        if spent > 2_666_666 { late += 1 }
+        for i in 0..256u64 {
+            if first == 0 && mix[i] != 0.0 { first = c * 128 + i / 2 }
+            peak = std.num.max(peak, mix[i].abs())
+        }
+    }
+    p.close()
+    std.sys.Stdio.write_out("cycles=3750 avg_us=${sum / 3750 / 1000} max_us=${max / 1000} late=$late peak=$peak first_sound=$first\n")?
+    0
+}

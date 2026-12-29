@@ -1,0 +1,142 @@
+/// `.vein` files. Plain text: a version line, the tempo, the loop and one line per note, in ticks:
+///
+///     vein 1
+///     bpm 120
+///     loop 30720
+///     note START LEN PITCH VEL
+namespace daw.vein
+
+const VERSION: u64 = 1
+/// No note ends after this tick, more than a day at 120 bpm. It keeps every sum in 32 bits.
+const MAX_TICK: u32 = 1_000_000_000
+
+/// Why a file was refused, and on which line.
+@derive(Eq, Show)
+pub struct Bad { line: u64, why: str }
+
+pub fn write(r: daw.roll.Roll) -> str {
+    let lines: Vec<str> = ["vein $VERSION", "bpm ${daw.song.BPM}", "loop ${r.loop_ticks.to_u32()}"]
+    for n in r.notes {
+        // Erased notes leave empty slots behind.
+        if n.len > 0 { lines.push("note ${n.start} ${n.len} ${n.pitch} ${n.vel}") }
+    }
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+/// Whole number `s`, from `low` to `high`.
+priv fn number(s: str, low: u32, high: u32, line: u64) -> u32 fails { Bad } {
+    let n = try { std.num.parse_u32(s)? } catch { _ => fail Bad { line, why: "\"$s\" is not a whole number" } }
+    if n < low || n > high { fail Bad { line, why: "$n is not between $low and $high" } }
+    n
+}
+
+pub fn read(text: str) -> daw.roll.Roll fails { Bad } {
+    let r = daw.roll.Roll {}
+    let line: u64 = 0
+    let headed = false
+    for raw in std.text.lines(text) {
+        line += 1
+        let l = std.text.trim(raw)
+        if l.is_empty() { continue }
+        let w = std.text.split(l, " ")
+        if !headed {
+            if w.len() != 2 || w[0] != "vein" { fail Bad { line, why: "this is not a .vein file" } }
+            if number(w[1], 1, 1_000_000, line)?.to_u64() > VERSION { fail Bad { line, why: "a newer drawblood wrote this file" } }
+            headed = true
+        } else if w[0] == "bpm" && w.len() == 2 {
+            if number(w[1], 1, 1000, line)?.to_u64() != daw.song.BPM { fail Bad { line, why: "only ${daw.song.BPM} bpm works for now" } }
+        } else if w[0] == "loop" && w.len() == 2 {
+            r.loop_ticks = number(w[1], 240, 10_000_000, line)?.to_f32()
+        } else if w[0] == "note" && w.len() == 5 {
+            if r.notes.len() == daw.song.MAX_NOTES { fail Bad { line, why: "more than ${daw.song.MAX_NOTES} notes" } }
+            let start = number(w[1], 0, MAX_TICK, line)?
+            r.notes.push(daw.song.Note {
+                start, len: number(w[2], 1, MAX_TICK - start + 1, line)?
+                pitch: number(w[3], 0, 127, line)?.to_u8(), vel: number(w[4], 1, 127, line)?.to_u8()
+            })
+        } else { fail Bad { line, why: "\"$l\" is not understood" } }
+    }
+    if !headed { fail Bad { line: 1, why: "the file is empty" } }
+    r
+}
+
+/// The file being edited. An empty `path` has no name yet.
+pub struct Doc {
+    path: str = ""
+    failed: bool = false
+    /// The recovered copy this session started from. Saving makes it redundant and removes it.
+    from: str = ""
+}
+
+const RECOVERED: str = ".recovered"
+
+/// `s` without its last `n` bytes.
+priv fn cut(s: str, n: u64) -> str { s[0..s.len() - n].clone() }
+
+/// The document an argument names. A recovered copy stands for the song it was rescued from.
+pub fn Doc.named(arg: str) -> Doc {
+    if !std.text.ends_with(arg, RECOVERED) {
+        return Doc { path: if std.text.ends_with(arg, ".vein") { arg.clone() } else { "$arg.vein" } }
+    }
+    let path = arg.clone()
+    while std.text.ends_with(path, RECOVERED) { path = cut(path, RECOVERED.len()) }
+    Doc { path, from: arg.clone() }
+}
+
+pub fn Doc.title(d: Doc, dirty: bool) -> str {
+    let name = if d.path.is_empty() { "untitled" } else {
+        let parts = std.text.split(d.path, "/")
+        parts[parts.len() - 1].clone()
+    }
+    let mark = if dirty { "• " } else { "" }
+    let note = if d.failed { " (could not save)" } else { "" }
+    "$mark$name$note - drawblood"
+}
+
+/// Writes all of the song or leaves the old file as it was. Without a name yet, takes the first
+/// free one so nothing is ever overwritten.
+pub fn Doc.save(mut d: Doc, mut r: daw.roll.Roll) needs { std.sys.Fs } fails { std.sys.IoError } {
+    d.failed = true
+    if d.path.is_empty() {
+        let name = "untitled.vein"
+        let n: u64 = 2
+        while std.sys.Fs.exists(name)? {
+            name = "untitled-$n.vein"
+            n += 1
+        }
+        d.path = name
+    }
+    std.sys.Fs.write_durable(d.path, std.bytes.of_str(write(r)), .Stable)?
+    d.failed = false
+    r.dirty = false
+    if !d.from.is_empty() {
+        let old = d.from.clone()
+        d.from = ""
+        std.sys.Fs.remove(old)?
+    }
+}
+
+/// Keeps unsaved changes beside the song when the window closes, and says where. It only replaces
+/// the copy this session came from; any other gets a name of its own, as a new song.
+pub fn Doc.rescue(d: Doc, r: daw.roll.Roll) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let song = if d.path.is_empty() { "untitled.vein" } else { d.path.clone() }
+    let to = "$song$RECOVERED"
+    if !d.from.is_empty() { to = d.from.clone() }
+    else if std.sys.Fs.exists(to)? {
+        let stem = song.clone()
+        if std.text.ends_with(stem, ".vein") { stem = cut(stem, 5) }
+        let n: u64 = 2
+        while std.sys.Fs.exists("$stem-$n.vein")? || std.sys.Fs.exists("$stem-$n.vein$RECOVERED")? { n += 1 }
+        to = "$stem-$n.vein$RECOVERED"
+    }
+    std.sys.Fs.write_durable(to, std.bytes.of_str(write(r)), .Stable)?
+    to
+}
+
+/// The folder `path` is in, or nothing if it is the current one.
+pub fn folder(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    parts.truncate(parts.len() - 1)
+    if parts.len() == 1 && parts[0].is_empty() { "/" } else { std.text.join(parts, "/") }
+}

@@ -73,6 +73,10 @@ pub struct Roll {
     /// Length of the last note touched, which is what a new one gets.
     last_len: u32 = 960
     cursor: ui.PointerCursor = .Default
+    /// Something changed since the song was last saved.
+    dirty: bool = false
+    /// The user asked to save; the window's loop does it.
+    save: bool = false
 }
 
 /// Moves the playhead. If it was in view it stays in view, turning the page when it leaves.
@@ -123,6 +127,7 @@ pub enum Msg {
     Release
     Undo
     Redo
+    Save
     PlayStop
     Rewind
     Close
@@ -175,6 +180,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Undo => r.step_back(false)
         .Redo => r.step_back(true)
+        .Save => r.save = true
         .PlayStop => play(mut r)
         .Rewind => {
             r.outbox.push(.Seek { tick: 0 })
@@ -253,6 +259,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.stack("roll", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v => paint(r, mut v, size.w, size.h) }
     v.on_input() { move e => input(e) }
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Close)
+    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .Save)
     v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
     // With Shift, Wayland sends the capital.
     v.key(ui.KeyIn.Char { ch: 'Z' }, ui.Mods { cmd: true, shift: true }, .Redo)

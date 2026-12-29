@@ -1,0 +1,77 @@
+/// `.vein` files in memory.
+namespace daw.vein
+
+test "a song survives being saved and opened, without its erased notes" {
+    let r = daw.roll.Roll.demo(500)
+    r.press(100.0, 200.0, false)
+    r.finish()
+    r.step_back(false)
+    r.loop_ticks = 7680.0
+    provide { std.sys.MemFs } {
+        let d = Doc { path: "song.vein" }
+        assert r.dirty
+        d.save(mut r)?
+        assert !r.dirty && !d.failed
+        let back = read(std.sys.Fs.read_text("song.vein")?)?
+        assert back.loop_ticks == 7680.0 && !back.dirty
+        assert back.notes.len() == 500
+        for i in 0..500u64 { assert back.notes[i] == r.notes[i] }
+    }
+}
+
+test "a song without a name never overwrites another" {
+    provide { std.sys.MemFs } {
+        for want in ["untitled.vein", "untitled-2.vein", "untitled-3.vein"] {
+            let d = Doc {}
+            let r = daw.roll.Roll {}
+            d.save(mut r)?
+            assert d.path == want
+        }
+    }
+}
+
+priv fn why(text: str) -> str {
+    try {
+        let _ = read(text)?
+        "read"
+    } catch { Bad { line, why } => "$line: $why" }
+}
+
+test "broken files say what is wrong and where" {
+    assert why("") == "1: the file is empty"
+    assert why("hello\n") == "1: this is not a .vein file"
+    assert why("vein 2\n") == "1: a newer drawblood wrote this file"
+    assert why("vein 1\nbpm 90\n") == "2: only 120 bpm works for now"
+    assert why("vein 1\n\nnote 0 240 128 100\n") == "3: 128 is not between 0 and 127"
+    assert why("vein 1\nnote 0 0 60 100\n") == "2: 0 is not between 1 and 1000000001"
+    assert why("vein 1\nnote 0 x 60 100\n") == "2: \"x\" is not a whole number"
+    assert why("vein 1\nnote 4294967295 1 60 100\n") == "2: 4294967295 is not between 0 and 1000000000"
+    assert why("vein 1\nnote 0 240\n") == "2: \"note 0 240\" is not understood"
+    assert why("vein 1\nnote 0 240 60 100\n") == "read"
+}
+
+test "names and titles" {
+    assert Doc.named("song").path == "song.vein" && Doc.named("a/b.vein").path == "a/b.vein"
+    let d = Doc { path: "/music/song.vein" }
+    assert d.title(false) == "song.vein - drawblood" && d.title(true) == "• song.vein - drawblood"
+    assert folder("a/b/c.vein") == "a/b" && folder("c.vein") == "" && folder("/c.vein") == "/"
+    assert Doc {}.title(false) == "untitled - drawblood"
+}
+
+test "a recovered copy is saved over its song and goes away" {
+    provide { std.sys.MemFs } {
+        let r = daw.roll.Roll.demo(3)
+        let first = Doc.named("song").rescue(r)?
+        assert first == "song.vein.recovered"
+        // Another session that did not start from that copy leaves it alone.
+        assert Doc.named("song").rescue(r)? == "song-2.vein.recovered"
+        assert Doc.named("song").rescue(r)? == "song-3.vein.recovered"
+        let d = Doc.named(first)
+        assert d.path == "song.vein" && d.rescue(r)? == first
+        d.save(mut r)?
+        assert std.sys.Fs.exists("song.vein")? && !std.sys.Fs.exists(first)?
+        assert std.sys.Fs.exists("song-2.vein.recovered")?
+        // What an older drawblood could leave behind.
+        assert Doc.named("song.vein.recovered.recovered").path == "song.vein"
+    }
+}

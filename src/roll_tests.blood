@@ -85,7 +85,7 @@ test "growing the window paints the new space" {
     assert right >= 1920.0 && bottom >= 1000.0
 }
 
-test "Space plays and stops, and the view follows the playhead only if it was in view" {
+test "Space plays and stops, Ctrl+S asks to save, and the view follows the playhead only if it was in view" {
     let r = Roll.demo(200)
     let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
     let sh = ui.Window.headless(.Dark)
@@ -95,6 +95,10 @@ test "Space plays and stops, and the view follows the playhead only if it was in
         assert r.playing
         send(mut sh, mut w, mut r, ui.engine.EV_KEY, 0, 32, 0)
         assert !r.playing && r.outbox == [daw.song.Cmd.Play, .Stop]
+    }
+    provide { ui.WindowHost } {
+        send(mut sh, mut w, mut r, ui.engine.EV_KEY, 1, 115, 0)
+        assert r.save
     }
     r.follow(20_000.0, 800.0)
     assert r.cam.x == 20_000.0
@@ -139,7 +143,7 @@ test "the mouse draws, moves, stretches and erases, and the sound gets every cha
     }
     // The realtime thread ends up with the same notes.
     let s = daw.song.Song.new([], 30720)
-    let y = audio.AnalogPolySynth.new(audio.AnalogPatch.moog_lead_or_bass(), 7)
+    let y = daw.song.Synth.new(audio.AnalogPatch.moog_lead_or_bass())
     for c in r.outbox { s.apply(mut y, c) }
     for i in 0..r.notes.len() { assert s.notes[i] == r.notes[i] }
 }
@@ -177,7 +181,7 @@ test "undo takes back whole strokes, redo puts them back, and slots stay sound" 
 }
 
 /// Passes the outbox through the real queue, as the window and the realtime thread do.
-priv fn deliver(mut r: Roll, l: daw.song.Link, mut s: daw.song.Song, mut y: audio.AnalogPolySynth) {
+priv fn deliver(mut r: Roll, l: daw.song.Link, mut s: daw.song.Song, mut y: daw.song.Synth) {
     for c in r.outbox { assert l.push(c) }
     r.outbox = []
     loop {
@@ -186,14 +190,14 @@ priv fn deliver(mut r: Roll, l: daw.song.Link, mut s: daw.song.Song, mut y: audi
     }
 }
 
-priv fn silent(mut s: daw.song.Song, mut y: audio.AnalogPolySynth) -> bool {
+priv fn silent(mut s: daw.song.Song, mut y: daw.song.Synth) -> bool {
     // Two whole loops after a second for the tails to die.
     let mix: Vec<f32> = Vec.filled(256, 0.0)
     for _ in 0..1000u64 { s.render(mut y, mut mix, 128) }
     let quiet = true
     for _ in 0..12000u64 {
         s.render(mut y, mut mix, 128)
-        if y.active_voices() > 0 { quiet = false }
+        if y.own.active_voices() > 0 { quiet = false }
     }
     quiet
 }
@@ -202,7 +206,7 @@ test "what undo takes away stops sounding, and what redo brings back sounds" {
     let r = Roll { cam: Camera { x: 0.0, y: 40.0, per_tick: 0.05, row: 20.0 } }
     let l = daw.song.Link.new(daw.song.frames_of(30720))
     let s = daw.song.Song.new(r.notes, 30720)
-    let y = audio.AnalogPolySynth.new(audio.AnalogPatch.moog_lead_or_bass(), 7)
+    let y = daw.song.Synth.new(audio.AnalogPatch.moog_lead_or_bass())
     daw.roll.play(mut r)
     r.press(100.0, 90.0, false)
     r.drag(160.0, 130.0, false)

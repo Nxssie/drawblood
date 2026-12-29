@@ -60,6 +60,7 @@ fn Roll.set(mut r: Roll, slot: u64, n: daw.song.Note) {
         }
     }
     r.notes[slot] = n
+    r.dirty = true
     r.outbox.push(.Set { slot: slot.to_u32(), note: n })
 }
 

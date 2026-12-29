@@ -1,14 +1,20 @@
-/// `drawblood` opens the piano roll with 2,000 notes, `drawblood empty` with none and `drawblood sync` with one per beat. `drawblood probe` measures the audio output alone, and
-/// `drawblood bench SECONDS NOTES [SINK [GAIN]]` the drawing, playing on SINK too if there is one.
+/// `drawblood SONG` opens SONG.vein, or starts it if there is no such file. `drawblood` alone opens
+/// 2,000 example notes, `drawblood empty` none and `drawblood sync` one per beat.
+/// Any of them plays on a VST3 instrument with `--vst PATH`; `drawblood vst PATH` only tries it out.
+/// `drawblood probe` measures the audio output alone, and `drawblood bench SECONDS NOTES [SINK [GAIN]]`
+/// the drawing, playing on SINK too if there is one.
 namespace daw
 
 priv const QUANTUM: u32 = 128
 
-priv fn app(move r: daw.roll.Roll, secs: u64, sink: str, gain: f32) -> u8 needs { std.sys.Stdio, ui.WindowHost, daw.pw.Client, std.Unsafe } fails { std.sys.IoError } {
+priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, gain: f32, plugin: Option<daw.vst3.Plugin>) -> u8 needs { std.sys.Stdio, std.sys.Fs, ui.WindowHost, daw.pw.Client, std.Unsafe } fails { std.sys.IoError } {
     let notes = r.notes.len()
     let b = daw.win.Bench.new(secs)
     let song = daw.song.Song.new(r.notes, r.loop_ticks.to_u64())
-    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), QUANTUM, sink)? } catch {
+    let voice = daw.out.Voice.playing(.Song, gain, song)
+    voice.synth.hosted = plugin is .Some(_)
+    voice.plugin = plugin
+    let out = try { daw.out.Output.open(move voice, QUANTUM, sink)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not open the audio output: ${e}")
             return 1
@@ -16,23 +22,41 @@ priv fn app(move r: daw.roll.Roll, secs: u64, sink: str, gain: f32) -> u8 needs 
     }
     defer out.close()
     if secs > 0 && !sink.is_empty() { daw.roll.play(mut r) }
-    let code = daw.win.run(mut r, mut b, out.link)
+    let code = daw.win.run(mut r, mut b, mut d, out.link)
     if secs > 0 {
         std.sys.Stdio.write_out(b.report(notes))?
         let line = out.stats.with() { s => daw.probe.report(s, secs) }
         std.sys.Stdio.write_out(line)?
+    } else if r.dirty {
+        let to = d.rescue(r)?
+        std.sys.Stdio.eprintln("closed with unsaved changes. To go on with them: drawblood $to")
     }
     code
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let args = std.os.args()
+    // `--vst PATH`, anywhere: play on that plugin.
+    let vst = ""
+    for i in 0..args.len() {
+        if args[i] == "--vst" && i + 1 < args.len() {
+            vst = args[i + 1].clone()
+            let rest: Vec<str> = []
+            for k in 0..args.len() { if k != i && k != i + 1 { rest.push(args[k].clone()) } }
+            args = rest
+            break
+        }
+    }
     if args.len() > 0 && args[0] == "probe" {
         return provide { daw.pw.Client, std.Unsafe } { daw.probe.run(args[1..args.len()])? }
+    }
+    if args.len() > 1 && args[0] == "vst" {
+        return provide { std.Unsafe } { provide { daw.vst3.Sys } { daw.probe.plugin(args[1])? } }
     }
     let secs: u64 = 0
     let sink = ""
     let gain: f32 = 0.5
+    let d = daw.vein.Doc {}
     let r = if args.len() > 2 && args[0] == "bench" {
         secs = std.num.parse_u64(args[1])?
         if args.len() > 3 { sink = args[3].clone() }
@@ -40,6 +64,50 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { 
         daw.roll.Roll.demo(std.num.parse_u64(args[2])?)
     } else if args.len() > 0 && args[0] == "sync" { daw.roll.Roll.beats() }
     else if args.len() > 0 && args[0] == "empty" { daw.roll.Roll {} }
-    else { daw.roll.Roll.demo(2000) }
-    provide { ui.WindowHost, daw.pw.Client, std.Unsafe } { app(move r, secs, sink, gain)? }
+    else if args.len() > 0 {
+        d = daw.vein.Doc.named(args[0])
+        let file = if d.from.is_empty() { d.path.clone() } else { d.from.clone() }
+        if std.sys.Fs.exists(file)? {
+            let extra = "$file.recovered"
+            if d.from.is_empty() && std.sys.Fs.exists(extra)? { std.sys.Stdio.eprintln("$extra has changes from a session that was not saved; open it to see them, or delete it") }
+            let song = try { daw.vein.read(std.sys.Fs.read_text(file)?)? } catch {
+                daw.vein.Bad { line, why } => {
+                    std.sys.Stdio.eprintln("$file:$line: $why")
+                    return 1
+                }
+                _ => {
+                    std.sys.Stdio.eprintln("could not read $file")
+                    return 1
+                }
+            }
+            // The song itself does not have these changes yet.
+            song.dirty = !d.from.is_empty()
+            move song
+        } else {
+            // Better to know now than when saving.
+            let dir = daw.vein.folder(d.path)
+            if !dir.is_empty() && !std.sys.Fs.exists(dir)? {
+                std.sys.Stdio.eprintln("there is no folder $dir")
+                return 1
+            }
+            daw.roll.Roll {}
+        }
+    } else { daw.roll.Roll.demo(2000) }
+    provide { std.Unsafe } {
+        provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys } {
+            let plugin: Option<daw.vst3.Plugin> = .None
+            if !vst.is_empty() {
+                plugin = try { .Some(daw.vst3.Plugin.load(vst)?) } catch {
+                    e => {
+                        std.sys.Stdio.eprintln("could not load $vst: ${e}")
+                        return 1
+                    }
+                }
+            }
+            let code = app(move r, move d, secs, sink, gain, plugin)?
+            // The realtime thread is gone by now.
+            if plugin is .Some(p) { p.close() }
+            code
+        }
+    }
 }

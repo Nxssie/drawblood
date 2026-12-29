@@ -1,0 +1,315 @@
+/// A VST3 instrument. VST3 is C++ whose objects are a pointer to a table of functions, so every
+/// call here goes through an address read from such a table; the slots are named below.
+/// A plugin runs inside this process: if it crashes, so do we.
+namespace daw.vst3
+
+pub shareable extern service Sys {
+    fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn dlsym(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    @c_symbol("daw_vst3_query") fn query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("daw_vst3_count_ref") fn count_ref() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("daw_vst3_host_name") fn host_name() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("daw_vst3_host_create") fn host_create() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>
+    @c_symbol("daw_vst3_event_count") fn event_count() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("daw_vst3_event_get") fn event_get() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("daw_vst3_event_add") fn event_add() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @indirect fn enter(f: u64, lib: u64) -> u8
+    @indirect fn factory(f: u64) -> u64
+    @indirect fn call0(f: u64, this: u64) -> i32
+    @indirect fn call_ptr(f: u64, this: u64, p: u64) -> i32
+    @indirect fn call_ptr2(f: u64, this: u64, p: u64, q: u64) -> i32
+    @indirect fn call_ptr3(f: u64, this: u64, p: u64, q: u64, r: u64) -> i32
+    @indirect fn call_flag(f: u64, this: u64, on: u8) -> i32
+    @indirect fn class_info(f: u64, this: u64, index: i32, out: u64) -> i32
+    @indirect fn bus_count(f: u64, this: u64, media: i32, dir: i32) -> i32
+    @indirect fn activate_bus(f: u64, this: u64, media: i32, dir: i32, index: i32, on: u8) -> i32
+    @indirect fn arrange(f: u64, this: u64, ins: u64, n_ins: i32, outs: u64, n_outs: i32) -> i32
+}
+
+const AUDIO: i32 = 0
+const EVENT: i32 = 1
+const IN: i32 = 0
+const OUT: i32 = 1
+const OK: i32 = 0
+
+// Slots in the function tables.
+const QUERY: u64 = 0
+const RELEASE: u64 = 2
+const FACTORY_COUNT: u64 = 4
+const FACTORY_INFO: u64 = 5
+const FACTORY_CREATE: u64 = 6
+const INITIALIZE: u64 = 3
+const TERMINATE: u64 = 4
+const BUS_COUNT: u64 = 7
+const ACTIVATE_BUS: u64 = 10
+const SET_ACTIVE: u64 = 11
+const ARRANGE: u64 = 3
+const SETUP: u64 = 7
+const SET_PROCESSING: u64 = 8
+const PROCESS: u64 = 9
+
+// Interface ids, big-endian as they lie in memory outside Windows.
+const ICOMPONENT: [u32; 4] = [0xE831FF31, 0xF2D54301, 0x928EBBEE, 0x25697802]
+const IPROCESSOR: [u32; 4] = [0x42043F99, 0xB7DA453C, 0xA569E79D, 0x9AAEC33D]
+const IHOST: [u32; 4] = [0x58E595CC, 0xDB2D4969, 0x8B6AAF8C, 0x36A664E5]
+const IEVENTS: [u32; 4] = [0x3A2C4214, 0x346349FE, 0xB2C4F397, 0xB9695A44]
+const IUNKNOWN: [u32; 4] = [0, 0, 0xC0000000, 0x00000046]
+
+/// `Steinberg::Vst::Event` holding a note. The two kinds of note event order their fields
+/// differently, so the last four are named by what each holds: on | off.
+@repr(C) @derive(Copy)
+pub struct Event {
+    bus: i32 = 0, offset: i32 = 0, ppq: f64 = 0.0, flags: u16 = 0, kind: u16 = 0, pad: u32 = 0
+    channel: i16 = 0, pitch: i16 = 0
+    /// tuning | velocity
+    a: f32 = 0.0
+    /// velocity as bits | note id
+    b: u32 = 0
+    /// length | tuning as bits
+    c: u32 = 0
+    /// note id | nothing
+    d: u32 = 0, tail: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Setup { mode: i32 = 0, sample: i32 = 0, max: i32 = 0, pad: i32 = 0, rate: f64 = 48000.0 }
+
+@repr(C) @derive(Copy)
+pub struct Bus { channels: i32 = 2, pad: i32 = 0, silent: u64 = 0, buffers: u64 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Data {
+    mode: i32 = 0, sample: i32 = 0, frames: i32 = 0, n_in: i32 = 0, n_out: i32 = 1, pad: i32 = 0
+    ins: u64 = 0, outs: u64 = 0, params_in: u64 = 0, params_out: u64 = 0, events_in: u64 = 0, events_out: u64 = 0, context: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Context {
+    state: u32 = 0, pad: u32 = 0, rate: f64 = 48000.0, samples: i64 = 0, system: i64 = 0, continuous: i64 = 0
+    quarters: f64 = 0.0, bar: f64 = 0.0, cycle_start: f64 = 0.0, cycle_end: f64 = 0.0, tempo: f64 = 120.0
+    num: i32 = 4, den: i32 = 4, chord: u32 = 0, smpte: i32 = 0, frame_rate: u32 = 0, frame_flags: u32 = 0, clock: i32 = 0, tail: i32 = 0
+}
+
+/// Our side of `IEventList` and `IHostApplication`: C++ objects made by hand.
+@repr(C) @derive(Copy)
+pub struct Object { table: u64 = 0, count: u64 = 0, events: u64 = 0 }
+
+pub const MAX_EVENTS: u64 = 512
+const kPlaying: u32 = 2
+const kTimes: u32 = 0x22600 // tempo, time signature, quarters and continuous time are valid
+
+fn word(at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).read() }
+fn poke<T: std.Copy>(at: u64, move v: T) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<T>(at).write(v) }
+
+/// The address of function `slot` of the C++ object `obj`.
+fn slot(obj: u64, n: u64) -> u64 needs { std.Unsafe } { word(word(obj) + n * 8) }
+
+fn big(at: u64, i: u64) -> u32 needs { std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<u8>(at + i * 4)
+    p.read_at(0).to_u32() << 24 | p.read_at(1).to_u32() << 16 | p.read_at(2).to_u32() << 8 | p.read_at(3).to_u32()
+}
+
+fn is_id(at: u64, id: [u32; 4]) -> bool needs { std.Unsafe } {
+    big(at, 0) == id[0] && big(at, 1) == id[1] && big(at, 2) == id[2] && big(at, 3) == id[3]
+}
+
+fn put_id(at: u64, id: [u32; 4]) needs { std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<u8>(at)
+    for i in 0..16u64 { p.write_at(i, (id[i / 4] >> (24 - i % 4 * 8).to_u32() & 0xff).to_u8()) }
+}
+
+@c_fn("daw_vst3_query")
+fn on_query(this: u64, id: u64, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        // Only the event list has events.
+        let mine = if word(this + 16) == 0 { IHOST } else { IEVENTS }
+        let known = is_id(id, IUNKNOWN) || is_id(id, mine)
+        poke<u64>(out, if known { this } else { 0 })
+        if known { OK } else { -1 }
+    }
+}
+
+/// Our objects live as long as the plugin, so nobody needs to count.
+@c_fn("daw_vst3_count_ref")
+fn on_count_ref(_this: u64) -> u32 { 1000 }
+
+@c_fn("daw_vst3_host_name")
+fn on_host_name(_this: u64, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        let name = "drawblood"
+        for i in 0..name.len() { poke<u16>(out + i * 2, name.byte(i).to_u16()) }
+        poke<u16>(out + name.len() * 2, 0)
+    }
+    OK
+}
+
+@c_fn("daw_vst3_host_create")
+fn on_host_create(_this: u64, _class: u64, _id: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { poke<u64>(out, 0) }
+    -1
+}
+
+@c_fn("daw_vst3_event_count")
+fn on_event_count(this: u64) -> i32 { provide { std.Unsafe } { word(this + 8).to_i32() } }
+
+@c_fn("daw_vst3_event_get")
+fn on_event_get(this: u64, index: i32, out: u64) -> i32 {
+    provide { std.Unsafe } {
+        if index < 0 || index.to_u64() >= word(this + 8) { return 2 }
+        poke<Event>(out, std.ffi.MutPtr.from_raw<Event>(word(this + 16)).read_at(index.to_u64()))
+    }
+    OK
+}
+
+@c_fn("daw_vst3_event_add")
+fn on_event_add(_this: u64, _e: u64) -> i32 { -1 }
+
+@derive(Eq, Show)
+pub enum Error { NoFile, NotVst3, NoInstrument, Refused { step: str } }
+
+/// A loaded instrument. It is only addresses, so the realtime thread can have a copy.
+@derive(Copy)
+pub struct Plugin { component: u64, processor: u64, process: u64, mem: u64 }
+
+// Where each thing is in `mem`, the block that everything C++ reads from us lives in.
+const HOST: u64 = 512
+const LIST: u64 = 576
+const DATA: u64 = 896
+const CONTEXT: u64 = 1024
+const LEFT: u64 = 2048
+const RIGHT: u64 = 34816
+const EVENTS: u64 = 67584
+const MEM: u64 = 131072
+
+/// Where the library is inside a `.vst3` folder.
+pub fn library(path: str) -> str {
+    let p = if std.text.ends_with(path, "/") { path[0..path.len() - 1].clone() } else { path.clone() }
+    if !std.text.ends_with(p, ".vst3") { return p }
+    let parts = std.text.split(p, "/")
+    let name = parts[parts.len() - 1]
+    "$p/Contents/x86_64-linux/${name[0..name.len() - 5]}.so"
+}
+
+priv fn need(code: i32, step: str) fails { Error } { if code != OK { fail .Refused { step: step.clone() } } }
+
+/// Loads the first instrument in the library and leaves it ready to play stereo at 48 kHz.
+pub fn Plugin.load(path: str) -> Plugin needs { Sys, std.Unsafe } fails { Error } {
+    let file = library(path)
+    let (lib, enter, factory) = provide { std.mem.Arena } {
+        let c = try { std.ffi.CStr.from_str(file)? } catch { std.Malformed { .. } => fail .NoFile }
+        // RTLD_NOW: a missing symbol must fail here and not while playing.
+        let lib = Sys.dlopen(c, 2)
+        if lib == 0 { fail .NoFile }
+        (lib, Sys.dlsym(lib, c"ModuleEntry"), Sys.dlsym(lib, c"GetPluginFactory"))
+    }
+    if factory == 0 { fail .NotVst3 }
+    if enter != 0 && Sys.enter(enter, lib) == 0 { fail .Refused { step: "ModuleEntry" } }
+    let f = Sys.factory(factory)
+    if f == 0 { fail .NotVst3 }
+
+    // Zeroed, and never freed, like the library itself.
+    let mem = Sys.calloc(1, MEM)
+    if mem == 0 { fail .Refused { step: "memory" } }
+    let info = mem
+    let out = mem + 256
+    let id = mem + 264
+    let host = mem + HOST
+    let list = mem + LIST
+    let host_table = mem + 640
+    let list_table = mem + 704
+    let setup = mem + 768
+    let speakers = mem + 800
+    let channels = mem + 816
+    let bus = mem + 832
+    let data = mem + DATA
+    let context = mem + CONTEXT
+    let left = mem + LEFT
+    let right = mem + RIGHT
+    let events = mem + EVENTS
+    let ours: [u64; 6] = [Sys.query().raw(), Sys.count_ref().raw(), Sys.count_ref().raw(), Sys.event_count().raw(), Sys.event_get().raw(), Sys.event_add().raw()]
+    for i in 0..6u64 { poke<u64>(list_table + i * 8, ours[i]) }
+    for i in 0..3u64 { poke<u64>(host_table + i * 8, ours[i]) }
+    poke<u64>(host_table + 24, Sys.host_name().raw())
+    poke<u64>(host_table + 32, Sys.host_create().raw())
+    poke(host, Object { table: host_table })
+    poke(list, Object { table: list_table, events })
+
+    let class = "Audio Module Class"
+    let found = false
+    for i in 0..Sys.call0(slot(f, FACTORY_COUNT), f) {
+        if Sys.class_info(slot(f, FACTORY_INFO), f, i, info) != OK { continue }
+        found = true
+        for k in 0..class.len() {
+            if std.ffi.MutPtr.from_raw<u8>(info + 20 + k).read() != class.byte(k) { found = false }
+        }
+        if found { break }
+    }
+    if !found { fail .NoInstrument }
+    put_id(id, ICOMPONENT)
+    need(Sys.call_ptr3(slot(f, FACTORY_CREATE), f, info, id, out), "createInstance")?
+    let component = word(out)
+    need(Sys.call_ptr(slot(component, INITIALIZE), component, host), "initialize")?
+    put_id(id, IPROCESSOR)
+    need(Sys.call_ptr2(slot(component, QUERY), component, id, out), "IAudioProcessor")?
+    let processor = word(out)
+    if Sys.bus_count(slot(component, BUS_COUNT), component, EVENT, IN) < 1 { fail .NoInstrument }
+
+    // Left and right. A plugin may refuse and keep its own layout, which for a synth is this one.
+    poke<u64>(speakers, 3)
+    let _ = Sys.arrange(slot(processor, ARRANGE), processor, 0, 0, speakers, 1)
+    poke(setup, Setup { max: daw.out.MAX_FRAMES.to_i32() })
+    need(Sys.call_ptr(slot(processor, SETUP), processor, setup), "setupProcessing")?
+    need(Sys.activate_bus(slot(component, ACTIVATE_BUS), component, AUDIO, OUT, 0, 1), "audio output")?
+    need(Sys.activate_bus(slot(component, ACTIVATE_BUS), component, EVENT, IN, 0, 1), "note input")?
+    need(Sys.call_flag(slot(component, SET_ACTIVE), component, 1), "setActive")?
+    // Many plugins do not implement this one, which is allowed.
+    let _ = Sys.call_flag(slot(processor, SET_PROCESSING), processor, 1)
+
+    poke<u64>(channels, left)
+    poke<u64>(channels + 8, right)
+    poke(bus, Bus { buffers: channels })
+    poke(context, Context {})
+    poke(data, Data { outs: bus, events_in: list, context })
+    Plugin { component, processor, process: slot(processor, PROCESS), mem }
+}
+
+/// A note for the plugin, `at` frames into the cycle.
+@derive(Copy)
+pub struct Note { at: u32, on: bool, pitch: u8, vel: f32 }
+
+/// Renders one cycle with `notes` and adds it to `mix`. `pos` is the song's position in frames.
+pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, playing: bool, pos: u64, gain: f32, mut mix: [f32], frames: u64) needs { Sys, std.Unsafe } {
+    let to = std.ffi.MutPtr.from_raw<Event>(p.mem + EVENTS)
+    let count = std.num.min(n, MAX_EVENTS)
+    for i in 0..count {
+        let e = notes[i]
+        let ev = Event { offset: e.at.to_i32(), kind: if e.on { 0 } else { 1 }, pitch: e.pitch.to_i16() }
+        // No note ids: the pitch says which note ends.
+        if e.on { ev.b = std.f32.to_bits(e.vel); ev.d = 0xffff_ffff } else { ev.b = 0xffff_ffff }
+        to.write_at(i, ev)
+    }
+    poke<u64>(p.mem + LIST + 8, count)
+    let samples = pos.to_i64()
+    poke(p.mem + CONTEXT, Context {
+        state: kTimes | if playing { kPlaying } else { 0 }
+        samples, continuous: samples, quarters: daw.song.ticks_of(pos.to_f64()) / daw.song.PPQ.to_f64(), tempo: daw.song.BPM.to_f64()
+    })
+    poke<i32>(p.mem + DATA + 8, frames.to_i32())
+    if Sys.call_ptr(p.process, p.processor, p.mem + DATA) != OK { return }
+    let l = std.ffi.MutPtr.from_raw<f32>(p.mem + LEFT)
+    let r = std.ffi.MutPtr.from_raw<f32>(p.mem + RIGHT)
+    for i in 0..frames {
+        mix[i * 2] = std.num.clamp(mix[i * 2] + l.read_at(i) * gain, -1.0, 1.0)
+        mix[i * 2 + 1] = std.num.clamp(mix[i * 2 + 1] + r.read_at(i) * gain, -1.0, 1.0)
+    }
+}
+
+/// Stops the plugin. Its library stays loaded: plugins often leave threads behind.
+pub fn Plugin.close(p: Plugin) needs { Sys, std.Unsafe } {
+    let _ = Sys.call_flag(slot(p.processor, SET_PROCESSING), p.processor, 0)
+    let _ = Sys.call_flag(slot(p.component, SET_ACTIVE), p.component, 0)
+    let _ = Sys.call0(slot(p.component, TERMINATE), p.component)
+    let _ = Sys.call0(slot(p.processor, RELEASE), p.processor)
+    let _ = Sys.call0(slot(p.component, RELEASE), p.component)
+}
