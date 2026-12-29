@@ -21,12 +21,13 @@ if [ "${1:-}" != --inside ]; then
     exit
 fi
 
-export PATH="/opt/blood:$PATH" WGPU_HOME=/opt/wgpu LD_LIBRARY_PATH=/opt/wgpu/lib XDG_CACHE_HOME=/work/cache
+export PATH="/opt/blood:$PATH" XDG_CACHE_HOME=/work/cache
 cd "$root"
 mkdir -p "$HOME" /work/out
 blood build -o build/drawblood
 patchelf --remove-rpath build/drawblood
-unset LD_LIBRARY_PATH
+# Without wgpu-native it still builds, but has no window.
+if grep -q "built without the wgpu-native" build/drawblood; then echo "wgpu-native was not found" >&2; exit 1; fi
 version=$(build/drawblood --version)
 version=${version##* }
 

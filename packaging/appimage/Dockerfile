@@ -5,6 +5,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     libpipewire-0.3-dev libasound2-dev libx11-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libwayland-dev wayland-protocols \
     libharfbuzz-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
+# Blood only looks for wgpu-native among the system's libraries. With the static one alone, it ends up
+# inside the program.
 # Each download is checked against what it was when this was written.
 RUN set -eux; get() { curl -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c -; }; \
     get https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz /tmp/blood.tgz 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6; \
@@ -15,4 +17,5 @@ RUN set -eux; get() { curl -fsSL "$1" -o "$2"; echo "$3  $2" | sha256sum -c -; }
     get https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 /opt/runtime 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d; \
     for l in "APACHE a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9" "MIT c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4"; do \
         get "https://raw.githubusercontent.com/gfx-rs/wgpu-native/v29.0.1.1/LICENSE.${l% *}" "/opt/wgpu/LICENSE.${l% *}" "${l#* }"; done; \
+    cp -r /opt/wgpu/include/webgpu /usr/include/; cp /opt/wgpu/lib/libwgpu_native.a /usr/lib/x86_64-linux-gnu/; \
     chmod +x /opt/appimagetool; rm /tmp/blood.tgz /tmp/wgpu.zip
