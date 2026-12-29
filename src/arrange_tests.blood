@@ -309,3 +309,37 @@ test "miniatures join what touches, and never paint more than a frame can" {
     let _ = one.refresh(Scale { per_tick: 0.05, h: 40.0, dense: 1.0 })
     assert one.minis[0].dashes.len() == 1 && one.minis[0].dashes[0].x == 48.0 && one.minis[0].dashes[0].w == 47.0
 }
+
+test "while a clip is dragged the notes under it are its own, and names it covers are hidden" {
+    let r = stage()
+    r.detail = .Notes
+    r.detail_h = 260.0
+    // The last clip, a bar long at bar 5.
+    let c = r.tracks[0].clips[r.tracks[0].clips.len() - 1].clone()
+    let x = r.song.x_of(c.start.to_f32() + 1000.0)
+    // It comes from another track, whose notes were in view.
+    r.tracks[0].shown = 13000
+    r.focus(1)
+    r.lost = false
+    r.cam.x = 0.0
+    tell(mut r, .Press { x, y: 66.0, mods: NONE })
+    assert r.cur == 0
+    let _ = r.find_notes()
+    let i = r.clip_shown() ?? 99
+    assert i != 99
+    assert r.tracks[0].clips[i].start == c.start
+    assert r.cam.x_of(c.start.to_f32()) >= 0.0 && r.cam.x_of(c.start.to_f32()) < 200.0
+    tell(mut r, .Point { x: x - 100.0, y: 66.0, mods: NONE })
+    let from = r.song.x_of(c.start.to_f32()) - 100.0
+    assert r.covered(0, from + 4.0, from + 20.0)
+    assert !r.covered(1, from + 4.0, from + 20.0)
+    assert !r.covered(0, from + 400.0, from + 420.0)
+    tell(mut r, .Release)
+    assert !r.covered(0, from + 4.0, from + 20.0)
+}
+
+test "one bar is not bars" {
+    assert in_bars(100) == "1 bar"
+    assert in_bars(50) == "0.5 bars"
+    assert in_bars(1600) == "16 bars"
+}

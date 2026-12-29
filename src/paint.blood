@@ -202,6 +202,11 @@ pub fn decimal(n: u32) -> str {
     if part == 0 { "$whole" } else if part % 10 == 0 { "$whole.${part / 10}" } else if part < 10 { "$whole.0$part" } else { "$whole.$part" }
 }
 
+fn bars_word(hundredths: u32) -> str { if hundredths == 100 { "bar" } else { "bars" } }
+
+/// "1 bar", "2.5 bars"...
+pub fn in_bars(hundredths: u32) -> str { "${decimal(hundredths)} ${bars_word(hundredths)}" }
+
 /// A number of the bar that can be changed, and what it counts.
 fn number(r: Roll, mut v: ui.View<Msg>, field: Field, at: ui.Rect, value: str, unit: str, hot: bool) {
     let text = value.clone()
@@ -257,7 +262,10 @@ fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
                 marks.push(Mark { icon: .Loop, x: at.x - 11.0, y: at.y + at.h * 0.5, color: FAINT })
                 number(r, mut v, .LoopFrom, at, place_text(r.loop_from), "", hot)
             }
-            .Loop => number(r, mut v, .Loop, at, decimal((r.loop_ticks / BAR * 100.0).to_u32()), "bars", hot)
+            .Loop => {
+                let long = (r.loop_ticks / BAR * 100.0).to_u32()
+                number(r, mut v, .Loop, at, decimal(long), bars_word(long), hot)
+            }
             .Export => {
                 fill(mut v, at.x, at.y, at.w, at.h, rgb(if hot { SURFACE } else { WELL }))
                 fill(mut v, at.x, at.y, at.w * (r.exporting ?? 0).to_f32() / 1000.0, at.h, over(WELL, ACCENT, 0.35))

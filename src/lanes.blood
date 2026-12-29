@@ -84,9 +84,24 @@ fn Roll.inks(r: Roll, track: u64, shade: Shade) -> Inks {
     Inks { title: if hot { over(c, STRONG, 0.2) } else { rgb(c) }, body: over(SURFACE, c, if hot { 0.8 } else { 0.7 }), note: over(c, DARK, 0.85), edge: rgb(LINE) }
 }
 
+/// Whether a clip that is being dragged is over `a` to `b` of a lane.
+fn Roll.covered(r: Roll, track: u64, a: f32, b: f32) -> bool {
+    let .Some(h) = r.hold else { return false }
+    if !h.moved || h.grip != .Clips { return false }
+    let lanes = r.lanes()
+    for k in 0..lanes.len() {
+        let to = k.to_i64() + h.down
+        if to < 0 || to >= lanes.len().to_i64() || lanes[to.to_u64()] != track { continue }
+        for c in r.tracks[lanes[k]].clips {
+            if c.picked && r.song.x_of((c.start.to_i64() + h.by).to_f32()) < b && r.song.x_of((c.end().to_i64() + h.by).to_f32()) > a { return true }
+        }
+    }
+    false
+}
+
 /// A clip from `x0` to `x1`, in a lane `lane` tall whose top is at `y`. The miniature starts at `from`,
 /// which is not `x0` while the left edge is dragged.
-fn clip_paint(r: Roll, mut v: ui.View<Msg>, track: u64, i: u64, x0: f32, x1: f32, from: f32, y: f32, lane: f32, inks: Inks, sw: f32) {
+fn clip_paint(r: Roll, mut v: ui.View<Msg>, track: u64, i: u64, x0: f32, x1: f32, from: f32, y: f32, lane: f32, inks: Inks, sw: f32, dragged: bool) {
     let c = r.tracks[track].clips[i].clone()
     let (a, b) = (std.num.max(x0, -6.0), std.num.min(x1, sw + 6.0))
     if b <= a { return }
@@ -101,7 +116,13 @@ fn clip_paint(r: Roll, mut v: ui.View<Msg>, track: u64, i: u64, x0: f32, x1: f32
     let left = std.num.max(a, 0.0) + 4.0
     let room = std.num.min(b, sw) - left - 3.0
     if r.typing is .Some(t) && t.field == (Field.Clip { track, start: c.start }) { entry(mut v, t, left - 4.0, y, std.num.max(room, 120.0), strip, SMALL) }
-    else if room > 14.0 { words(mut v, if c.name.is_empty() { r.tracks[track].name } else { c.name }, left, y, room, strip, if strip < 14.0 { TINY } else { SMALL }, DARK, .Left) }
+    else if room > 14.0 {
+        let name = if c.name.is_empty() { r.tracks[track].name.clone() } else { c.name.clone() }
+        let size = if strip < 14.0 { TINY } else { SMALL }
+        // Words go over every rectangle: this one would show through a clip dragged over it.
+        if !dragged && r.hold is .Some(_) && r.covered(track, left, left + std.num.min(v.measure_text(name, ui.Font.aligned(size, ui.FACE_REGULAR, .Left)), room)) { return }
+        words(mut v, name, left, y, room, strip, size, DARK, .Left)
+    }
 }
 
 fn dashes_paint(r: Roll, mut v: ui.View<Msg>, track: u64, i: u64, a: f32, b: f32, from: f32, top: f32, h: f32, inks: Inks) {
@@ -137,14 +158,19 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
     let step = c.step()
     // One of every two bars is a little darker, or one of every two groups of them.
     let wide = std.num.max(step * 4.0, BAR)
+    // The current track's lane is a shade lighter. Mixed here: white with little alpha comes out grey.
+    let (mine, tall) = (r.lane_y(r.cur) - SONG_TOP, r.tracks[r.cur].lane)
+    let here = mine < h && !lanes.is_empty()
+    if here { fill(mut v, 0.0, mine, sw, tall, over(SURFACE, STRONG, 0.05)) }
     let shade = rgb(ROW_BLACK)
+    let shade_here = over(ROW_BLACK, STRONG, 0.05)
     let t = std.f32.floor(c.x / (wide * 2.0)) * wide * 2.0 + wide
     while c.x_of(t) < sw {
         let x = std.num.max(c.x_of(t), 0.0)
         fill(mut v, x, 0.0, std.num.min(c.x_of(t + wide), sw) - x, bottom, shade)
+        if here { fill(mut v, x, mine, std.num.min(c.x_of(t + wide), sw) - x, tall, shade_here) }
         t += wide * 2.0
     }
-    if r.lane_y(r.cur) - SONG_TOP < h { fill(mut v, 0.0, r.lane_y(r.cur) - SONG_TOP, sw, r.tracks[r.cur].lane, ui.Color.from_rgb(STRONG, 0.035)) }
     let (strong, weak) = (rgb(GRID_BEAT), rgb(GRID))
     t = std.f32.floor(c.x / step) * step
     while c.x_of(t) < sw {
@@ -170,13 +196,15 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
             let on = r.tracks[t].clips[i].picked
             let hot = at is .Clip { track, i: k, .. } && track == t && k == i
             let boxed = r.hold is .Some(b) && r.boxed(b, t, i)
-            let inks = if on || boxed { picked } else if hot { r.inks(t, .Hot) } else { plain }
+            // Only the copies are lit while they are carried, or they would look like one with the original.
+            let copied = on && r.hold is .Some(b) && b.moved && b.copy && b.grip == .Clips
+            let inks = if on && !copied || boxed { picked } else if hot { r.inks(t, .Hot) } else { plain }
             // What is being moved stays behind, faded.
             if on && r.hold is .Some(b) && b.moved && (b.grip == .Clips && !b.copy || b.grip == .Left || b.grip == .Right) {
                 fill(mut v, std.num.max(x0, -2.0), y, std.num.min(x1, sw + 2.0) - std.num.max(x0, -2.0), r.tracks[t].lane - 1.0, over(SURFACE, r.color_of(t), 0.3))
                 continue
             }
-            clip_paint(r, mut v, t, i, x0, x1, x0, y, r.tracks[t].lane, inks, sw)
+            clip_paint(r, mut v, t, i, x0, x1, x0, y, r.tracks[t].lane, inks, sw, false)
             if at is .Clip { edge, .. } && hot && edge != .None {
                 fill(mut v, if edge == .Left { x0 } else { x1 - 2.0 }, y, 2.0, r.tracks[t].lane - 1.0, rgb(STRONG))
             }
@@ -211,7 +239,7 @@ fn over_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32) {
                     let x0 = c.x_of((if b.grip == .Right { start } else { start + b.by }).to_f32())
                     let x1 = c.x_of((if b.grip == .Left { end } else { end + b.by }).to_f32())
                     if x1 < 0.0 || x0 > sw { continue }
-                    clip_paint(r, mut v, t, i, x0, x1, if b.grip == .Clips { x0 } else { c.x_of(start.to_f32()) }, y, r.tracks[to].lane, inks, sw)
+                    clip_paint(r, mut v, t, i, x0, x1, if b.grip == .Clips { x0 } else { c.x_of(start.to_f32()) }, y, r.tracks[to].lane, inks, sw, true)
                 }
             }
         } else if b.grip == .Box {

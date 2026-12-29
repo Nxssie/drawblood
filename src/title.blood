@@ -53,10 +53,11 @@ pub fn Roll.open_clip(mut r: Roll, track: u64, i: u64) {
     r.look_at(i)
 }
 
-/// Frames the notes if the camera has yet to find them. Never while the mouse is at work, nor while
-/// there is no piano roll to frame them in.
+/// Frames the notes if the camera has yet to find them. Never while the mouse is at work on them, nor
+/// while there is no piano roll to frame them in. Clips being dragged are no reason to wait: the
+/// strip already says which one it is.
 fn Roll.find_notes(mut r: Roll) -> bool {
-    if !r.lost || r.busy() || r.place(.Notes).h == 0.0 { return false }
+    if !r.lost || r.busy() && r.hold is .None || r.place(.Notes).h == 0.0 { return false }
     r.lost = false
     r.frame_notes()
     true
@@ -123,7 +124,7 @@ fn title_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     let c = r.tracks[t].clips[i].clone()
     title(mut v, if c.name.is_empty() { r.tracks[t].name } else { c.name }, 0.0, 0.0, CHIP_W, h - 1.0, r.color_of(t))
     let x = CHIP_W + 10.0
-    for one in [("Start", place_text(c.start.to_f32()), 28.0f32, 52.0f32), ("Length", "${decimal((c.len.to_f32() / BAR * 100.0).to_u32())} bars", 38.0, 60.0)] {
+    for one in [("Start", place_text(c.start.to_f32()), 28.0f32, 52.0f32), ("Length", in_bars((c.len.to_f32() / BAR * 100.0).to_u32()), 38.0, 60.0)] {
         if x + one.2 + one.3 > end { return }
         words(mut v, one.0, x, 0.0, one.2, h - 1.0, SMALL, FAINT, .Left)
         words(mut v, one.1, x + one.2, 0.0, one.3, h - 1.0, SMALL, TEXT, .Left)
