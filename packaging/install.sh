@@ -30,7 +30,9 @@ refresh() {
 case ${1:-} in
     --uninstall)
         rm -f "$root/bin/drawblood" "$root/share/applications/drawblood.desktop" \
-            "$root/share/mime/packages/drawblood.xml" "$root/share/icons/hicolor/scalable/apps/drawblood.svg"
+            "$root/share/mime/packages/drawblood.xml" "$root/share/icons/hicolor/scalable/apps/drawblood.svg" \
+            "$root/share/drawblood/demo.vein"
+        rmdir "$root/share/drawblood" 2>/dev/null || :
         refresh
         echo "drawblood is gone from $root"
         exit ;;
@@ -47,6 +49,7 @@ install -Dm755 "$program" "$root/bin/drawblood"
 install -Dm644 "$here/drawblood.desktop" "$root/share/applications/drawblood.desktop"
 install -Dm644 "$here/drawblood.xml" "$root/share/mime/packages/drawblood.xml"
 install -Dm644 "$here/drawblood.svg" "$root/share/icons/hicolor/scalable/apps/drawblood.svg"
+install -Dm644 "$here/../demo/demo.vein" "$root/share/drawblood/demo.vein"
 refresh
 
 echo "drawblood is in $root/bin"

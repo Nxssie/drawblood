@@ -85,6 +85,11 @@ pub extern service Client {
     fn loop_destroy(l: ThreadLoop) = "pw_thread_loop_destroy"
     fn props(args: std.ffi.CStr) -> Option<Props> = "pw_properties_new_string"
     fn stream_new(l: Loop, name: std.ffi.CStr, move props: Option<Props>, @ptr events: [StreamEvents], data: u64) -> Option<Stream> = "pw_stream_new_simple"
+    fn props_free(p: Props) = "pw_properties_free"
+    /// `Props` starts with the `spa_dict` this wants.
+    fn stream_update(s: Stream, p: Props) -> i32 = "pw_stream_update_properties"
+    fn loop_lock(l: ThreadLoop) = "pw_thread_loop_lock"
+    fn loop_unlock(l: ThreadLoop) = "pw_thread_loop_unlock"
     fn stream_destroy(s: Stream) = "pw_stream_destroy"
     fn connect(s: Stream, dir: u32, target: u32, flags: u32, @ptr params: [std.ffi.MutPtr<u32>], n: u32) -> i32 = "pw_stream_connect"
     /// The address of `daw.out`'s realtime callback.

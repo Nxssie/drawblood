@@ -7,6 +7,8 @@ pub struct Bench {
     secs: u64
     every: Vec<u64>
     cpu: Vec<u64>
+    /// How long each took to be shown once it was built, waiting for the monitor included.
+    shown: Vec<u64>
     frame: u64 = 0
     /// The note the fake mouse is busy with, and how many it has finished with.
     slot: u64 = 0
@@ -14,7 +16,7 @@ pub struct Bench {
 }
 
 pub fn Bench.new(secs: u64) -> Bench {
-    Bench { secs, every: Vec.with_capacity(secs * 400), cpu: Vec.with_capacity(secs * 400) }
+    Bench { secs, every: Vec.with_capacity(secs * 400), cpu: Vec.with_capacity(secs * 400), shown: Vec.with_capacity(secs * 400) }
 }
 
 /// Moves the camera as a restless user would, with every note in view for most of the time.
@@ -90,9 +92,26 @@ pub fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, 
     r.hear(loud, dt)
 }
 
+/// Listens for cycles of the realtime thread that came late or did not come.
+@derive(Copy)
+struct Strain { at: u64 = 0, bad: u64 = 0, told: u64 = 0 }
+
+/// Looks once a second. A few are normal when a plugin loads, and saying it once in a while is enough.
+fn Strain.broke(mut s: Strain, stats: std.sync.Shared<daw.out.Stats>, now: u64, playing: bool) -> bool {
+    if now - s.at < 1_000_000_000 { return false }
+    let first = s.at == 0
+    s.at = now
+    let bad = stats.with() { t => t.late.load(.Relaxed) + t.missed.load(.Relaxed) + t.gaps.load(.Relaxed) }
+    let more = bad - std.num.min(s.bad, bad)
+    s.bad = bad
+    if first || !playing || more < 5 || s.told != 0 && now - s.told < 60_000_000_000 { return false }
+    s.told = now
+    true
+}
+
 /// `keys` is from `daw.wl.prepare`. Runs the window until `f` says it can close, or for `m.secs` seconds when measuring. Returns 2
 /// if it could not open.
-pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires, hits: std.sync.Channel<daw.midi.Hit>, keys: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } {
+pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires, hits: std.sync.Channel<daw.midi.Hit>, keys: u64, out: daw.out.Output) -> u8 needs { ui.WindowHost, daw.pw.Client, std.sys.Stdio, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } {
     // The desktop knows the program, and its icon, by the first title.
     let title = "drawblood"
     let sh = ui.Window.open(r.w, r.h, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
@@ -109,6 +128,8 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: da
     let synced = first
     let cursor: ui.PointerCursor = .Default
     let says = ""
+    let buffer = r.buffer
+    let strain = Strain {}
     k.start(r, w.asks)
     loop {
         let start = std.perf.now_ns()
@@ -124,6 +145,12 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: da
         }
         k.step(mut r, link, w.asks, w.told)
         if !live && !daw.files.step(mut f, mut r, mut k, link, w) { break }
+        if r.buffer != buffer {
+            buffer = r.buffer
+            out.retune(buffer)
+            strain = Strain { at: start }
+        }
+        if !live && strain.broke(out.stats, start, r.playing) && r.buffer < 1024 { r.says = "The sound is breaking up: a larger audio buffer may help, under File" }
         let typed: Vec<daw.wl.Key> = []
         if ear is .Some(e) {
             let own = e
@@ -152,6 +179,7 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: da
                 if last != 0 && now - first > 1_000_000_000 {
                     m.every.push(now - last)
                     m.cpu.push(built - start)
+                    m.shown.push(now - built)
                 }
                 last = now
             }
@@ -186,16 +214,35 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: da
 
 fn us(sorted: Vec<u64>, pct: u64) -> u64 { sorted[(sorted.len() - 1) * pct / 1000] / 1000 }
 
-/// One line for the terminal.
+fn ms(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }
+
+/// The `most` slowest frames and when they were, one per line, if they took three times what a
+/// frame should.
+fn Bench.worst(b: Bench, most: u64) -> str {
+    let sorted = b.every.clone()
+    sorted.sort()
+    let n = sorted.len()
+    let least = std.num.max(sorted[n - std.num.min(most, n)], sorted[n / 2] * 3)
+    let out = ""
+    let at: u64 = 1_000_000_000
+    for i in 0..n {
+        at += b.every[i]
+        if b.every[i] >= least { out.push("slow: ${ms(b.every[i])} ms at ${ms(at / 1000)} s (building ${ms(b.cpu[i])}, showing ${ms(b.shown[i])})\n") }
+    }
+    out
+}
+
+/// For the terminal.
 pub fn Bench.report(mut b: Bench, notes: u64) -> str {
     if b.every.is_empty() { return "no frames were shown\n" }
     let total: u64 = 0
     for x in b.every { total += x }
     let n = b.every.len()
+    let worst = b.worst(5)
     b.every.sort()
     b.cpu.sort()
     let mid = b.every[n / 2]
     let slow: u64 = 0
     for x in b.every { if x * 2 > mid * 3 { slow += 1 } }
-    "notes=$notes edits=${b.edits} frames=$n fps=${n * 1_000_000_000 / total} interval_us p50=${us(b.every, 500)} p99=${us(b.every, 990)} p99.9=${us(b.every, 999)} max=${us(b.every, 1000)} dropped=$slow | build_us p50=${us(b.cpu, 500)} p99=${us(b.cpu, 990)} max=${us(b.cpu, 1000)}\n"
+    "notes=$notes edits=${b.edits} frames=$n fps=${n * 1_000_000_000 / total} interval_us p50=${us(b.every, 500)} p99=${us(b.every, 990)} p99.9=${us(b.every, 999)} max=${us(b.every, 1000)} dropped=$slow | build_us p50=${us(b.cpu, 500)} p99=${us(b.cpu, 990)} max=${us(b.cpu, 1000)}\n$worst"
 }

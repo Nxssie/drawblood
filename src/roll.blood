@@ -166,6 +166,10 @@ pub struct Roll {
     answer: Option<u64> = .None
     /// Songs opened lately: paths.
     recent: Vec<str> = []
+    /// How many frames the sound card asks for at a time.
+    buffer: u32 = 128
+    /// The keys of the program are on show: `src/help.blood`.
+    help: bool = false
     /// How much of the WAV file being written is done, in thousandths.
     exporting: Option<u32> = .None
     /// The tick being heard.
@@ -397,6 +401,9 @@ pub enum Msg {
     /// Turns the computer keyboard into a piano, or back.
     Piano
     Do { wish: Wish }
+    Help
+    /// The list of buffers, where that of "File" was.
+    Buffers
     /// Shows the browser or hides it.
     Browse
     /// Goes to its search.
@@ -475,7 +482,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         r.ask_hear(msg)
         return
     }
-    if r.browser_key(msg) || r.song_key(msg) { return }
+    if r.help_hear(msg) || r.browser_key(msg) || r.song_key(msg) { return }
     match msg {
         .Wheel { x, y, dx, dy, mods } => {
             if r.menu is .Some(m) { r.menu_wheel(m, dy) } else {
@@ -557,5 +564,10 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Quantise => r.quantise()
         .Piano => r.toggle_piano()
         .Do { wish } => r.wish = .Some(wish)
+        .Help => r.show_help()
+        .Buffers => {
+            let p = r.place(.Bar)
+            r.open_menu(.Buffer, p.x + 6.0, p.bottom())
+        }
     }
 }

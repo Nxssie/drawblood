@@ -1,0 +1,73 @@
+/// The keys of the program, all in one place: F1, or "Keyboard shortcuts" under "File".
+namespace daw.roll
+
+/// Each group with its keys. The ones of the README, in the same words.
+const KEYS_LEFT: [(str, str); 19] = [
+    ("Play", ""), ("Space", "Play or stop"), ("Home", "Go to the start"), ("R", "Record"), ("Ctrl+K", "Play with the letters")
+    ("Notes and clips", ""), ("Click, double click", "Draw a note, make a clip"), ("Right click", "Erase"), ("Ctrl+drag", "Select"), ("Alt+drag", "Ignore the grid")
+    ("Ctrl+A, C, X, V", "Select all, copy, cut, paste"), ("Ctrl+B", "Repeat after itself"), ("Arrows", "Move"), ("Shift+Up, Down", "Move by an octave")
+    ("Ctrl+E", "Split a clip"), ("Q", "Move to the grid"), ("Delete", "Erase what is selected"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("F2", "Name a clip or a track")
+]
+const KEYS_RIGHT: [(str, str); 18] = [
+    ("Look around", ""), ("Ctrl+wheel", "Zoom"), ("Middle drag", "Move the view"), ("Tab", "Change view"), ("Shift+Tab", "Notes or sound"), ("Ctrl+M", "Mixer")
+    ("Ctrl+L", "Change layout"), ("Page Up, Down", "Previous or next track"), ("E", "The instrument's controls"), ("Ctrl+Alt+B", "Show the browser"), ("Ctrl+F", "Search in it")
+    ("Songs", ""), ("Ctrl+N, Ctrl+O", "New, open"), ("Ctrl+S", "Save"), ("Ctrl+Shift+S", "Save as"), ("Ctrl+R", "Export to WAV"), ("Ctrl+Q", "Quit"), ("F1", "Show or hide this")
+]
+
+const HELP_W: f32 = 680.0
+const HELP_ROW: f32 = 19.0
+const HELP_TOP: f32 = 36.0
+
+fn Roll.help_place(r: Roll) -> ui.Rect {
+    let h = HELP_TOP + KEYS_LEFT.len.to_f32() * HELP_ROW + 14.0
+    ui.Rect.new(std.f32.floor(std.num.max((r.w - HELP_W) * 0.5, 0.0)), std.f32.floor(std.num.max((r.h - h) * 0.4, 0.0)), HELP_W, h)
+}
+
+/// While it shows, the next click or key only takes it away. Says whether it took the message.
+fn Roll.help_hear(mut r: Roll, msg: Msg) -> bool {
+    if !r.help { return false }
+    match msg {
+        .Point { x, y, .. } => {
+            r.px = x
+            r.py = y
+        }
+        .Release | .Wheel { .. } => {}
+        // Closing the window is still closing the window.
+        .Quit => {
+            r.help = false
+            return false
+        }
+        _ => r.help = false
+    }
+    true
+}
+
+fn Roll.show_help(mut r: Roll) {
+    r.commit()
+    r.let_loose()
+    r.menu = .None
+    r.browser.carry = .None
+    r.cursor = .Default
+    r.help = true
+}
+
+fn help_paint(r: Roll, mut v: ui.View<Msg>) {
+    fill(mut v, 0.0, 0.0, r.w, r.h, ui.Color.from_rgb(DARK, 0.5))
+    let p = r.help_place()
+    frame(mut v, p, rgb(PANEL), rgb(DARK))
+    fill(mut v, p.x + 1.0, p.y + 1.0, p.w - 2.0, 23.0, rgb(RAISED))
+    fill(mut v, p.x + 1.0, p.y + 24.0, p.w - 2.0, 1.0, rgb(LINE))
+    words(mut v, "Keyboard shortcuts", p.x + 14.0, p.y + 1.0, p.w - 28.0, 23.0, 12.0, STRONG, .Left)
+    for i in 0..KEYS_LEFT.len { key_paint(mut v, KEYS_LEFT[i], p.x + 14.0, p.y + HELP_TOP + i.to_f32() * HELP_ROW) }
+    for i in 0..KEYS_RIGHT.len { key_paint(mut v, KEYS_RIGHT[i], p.x + p.w * 0.5 + 8.0, p.y + HELP_TOP + i.to_f32() * HELP_ROW) }
+}
+
+/// One line, or the name of a group if it has no keys.
+fn key_paint(mut v: ui.View<Msg>, k: (str, str), x: f32, y: f32) {
+    if k.1.is_empty() {
+        words(mut v, k.0, x, y, 300.0, HELP_ROW, BIG, ACCENT, .Left)
+        return
+    }
+    words(mut v, k.0, x, y, 118.0, HELP_ROW, BIG, STRONG, .Left)
+    words(mut v, k.1, x + 124.0, y, 190.0, HELP_ROW, BIG, TEXT, .Left)
+}

@@ -1,0 +1,42 @@
+/// The list of keys, and the lines of "File" that came with it.
+namespace daw.roll
+
+priv fn hear(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+test "the keys show until the next click or key, which does nothing else" {
+    let r = Roll { w: 1280.0, h: 800.0 }
+    hear(mut r, .Help)
+    assert r.help
+    hear(mut r, .Point { x: 5.0, y: 5.0, mods: ui.Mods {} })
+    hear(mut r, .Release)
+    assert r.help
+    hear(mut r, .PlayStop)
+    assert !r.help && !r.playing
+    hear(mut r, .Help)
+    hear(mut r, .Help)
+    assert !r.help
+    hear(mut r, .Help)
+    hear(mut r, .Quit)
+    assert !r.help && r.wish is .Some(_)
+}
+
+test "every line of File does what it says" {
+    let r = Roll { w: 1280.0, h: 800.0 }
+    for i in 0..FILES.len {
+        let m = r.menu_pick(.Files, i)
+        let name = FILES[i].0
+        assert (m is .Some(.Help)) == std.text.starts_with(name, "Keyboard")
+        assert (m is .Some(.Buffers)) == std.text.starts_with(name, "Audio")
+        assert (m is .Some(.Relayout)) == std.text.starts_with(name, "Change")
+    }
+}
+
+test "the buffer in use is marked, and another can be chosen" {
+    let r = Roll { w: 1280.0, h: 800.0, buffer: 256 }
+    let l = r.lines(.Buffer)
+    assert l.len() == 5 && l[2] == ("256 samples   5.3 ms", true) && l[1] == ("128 samples   2.7 ms", false)
+    assert r.menu_pick(.Buffer, 4) is .Some(.Do { wish: .Buffer { frames: 1024 } })
+}

@@ -39,7 +39,7 @@ pub fn Roll.tap(mut r: Roll, code: u32, down: bool, at: u64) -> Option<daw.midi.
         r.piano.down.retain() { d => d.0 != code }
         return .Some(daw.midi.Hit { pitch, vel: 0, on: false, at })
     }
-    if !down || !r.piano.on || r.typing is .Some(_) || r.menu is .Some(_) || r.ask is .Some(_) { return .None }
+    if !down || !r.piano.on || r.typing is .Some(_) || r.menu is .Some(_) || r.ask is .Some(_) || r.help { return .None }
     for i in 0..ROW.len {
         let pitch = r.piano.base.to_u64() + i
         if ROW[i] != code || pitch > 127 { continue }

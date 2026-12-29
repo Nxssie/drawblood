@@ -79,10 +79,11 @@ click to erase it.
 | Ctrl+L | Everything at once, or one part at a time |
 | Ctrl+N, O, S, Shift+S | New, open, save, save as |
 | Ctrl+R | Export to WAV |
+| F1 | Show the keys inside the program |
 | Ctrl+Q | Quit |
 
-Settings are in `~/.config/drawblood/settings`, one per line. `buffer 128` is how many frames the
-sound card asks for at a time, from 64 to 1024: raise it if the sound breaks up.
+If the sound breaks up, choose a larger audio buffer under "File". It changes while it plays.
+Settings are kept in `~/.config/drawblood/settings`, one per line.
 
 ## Limits
 

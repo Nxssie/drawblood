@@ -23,7 +23,35 @@ const HELP: str = """
 
     """
 
-priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, gain: f32, w: daw.files.Wires, link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<daw.midi.Hit>, keys: u64, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, ui.WindowHost, daw.pw.Client, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
+/// Says why it cannot go on. Who starts it from the desktop does not see the terminal, so with `aloud`
+/// there is a dialog too, if there is a program for it.
+priv fn fault(why: str, aloud: bool) needs { std.sys.Stdio, std.sys.Process } {
+    std.sys.Stdio.eprintln(why)
+    if !aloud { return }
+    let o = std.sys.SpawnOptions.piped()
+    o.stdin = .Null
+    o.stdout = .Null
+    o.stderr = .Null
+    for tool in ["kdialog", "zenity"] {
+        let c = std.sys.command(tool)
+        c.args = if tool == "kdialog" { ["--title", "drawblood", "--error", why.clone()] } else { ["--error", "--no-markup", "--title=drawblood", "--text=$why"] }
+        let child = try { std.sys.spawn_io(c, o)? } catch { std.sys.IoError { .. } => continue }
+        let _ = try { std.sys.IoChild.close(move child)? } catch { std.sys.IoError { .. } => return }
+        return
+    }
+}
+
+/// The song that comes with the program: next to where it is installed, or in the sources.
+priv fn demo_song() -> str needs { std.sys.Fs } {
+    let me = try { std.sys.Fs.resolve("/proc/self/exe")? } catch { std.sys.IoError { .. } => return "" }
+    let dir = daw.vein.folder(me)
+    for at in ["$dir/../share/drawblood/demo.vein", "$dir/../demo/demo.vein"] {
+        if std.sys.Fs.exists(at) catch { std.sys.IoError { .. } => false } { return at.clone() }
+    }
+    ""
+}
+
+priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, gain: f32, w: daw.files.Wires, link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<daw.midi.Hit>, keys: u64, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, std.sys.Process, ui.WindowHost, daw.pw.Client, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
     let notes = r.tracks[0].notes.len()
     let b = daw.win.Bench.new(secs)
     let k = daw.host.Desk.new()
@@ -31,14 +59,15 @@ priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, 
     r.give(mut song)
     let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), f.settings.buffer, sink, link, hands)? } catch {
         e => {
-            std.sys.Stdio.eprintln("could not open the audio output: ${e}")
+            fault("drawblood could not open the audio output: ${e}. Is PipeWire running?", secs == 0)
             return 1
         }
     }
     // Before the plugins: until this returns the realtime thread may be using them.
     defer out.close()
     if secs > 0 && !sink.is_empty() { daw.roll.play(mut r) }
-    let code = daw.win.run(mut r, mut b, mut f, mut k, link, w, hits, keys)
+    let code = daw.win.run(mut r, mut b, mut f, mut k, link, w, hits, keys, out)
+    if code == 2 { fault("drawblood could not open its window. It needs Vulkan: is the driver of the graphics card installed?", secs == 0) }
     if secs > 0 {
         std.sys.Stdio.write_out(b.report(notes))?
         let line = out.stats.with() { s => daw.probe.report(s, secs) }
@@ -144,6 +173,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let home = if ours { daw.settings.home("XDG_STATE_HOME", ".local/state") } else { "" }
     let f = daw.files.Files.new(daw.vein.Doc {}, if ours { daw.settings.load(kept) } else { daw.settings.Settings {} }, home, std.sys.Process.pid())
     f.settings_file = kept
+    f.demo = demo_song()
     let browser = daw.roll.Browser {
         split: f.settings.browser, full: f.settings.browser_full, width: f.settings.browser_w, added: f.settings.folders.clone()
         home: std.sys.Env.var("HOME") ?? ""
@@ -197,6 +227,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let question = std.mem.replace(mut r.ask, .None)
     f.adopt(mut r, move song)
     r.ask = move question
+    if ours && what.is_empty() && r.ask is .None && f.settings.recent.is_empty() && !f.demo.is_empty() { r.says = "New here? Open the demo song, under File, or press F1 for the keys" }
     if !vst.is_empty() {
         let why = plug(mut r, vst)?
         if !why.is_empty() {

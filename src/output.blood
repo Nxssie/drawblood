@@ -320,6 +320,18 @@ pub fn Output.open(move voice: Voice, quantum: u32, target: str, shared: std.syn
     Output { thread, stream, state, events, crew, stats, link }
 }
 
+/// Asks for another `quantum` while it plays.
+pub fn Output.retune(o: Output, quantum: u32) needs { daw.pw.Client } {
+    provide { std.mem.Arena } {
+        let c = try { std.ffi.CStr.from_str("{ node.latency = $quantum/$RATE node.force-quantum = $quantum }")? } catch { std.Malformed { .. } => return }
+        let .Some(p) = daw.pw.Client.props(c) else { return }
+        daw.pw.Client.loop_lock(o.thread)
+        let _ = daw.pw.Client.stream_update(o.stream, p)
+        daw.pw.Client.loop_unlock(o.thread)
+        daw.pw.Client.props_free(p)
+    }
+}
+
 /// Stops the sound and frees everything.
 pub fn Output.close(move o: Output) needs { daw.pw.Client, daw.crew.Sys } {
     let Output { thread, stream, state, events, crew, stats, link } = move o

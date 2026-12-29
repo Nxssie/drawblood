@@ -388,6 +388,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
         if r.browser.carry is .Some(c) && c.moved { v.stack("carry", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: above }) { mut v => carry_paint(r, mut v, c) } }
         if r.menu is .Some(m) { v.stack("menu", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: above }) { mut v => menu_paint(r, mut v, m) } }
         else if !r.says.is_empty() { v.stack("notice", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: above }) { mut v => notice_paint(r, mut v) } }
+        if r.help { v.stack("help", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: above }) { mut v => help_paint(r, mut v) } }
         if r.ask is .Some(a) { v.stack("ask", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: above }) { mut v => ask_paint(r, mut v, a) } }
     }
     if r.naming() {
@@ -431,6 +432,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'f' }, ctrl, .Find)
     v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, .Browse)
     v.key(ui.KeyIn.F { n: 2 }, none, .Rename)
+    v.key(ui.KeyIn.F { n: 1 }, none, .Help)
     // While the letters are a piano they are nothing else.
     if !r.piano.on {
         v.key(ui.KeyIn.Char { ch: 'e' }, none, .Editor)

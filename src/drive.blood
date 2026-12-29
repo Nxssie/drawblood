@@ -7,7 +7,7 @@
 ///     down X Y [ctrl|shift|alt]...     right X Y       move X Y [...]     up
 ///     click X Y [...]                  drag X0 Y0 X1 Y1 [...]             wheel X Y DX DY [...]
 ///     double X Y [...]                 type TEXT       (each letter, as keys)
-///     key CHAR|F2|Backspace|Tab|Enter|Escape|Delete|Left|Right|Up|Down|Space [...]
+///     key CHAR|F1|F2|Backspace|Tab|Enter|Escape|Delete|Left|Right|Up|Down|Space [...]
 ///     instrument TRACK PATH            meters LEVEL    play               head TICK
 ///     tap CODE TICK                    untap CODE TICK (keys of the piano)      midi FILE.mid (writes it)
 ///     import FILE.mid (reads it in place of the song)
@@ -128,7 +128,7 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
         } else if o[0] == "wheel" { send(mut r, .Wheel { x, y, dx: number(o, 3), dy: number(o, 4), mods: m }) }
         else if o[0] == "key" && o.len() > 1 {
             let k = o[1].clone()
-            let ch: i32 = if k == "Tab" { 9 } else if k == "Enter" { 13 } else if k == "Escape" { 27 } else if k == "Space" { 32 } else if k == "Delete" { 63272 } else if k == "Backspace" { 127 } else if k == "F2" { 63237 } else if k == "Up" { 63232 } else if k == "Down" { 63233 } else if k == "Left" { 63234 } else if k == "Right" { 63235 } else { k.byte(0).to_i32() }
+            let ch: i32 = if k == "Tab" { 9 } else if k == "Enter" { 13 } else if k == "Escape" { 27 } else if k == "Space" { 32 } else if k == "Delete" { 63272 } else if k == "Backspace" { 127 } else if k == "F1" { 63236 } else if k == "F2" { 63237 } else if k == "Up" { 63232 } else if k == "Down" { 63233 } else if k == "Left" { 63234 } else if k == "Right" { 63235 } else { k.byte(0).to_i32() }
             press(mut sh, mut scene, mut r, ch, bits(m))
         } else if o[0] == "type" {
             for ch in line[5..].chars() { press(mut sh, mut scene, mut r, ch.to_i32(), 0) }

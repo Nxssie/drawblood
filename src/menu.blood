@@ -9,6 +9,8 @@ pub enum Menus {
     Instrument { track: u64 }
     /// The presets of the track's instrument.
     Preset { track: u64 }
+    /// How many frames the sound card asks for at a time.
+    Buffer
 }
 
 /// An open list and the point of the window it grows from: down, or up if there is no room.
@@ -19,12 +21,17 @@ pub const MENU_W: f32 = 220.0
 pub const ITEM_H: f32 = 20.0
 
 /// The list under "File".
-const FILES: [(str, Msg); 10] = [
+const FILES: [(str, Msg); 13] = [
     ("New song   Ctrl+N", .Do { wish: .New }), ("Open...   Ctrl+O", .Do { wish: .Open }), ("Save   Ctrl+S", .Save), ("Save as...", .Do { wish: .SaveAs })
     ("Export song...   Ctrl+R", .Do { wish: .Export }), ("Export loop...", .Do { wish: .ExportLoop })
     ("Import MIDI...", .Do { wish: .ImportMidi }), ("Export MIDI...", .Do { wish: .ExportMidi })
-    ("Change layout   Ctrl+L", .Relayout), ("Quit   Ctrl+Q", .Quit)
+    ("Open the demo song", .Do { wish: .Demo }), ("Change layout   Ctrl+L", .Relayout), ("Audio buffer...", .Buffers)
+    ("Keyboard shortcuts   F1", .Help), ("Quit   Ctrl+Q", .Quit)
 ]
+
+/// The buffers there are to choose from: the smaller, the sooner a key is heard; the larger, the
+/// harder it is for the sound to break up.
+const BUFFERS: [u32; 5] = [64, 128, 256, 512, 1024]
 
 pub fn Roll.open_menu(mut r: Roll, what: Menus, x: f32, y: f32) { r.menu = .Some(Menu { what, x, y }) }
 
@@ -46,6 +53,10 @@ pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
         .Preset { track } => {
             let now = if r.preset_of(track) is .Some(p) { p.0 } else { std.u64.MAX }
             for p in presets_of(r, track) { out.push((p.name.clone(), out.len() == now)) }
+        }
+        .Buffer => for b in BUFFERS {
+            let tenths = (b * 10 + 24) / 48
+            out.push(("$b samples   ${tenths / 10}.${tenths % 10} ms", b == r.buffer))
         }
     }
     out
@@ -95,6 +106,7 @@ fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
             r.play_on(track, path, .None)
         }
         .Preset { track } => r.set_preset(track, i)
+        .Buffer => if i < BUFFERS.len { return .Some(.Do { wish: .Buffer { frames: BUFFERS[i] } }) }
     }
     .None
 }

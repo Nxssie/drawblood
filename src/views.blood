@@ -58,6 +58,9 @@ pub enum Wish {
     ExportLoop
     StopExport
     ImportMidi
+    /// The song that comes with the program, as a new one.
+    Demo
+    Buffer { frames: u32 }
     ExportMidi
     Sample { track: u64 }
     /// One more for the browser.

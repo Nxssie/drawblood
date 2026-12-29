@@ -21,6 +21,8 @@ pub enum Kind {
     /// The recovery copy.
     Spare
     Midi
+    /// The one that comes with the program.
+    Demo
 }
 
 pub enum Job {
@@ -313,7 +315,7 @@ fn ended(path: str, end: str) -> str {
 // The window's side.
 
 /// What waits until the song that is open can be let go.
-enum Next { Quit, New, Open { path: str }, Midi }
+enum Next { Quit, New, Open { path: str }, Midi, Demo }
 
 /// What the question on the window is about.
 enum Topic {
@@ -335,6 +337,8 @@ pub struct Files {
     settings_file: str = ""
     /// The folder for the copies of songs without a name.
     home: str
+    /// The song that comes with the program, or nothing if it is not there.
+    demo: str = ""
     pid: u32
     /// There is something the file does not have, and something the recovery copy does not have.
     unsaved: bool = false
@@ -372,6 +376,7 @@ pub fn Files.new(move doc: daw.vein.Doc, move settings: daw.settings.Settings, h
 pub fn Files.adopt(mut f: Files, mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     carry(mut r, move song)
     r.recent = f.settings.recent.clone()
+    r.buffer = f.settings.buffer
     r.browse_song(daw.vein.folder(f.doc.path))
 }
 
@@ -388,6 +393,8 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     song.detail_h = r.detail_h
     song.velocity = r.velocity
     song.click = r.click
+    song.help = r.help
+    song.buffer = r.buffer
     song.piano = r.piano.clone()
     song.exporting = r.exporting
     song.clip = std.mem.take(mut r.clip)
@@ -492,6 +499,13 @@ fn Files.wished(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
         .Recent { index } => if index < r.recent.len() { f.leave(.Open { path: r.recent[index].clone() }) }
         .Quit => f.leave(.Quit)
         .ImportMidi => f.leave(.Midi)
+        .Demo => if f.demo.is_empty() { r.says = "The demo song was not installed" } else { f.leave(.Demo) }
+        // The output hears of it from the window's loop.
+        .Buffer { frames } => {
+            f.settings.buffer = frames
+            r.buffer = frames
+            f.keep(w)
+        }
         .SaveAs => f.choose(r, .SaveAs, w)
         .Export => if r.exporting is .None { f.choose(r, .Song, w) }
         .ExportLoop => if r.exporting is .None { f.choose(r, .Loop, w) }
@@ -580,6 +594,7 @@ fn Files.go(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
             else { let _ = w.jobs.send(.Read { kind: .Song, path: path.clone(), mine: if f.doc.copied { f.spare() } else { "" } }) }
         }
         .Midi => f.choose(r, .MidiIn, w)
+        .Demo => { let _ = w.jobs.send(.Read { kind: .Demo, path: f.demo.clone(), mine: "" }) }
     }
 }
 
@@ -790,6 +805,7 @@ fn Files.arrived(mut f: Files, mut r: daw.roll.Roll, kind: Kind, path: str, move
     match kind {
         .Song => f.open(mut r, path, move song, w)
         .Midi => f.come(mut r, move song, daw.vein.Doc {}, true, w)
+        .Demo => f.come(mut r, move song, daw.vein.Doc {}, false, w)
         .Spare => {
             let nameless = daw.vein.Doc { copied: true }
             let doc = if path == nameless.spare(f.home, f.pid) { move nameless } else { daw.vein.Doc.named(path) }

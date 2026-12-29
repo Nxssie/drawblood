@@ -212,3 +212,11 @@ test "folders are chosen with the desktop's own dialog" {
     assert dialog("kdialog", .Folder, "/me/").args.contains("--getexistingdirectory")
     assert dialog("zenity", .Folder, "/me/").args.contains("--directory")
 }
+
+test "the demo opens as a new song, and never over its own file" {
+    let d = Desktop.new()
+    defer Desktop.release(move d)
+    let p = Program.new("/songs/a.vein")
+    p.f.arrived(mut p.r, .Demo, "/usr/share/drawblood/demo.vein", Found { song: .Some(daw.roll.Roll {}) }, d.w)
+    assert p.f.coming is .Some(_) && p.f.doc.path.is_empty() && !p.f.unsaved
+}

@@ -209,7 +209,7 @@ pub fn Roll.browser_ready(mut r: Roll) -> bool {
         r.browser.known = r.instruments.clone()
         let all: Vec<Found> = []
         for path in r.instruments { if daw.inst.is_plugin(path) { all.push(found(label(path), path, false)) } }
-        r.browser.nodes[PLUGINS].says = if all.is_empty() { "None are installed" } else { "" }
+        r.browser.nodes[PLUGINS].says = if all.is_empty() { "Put them in ~/.vst3" } else { "" }
         r.browser.fill(PLUGINS, all)
     }
     let stale = r.browser.stale
