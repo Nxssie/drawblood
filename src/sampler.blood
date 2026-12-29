@@ -1,0 +1,32 @@
+/// Plays a WAV file across the keyboard.
+namespace daw.sampler
+
+pub struct Sampler { live: bool = false }
+
+pub fn params() -> Vec<daw.inst.Param> { [] }
+
+pub fn Sampler.new() -> Sampler { Sampler {} }
+
+@budget(max_heap_allocs: 0)
+pub fn Sampler.set(mut _s: Sampler, _i: u64, _value: u32) {}
+
+@budget(max_heap_allocs: 0)
+pub fn Sampler.note(mut _s: Sampler, _pitch: u8, _vel: f32, _on: bool) {}
+
+@budget(max_heap_allocs: 0)
+pub fn Sampler.active(s: Sampler) -> bool { s.live }
+
+@budget(max_heap_allocs: 0)
+pub fn Sampler.render(mut _s: Sampler, mut _mix: [f32], _frames: u64) {}
+
+pub struct Error { why: str }
+
+/// Reads a WAV file for the realtime thread. Runs on the plugins' thread.
+pub fn open(_path: str) -> daw.inst.Sample needs { daw.vst3.Sys, std.Unsafe } fails { Error } { fail Error { why: "not yet" } }
+
+/// Frees the memory of the sound at `id`, if it is one of them.
+pub fn close(_id: u64) needs { daw.vst3.Sys, std.Unsafe } {}
+
+/// What it plays from now on. The old sound is not touched again after this returns.
+@budget(max_heap_allocs: 0)
+pub fn Sampler.load(mut _s: Sampler, _sample: daw.inst.Sample) {}

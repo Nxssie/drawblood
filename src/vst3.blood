@@ -464,9 +464,8 @@ pub fn Plugin.from_words(w: Vec<std.sync.Atomic<u64>>, i: u64) -> Option<Plugin>
 @derive(Copy)
 pub struct Note { at: u32, on: bool, pitch: u8, vel: f32 }
 
-/// Renders one cycle with the first `n` of `notes` and adds it to `mix`, sliding its volume from
-/// `was` to `to`. `c` is where the song is.
-pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, was: f32, to: f32, mut mix: [f32], frames: u64) needs { Sys, std.Unsafe } {
+/// Renders one cycle with the first `n` of `notes` into `one`. `c` is where the song is.
+pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, mut one: [f32], frames: u64) needs { Sys, std.Unsafe } {
     let list = std.ffi.MutPtr.from_raw<Event>(p.mem + EVENTS)
     let count = std.num.min(n, MAX_EVENTS)
     for i in 0..count {
@@ -477,7 +476,7 @@ pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, was: f
         list.write_at(i, ev)
     }
     poke<u64>(p.mem + LIST + 16, count)
-    let pos = (c.origin + c.played) % c.loop_len
+    let pos = c.pos()
     let samples = pos.to_i64()
     let quarters = daw.song.ticks_of(pos.to_f64(), c.tempo) / daw.song.PPQ.to_f64()
     poke(p.mem + CONTEXT, Context {
@@ -488,11 +487,9 @@ pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, was: f
     if Sys.call_ptr(p.process, p.processor, p.mem + DATA) != OK { return }
     let l = std.ffi.MutPtr.from_raw<f32>(p.mem + LEFT)
     let r = std.ffi.MutPtr.from_raw<f32>(p.mem + RIGHT)
-    let by = (to - was) / frames.to_f32()
     for i in 0..frames {
-        let g = was + by * i.to_f32()
-        mix[i * 2] += l.read_at(i) * g
-        mix[i * 2 + 1] += r.read_at(i) * g
+        one[i * 2] = l.read_at(i)
+        one[i * 2 + 1] = r.read_at(i)
     }
 }
 

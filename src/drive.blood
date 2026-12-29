@@ -1,0 +1,100 @@
+/// Runs the window without a screen from a script, for tests and pictures of the interface:
+/// `drawblood drive SCRIPT [SONG]`. There is no sound. One order per line:
+///
+///     size 1280 800
+///     down X Y [ctrl|shift|alt]...     right X Y       move X Y [...]     up
+///     click X Y [...]                  drag X0 Y0 X1 Y1 [...]             wheel X Y DX DY [...]
+///     key CHAR|Tab|Enter|Escape|Delete|Left|Right|Up|Down|Space [...]
+///     instrument TRACK PATH            meters LEVEL    play               head TICK
+///     shot FILE.png                    save FILE.vein  time               say
+///
+/// `time` prints how long 200 whole frames take to build, and `say` what the song is like.
+namespace daw.drive
+
+priv fn number(w: Vec<str>, i: u64) -> f32 { if i < w.len() { (std.num.parse_f64(w[i]) ?? 0.0).to_f32() } else { 0.0 } }
+
+priv fn held(w: Vec<str>) -> ui.Mods { ui.Mods { cmd: w.contains("ctrl"), shift: w.contains("shift"), opt: w.contains("alt") } }
+
+priv fn send(mut r: daw.roll.Roll, m: daw.roll.Msg) {
+    let cmds = ui.Cmds.new<daw.roll.Msg>()
+    daw.roll.update(mut r, m, mut cmds)
+}
+
+priv fn bits(m: ui.Mods) -> u32 { (if m.cmd { 1u32 } else { 0 }) | (if m.shift { 2u32 } else { 0 }) | if m.opt { 4u32 } else { 0 } }
+
+pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let (w, h) = (1280.0f32, 800.0f32)
+    for l in std.text.lines(script) {
+        let o = std.text.split(std.text.trim(l), " ")
+        if o[0] == "size" {
+            w = number(o, 1)
+            h = number(o, 2)
+        }
+    }
+    let sh = ui.Window.open(w, h, "drawblood", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("could not open a window without a screen")
+        return 2
+    }
+    defer sh.close()
+    let scene = ui.Scene.new<daw.roll.Msg>(w, h)
+    scene.reserve_paint(4096)
+    r.w = w
+    r.h = h
+    for l in std.text.lines(script) {
+        let line = std.text.trim(l)
+        if line.is_empty() || std.text.starts_with(line, "#") { continue }
+        let o = std.text.split(line, " ")
+        let (x, y, m) = (number(o, 1), number(o, 2), held(o))
+        if o[0] == "down" { send(mut r, .Press { x, y, mods: m }) }
+        else if o[0] == "right" { send(mut r, .Erase { x, y }) }
+        else if o[0] == "move" { send(mut r, .Point { x, y, mods: m }) }
+        else if o[0] == "up" { send(mut r, .Release) }
+        else if o[0] == "click" {
+            send(mut r, .Point { x, y, mods: m })
+            send(mut r, .Press { x, y, mods: m })
+            send(mut r, .Release)
+        } else if o[0] == "drag" {
+            let (x1, y1) = (number(o, 3), number(o, 4))
+            send(mut r, .Press { x, y, mods: m })
+            for i in 1..=8u64 {
+                let f = i.to_f32() / 8.0
+                send(mut r, .Point { x: x + (x1 - x) * f, y: y + (y1 - y) * f, mods: m })
+            }
+            send(mut r, .Release)
+        } else if o[0] == "wheel" { send(mut r, .Wheel { x, y, dx: number(o, 3), dy: number(o, 4), mods: m }) }
+        else if o[0] == "key" && o.len() > 1 {
+            let k = o[1].clone()
+            let ch: i32 = if k == "Tab" { 9 } else if k == "Enter" { 13 } else if k == "Escape" { 27 } else if k == "Space" { 32 } else if k == "Delete" { 127 } else { k.byte(0).to_i32() }
+            let _ = scene.step_host_with(r, mut sh, daw.roll.draw)
+            let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: bits(m), a: ch, b: 0, t_ns: 1000 }
+            let _ = sh.route_event_with(ev, mut scene, mut r, daw.roll.draw) { mut r, move msg, move cmds =>
+                daw.roll.update(mut r, msg, mut cmds)
+                move cmds
+            }
+        } else if o[0] == "instrument" && o.len() > 2 { r.tracks[x.to_u64()].sound = daw.vein.Sound { path: o[2].clone() } }
+        else if o[0] == "meters" { for i in 0..17u64 { r.meters[i] = x * (1.0 - i.to_f32() * 0.04) } }
+        else if o[0] == "play" { daw.roll.play(mut r) }
+        else if o[0] == "head" { r.head = x }
+        else if o[0] == "save" { std.sys.Fs.write(o[1], std.bytes.of_str(daw.vein.write(r)))? }
+        else if o[0] == "say" {
+            let n: u64 = 0
+            for k in r.tracks[r.cur].notes { if k.len > 0 { n += 1 } }
+            std.sys.Stdio.eprintln("track=${r.cur}/${r.tracks.len()} notes=$n selected=${r.selected()} tempo=${r.tempo} loop=${r.loop_from}+${r.loop_ticks} head=${r.head} undo=${r.undo.len()} says='${r.says}'")
+        } else if o[0] == "time" {
+            let start = std.perf.now_ns()
+            for _ in 0..200u64 {
+                scene.invalidate()
+                let _ = scene.step_host_with(r, mut sh, daw.roll.draw)
+            }
+            std.sys.Stdio.eprintln("a frame takes ${(std.perf.now_ns() - start) / 200_000} us to build")
+        } else if o[0] == "shot" {
+            scene.invalidate()
+            let kind = scene.step_host_with(r, mut sh, daw.roll.draw)
+            let _ = sh.present(mut scene, kind, true)
+            if !sh.screenshot(o[1]) { std.sys.Stdio.eprintln("could not take ${o[1]}") }
+        }
+        r.outbox = []
+    }
+    0
+}

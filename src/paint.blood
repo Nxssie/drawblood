@@ -1,6 +1,6 @@
-/// How the window is drawn. One node paints everything, so the cost of a frame depends on what is
-/// visible and not on a tree of widgets. Text always ends up over rectangles, so nothing is ever
-/// painted on top of a text: the list of instruments opens over the grid, which has none.
+/// How the window is drawn. One node paints each part, so the cost of a frame depends on what is
+/// visible and not on a tree of widgets. Within a node text always ends up over rectangles, so
+/// nothing can cover a text: what opens over the rest goes in the overlay.
 namespace daw.roll
 
 const INK: u32 = 0xc9cdd6
@@ -110,9 +110,9 @@ fn keyboard(r: Roll, mut v: ui.View<Msg>, h: f32) {
 
 fn ruler(r: Roll, mut v: ui.View<Msg>, w: f32) {
     let c = r.cam
-    fill(mut v, 0.0, BAR_H, w, TOP - BAR_H, rgb(0x1c1e23))
-    let end = std.num.clamp(c.x_of(r.loop_ticks), KEYS_W, w)
-    let start = std.num.max(c.x_of(0.0), KEYS_W)
+    fill(mut v, 0.0, 0.0, w, TOP, rgb(0x1c1e23))
+    let end = std.num.clamp(c.x_of(r.loop_from + r.loop_ticks), KEYS_W, w)
+    let start = std.num.max(c.x_of(r.loop_from), KEYS_W)
     if end > start { fill(mut v, start, TOP - 3.0, end - start, 3.0, rgb(0x4a505e)) }
     // Numbers never closer than 40 points.
     let every: f32 = BAR
@@ -120,7 +120,7 @@ fn ruler(r: Roll, mut v: ui.View<Msg>, w: f32) {
     let t = std.f32.floor(c.x / every) * every
     while c.x_of(t) < w {
         let x = c.x_of(t)
-        if x >= KEYS_W { words(mut v, "${(t / BAR).to_u64() + 1}", x + 4.0, BAR_H, 60.0, TOP - BAR_H - 2.0, 11.0, FAINT, .Left) }
+        if x >= KEYS_W { words(mut v, "${(t / BAR).to_u64() + 1}", x + 4.0, 0.0, 60.0, TOP - 2.0, 11.0, FAINT, .Left) }
         t += every
     }
 }
@@ -145,17 +145,28 @@ fn number(r: Roll, mut v: ui.View<Msg>, field: Field, x: f32, w: f32, value: str
     words(mut v, unit, x + w - 40.0, 6.0, 32.0, BAR_H - 12.0, 11.0, FAINT, .Right)
 }
 
-fn bar(r: Roll, mut v: ui.View<Msg>, w: f32) {
+/// A button of the bar.
+fn tab(mut v: ui.View<Msg>, s: str, x: f32, w: f32, on: bool, lit: u32) {
+    round(mut v, x, 6.0, w, BAR_H - 12.0, if on { lit } else { 0x24262c })
+    words(mut v, s, x, 6.0, w, BAR_H - 12.0, 12.0, if on { PANEL } else { INK }, .Center)
+}
+
+fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32) {
     fill(mut v, 0.0, 0.0, w, BAR_H, rgb(PANEL))
+    tab(mut v, "File", FILE_X, FILE_W, r.menu is .Some(m) && m.what is .Files, INK)
+    tab(mut v, "Rec", REC_X, REC_W, r.record, 0xf08f7f)
+    tab(mut v, "Click", CLICK_X, CLICK_W, r.click, LIT)
+    let tabs = r.tabs()
+    for i in 0..tabs.len() { tab(mut v, tabs[i].0, TABS_X + i.to_f32() * TAB_W, TAB_W - 4.0, tabs[i].2, INK) }
     round(mut v, PLAY_X, 6.0, PLAY_W, BAR_H - 12.0, if r.playing { LIT } else { 0x24262c })
     words(mut v, if r.playing { "Stop" } else { "Play" }, PLAY_X, 6.0, PLAY_W, BAR_H - 12.0, 13.0, if r.playing { PANEL } else { INK }, .Center)
     number(r, mut v, .Tempo, TEMPO_X, TEMPO_W, decimal(r.tempo), "bpm")
     number(r, mut v, .Loop, LOOP_X, LOOP_W, decimal((r.loop_ticks / BAR * 100.0).to_u32()), "bars")
     let beat = (r.head / PPQ).to_u64()
-    words(mut v, "${beat / 4 + 1}.${beat % 4 + 1}", LOOP_X + LOOP_W + 16.0, 0.0, 70.0, BAR_H, 14.0, FAINT, .Left)
+    words(mut v, "${beat / 4 + 1}.${beat % 4 + 1}", LOOP_X + LOOP_W + 12.0, 0.0, 50.0, BAR_H, 14.0, FAINT, .Left)
     let n = r.selected()
     let text = if !r.says.is_empty() { r.says.clone() } else if n > 0 { "$n selected" } else { "" }
-    let from = LOOP_X + LOOP_W + 90.0
+    let from = TABS_X + TAB_W * tabs.len().to_f32() + 8.0
     words(mut v, text, from, 0.0, w - from - 12.0, BAR_H, 12.0, if r.says.is_empty() { FAINT } else { LIT }, .Right)
 }
 
@@ -164,8 +175,8 @@ fn button(mut v: ui.View<Msg>, s: str, x: f32, y: f32, on: bool, lit: u32) {
     words(mut v, s, x, y, 17.0, 16.0, 10.0, if on { PANEL } else { FAINT }, .Center)
 }
 
-fn rack(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let y = h - RACK_H
+fn rack_paint(r: Roll, mut v: ui.View<Msg>, w: f32) {
+    let y: f32 = 0.0
     fill(mut v, 0.0, y, w, RACK_H, rgb(PANEL))
     fill(mut v, 0.0, y, w, 1.0, rgb(LINE))
     let (n, cw) = r.cards()
@@ -195,32 +206,21 @@ fn rack(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     words(mut v, "+", x + 3.0, y + 4.0, ADD_W - 6.0, RACK_H - 8.0, 18.0, FAINT, .Center)
 }
 
-fn menu(r: Roll, mut v: ui.View<Msg>, track: u64) {
-    let (x, y) = r.menu_at(track)
-    let n = r.items(track)
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, MENU_W, n.to_f32() * ITEM_H), fill: rgb(0x2a2d35), radius: 5.0, border_w: 1.0, border_color: rgb(0x4a505e) })
-    for i in 0..n {
-        let iy = y + i.to_f32() * ITEM_H
-        if r.item_at(track, r.px, r.py) == .Some(i) { round(mut v, x + 2.0, iy + 1.0, MENU_W - 4.0, ITEM_H - 2.0, 0x3f4552) }
-        let path = if i > 0 && i <= r.instruments.len() { r.instruments[i - 1].clone() } else { "" }
-        let text = if i > r.instruments.len() { "Open its window (E)" } else { label(path) }
-        let now = i <= r.instruments.len() && path == r.tracks[track].sound.path
-        words(mut v, text, x + 10.0, iy, MENU_W - 20.0, ITEM_H, 12.0, if now { LIT } else { INK }, .Left)
-    }
-}
-
-fn paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+/// The piano roll, `floor` tall with its ruler.
+fn notes_paint(r: Roll, mut v: ui.View<Msg>, w: f32, floor: f32) {
     let c = r.cam
-    let floor = h - RACK_H
     grid(r, mut v, w, floor)
     for i in 0..r.tracks.len() { if i != r.cur && r.is_alive(i) && r.level_of(i) > 0 { notes(r, mut v, i, w, floor) } }
     notes(r, mut v, r.cur, w, floor)
-    let end = std.num.max(c.x_of(r.loop_ticks), KEYS_W)
-    if end < w { fill(mut v, end, TOP, w - end, floor - TOP, ui.Color.from_rgb(0x0c0d10, 0.55)) }
+    let shade = ui.Color.from_rgb(0x0c0d10, 0.55)
+    let end = std.num.max(c.x_of(r.loop_from + r.loop_ticks), KEYS_W)
+    if end < w { fill(mut v, end, TOP, w - end, floor - TOP, shade) }
+    let start = std.num.min(c.x_of(r.loop_from), w)
+    if start > KEYS_W { fill(mut v, KEYS_W, TOP, start - KEYS_W, floor - TOP, shade) }
     if r.edit is .Some(e) {
         if e.tool is .Box {
             let (x0, y0) = (c.x_of(e.tick), TOP + (e.row - c.y) * c.row)
-            let (px, py) = (std.num.clamp(r.px, KEYS_W, w), std.num.clamp(r.py, TOP, floor))
+            let (px, py) = (std.num.clamp(r.px, KEYS_W, w), std.num.clamp(r.py - r.place(.Notes).y, TOP, floor))
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(std.num.min(x0, px), std.num.min(y0, py), (px - x0).abs(), (py - y0).abs())
                 fill: ui.Color.from_rgb(0xffffff, 0.02), border_w: 1.0, border_color: ui.Color.from_rgb(0xffffff, 0.5)
@@ -234,16 +234,22 @@ fn paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     keyboard(r, mut v, floor)
     ruler(r, mut v, w)
     if seen { fill(mut v, head - 4.0, TOP - 7.0, 8.0, 7.0, rgb(LIT)) }
-    bar(r, mut v, w)
-    rack(r, mut v, w, h)
-    if r.menu is .Some(i) { menu(r, mut v, i) }
 }
 
 pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     // Not `v.vp()`: that one does not repaint when the window changes size.
     let size = ui.Size { w: v.width(), h: v.height() }
     let bg = v.style(ui.Style { bg: .Some(rgb(0x212329)), clip_children: true })
-    v.stack("roll", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v => paint(r, mut v, size.w, size.h) }
+    let over = v.style(ui.Style { overlay: true })
+    v.stack("window", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v =>
+        v.col("parts", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+            for i in 0..AREAS.len {
+                let p = r.place(AREAS[i])
+                if p.h > 0.0 { v.stack("$i", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: bg }) { mut v => area_paint(r, mut v, AREAS[i], p.w, p.h) } }
+            }
+        }
+        if r.menu is .Some(m) { v.stack("menu", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: over }) { mut v => menu_paint(r, mut v, m) } }
+    }
     v.on_input() { move e => input(e) }
     let none = ui.Mods {}
     let ctrl = ui.Mods { cmd: true }
@@ -280,4 +286,13 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'y' }, ctrl, .Redo)
     v.key(ui.KeyIn.Space, none, .PlayStop)
     v.key(ui.KeyIn.Home, none, .Rewind)
+    v.key(ui.KeyIn.Tab, none, .Show { view: if r.layout == .Split { if r.view == .Mixer { .Song } else { .Mixer } } else if r.view == .Notes { .Song } else { .Notes } })
+    v.key(ui.KeyIn.Tab, shift, .Open { detail: if r.detail == .Notes || r.layout == .Full { .Sound } else { .Notes } })
+    v.key(ui.KeyIn.Char { ch: 'l' }, ctrl, .Relayout)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ctrl, .Quit)
+    v.key(ui.KeyIn.Char { ch: 'm' }, ctrl, .Show { view: if r.view == .Mixer { .Notes } else { .Mixer } })
+    v.key(ui.KeyIn.Char { ch: 'n' }, ctrl, .Do { wish: .New })
+    v.key(ui.KeyIn.Char { ch: 'o' }, ctrl, .Do { wish: .Open })
+    v.key(ui.KeyIn.Char { ch: 'S' }, ui.Mods { cmd: true, shift: true }, .Do { wish: .SaveAs })
+    v.key(ui.KeyIn.Char { ch: 'r' }, ctrl, .Do { wish: .Export })
 }

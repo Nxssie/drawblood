@@ -1,5 +1,5 @@
-/// What surrounds the grid: the bar with the tempo and the loop, the ruler, and the strip of
-/// tracks with their list of instruments. Where everything is, and what the mouse does to it.
+/// The bar with the tempo and the loop, the ruler, and the strip of tracks of the full layout:
+/// where everything is, and what the mouse does to it.
 namespace daw.roll
 
 @derive(Copy, Eq)
@@ -14,16 +14,23 @@ pub struct Knob { what: What, from: f32, x: f32, y: f32, moved: bool = false }
 
 pub struct Typing { field: Field, text: str = "" }
 
-pub const PLAY_X: f32 = 8.0
-pub const PLAY_W: f32 = 56.0
-pub const TEMPO_X: f32 = 72.0
+pub const FILE_X: f32 = 8.0
+pub const FILE_W: f32 = 44.0
+pub const PLAY_X: f32 = 60.0
+pub const PLAY_W: f32 = 52.0
+pub const REC_X: f32 = 116.0
+pub const REC_W: f32 = 40.0
+pub const CLICK_X: f32 = 160.0
+pub const CLICK_W: f32 = 44.0
+pub const TEMPO_X: f32 = 212.0
 pub const TEMPO_W: f32 = 104.0
-pub const LOOP_X: f32 = 184.0
+pub const LOOP_X: f32 = 324.0
 pub const LOOP_W: f32 = 92.0
+/// The buttons for each view and panel, after the position.
+pub const TABS_X: f32 = 480.0
+pub const TAB_W: f32 = 60.0
 pub const CARD_W: f32 = 190.0
 pub const ADD_W: f32 = 40.0
-pub const MENU_W: f32 = 240.0
-pub const ITEM_H: f32 = 24.0
 /// The volume a full bar stands for, in thousandths.
 pub const LOUDEST: f32 = 1250.0
 /// Where the volume starts in a card, and the space it leaves at the end.
@@ -43,12 +50,14 @@ pub fn Roll.set_tempo(mut r: Roll, tempo: u32) {
     r.outbox.push(.Tempo { tempo: t })
 }
 
-pub fn Roll.set_loop(mut r: Roll, ticks: f32) {
+pub fn Roll.set_loop(mut r: Roll, from: f32, ticks: f32) {
     let t = std.num.clamp(ticks, SNAP, LONGEST)
-    if t == r.loop_ticks { return }
+    let at = std.num.clamp(from, 0.0, LONGEST)
+    if t == r.loop_ticks && at == r.loop_from { return }
     r.loop_ticks = t
-    r.outbox.push(.Loop { ticks: t.to_u32() })
-    if r.head >= t { r.head = 0.0 }
+    r.loop_from = at
+    r.outbox.push(.Loop { from: at.to_u32(), ticks: t.to_u32() })
+    if r.head >= at + t { r.head = at }
 }
 
 fn Roll.push_levels(mut r: Roll) {
@@ -74,8 +83,7 @@ pub fn Roll.card_x(r: Roll, track: u64) -> f32 {
 
 pub fn Roll.card_at(r: Roll, x: f32, y: f32) -> Option<(u64, Spot)> {
     let w = r.cards().1
-    let dy = y - (r.h - RACK_H)
-    if dy < 0.0 { return .None }
+    let dy = y
     for i in 0..r.tracks.len() {
         if !r.is_alive(i) { continue }
         let dx = x - r.card_x(i)
@@ -92,6 +100,7 @@ pub fn Roll.focus(mut r: Roll, i: u64) {
     if r.edit is .Some(_) || i == r.cur { return }
     r.cur = i
     r.sel = []
+    r.outbox.push(.Arm { track: i.to_u8() })
 }
 
 /// Goes to a track that exists if the current one was removed.
@@ -145,57 +154,39 @@ fn Roll.set_level(mut r: Roll, track: u64, level: f32) {
     r.outbox.push(.Level { track: track.to_u8(), level: heard })
 }
 
-/// The list for `track`: our synth, the plugins and, if it plays on one, its window.
-pub fn Roll.items(r: Roll, track: u64) -> u64 { r.instruments.len() + if r.tracks[track].sound.path.is_empty() { 1 } else { 2 } }
-
-/// The corner of the open list.
-pub fn Roll.menu_at(r: Roll, track: u64) -> (f32, f32) {
-    (std.num.max(std.num.min(r.card_x(track), r.w - MENU_W), 0.0), r.h - RACK_H - r.items(track).to_f32() * ITEM_H - 4.0)
-}
-
-/// Which line of the open list is at a point.
-pub fn Roll.item_at(r: Roll, track: u64, x: f32, y: f32) -> Option<u64> {
-    let (mx, my) = r.menu_at(track)
-    if x < mx || x >= mx + MENU_W || y < my || y >= r.h - RACK_H - 4.0 { return .None }
-    .Some(((y - my) / ITEM_H).to_u64())
-}
-
-fn Roll.pick_item(mut r: Roll, track: u64, item: u64) {
-    if item == r.instruments.len() + 1 {
-        r.editor = true
-        return
-    }
-    let path = if item == 0 { "" } else { r.instruments[item - 1].clone() }
-    if path != r.tracks[track].sound.path { r.swap = .Some(Swap { track, path }) }
-}
-
 /// What a path is called: the file's name, without its ending.
 pub fn label(path: str) -> str {
-    if path.is_empty() { return "drawblood synth" }
+    if path.is_empty() { return "Synth" }
+    if path == daw.inst.DRUMS { return "Drum kit" }
     let parts = std.text.split(path, "/")
     let name = parts[parts.len() - 1].clone()
     if std.text.ends_with(name, ".vst3") { name[0..name.len() - 5].clone() } else { name }
 }
 
-/// The left button went down anywhere.
-fn Roll.down(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
-    r.commit()
-    r.says = ""
-    if r.edit is .Some(_) || r.knob is .Some(_) { return }
-    if r.menu is .Some(track) {
-        r.menu = .None
-        if r.item_at(track, x, y) is .Some(i) {
-            r.pick_item(track, i)
-            return
-        }
-        if y < r.h - RACK_H { return }
+/// The left button went down on the bar.
+fn Roll.bar_down(mut r: Roll, x: f32, y: f32) {
+    if x >= FILE_X && x < FILE_X + FILE_W { r.open_menu(.Files, FILE_X, BAR_H) }
+    else if x >= PLAY_X && x < PLAY_X + PLAY_W { play(mut r) }
+    else if x >= REC_X && x < REC_X + REC_W { r.record = !r.record }
+    else if x >= CLICK_X && x < CLICK_X + CLICK_W {
+        r.click = !r.click
+        r.outbox.push(.Click { on: r.click })
+    } else if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.knob = .Some(Knob { what: .Tempo, from: r.tempo.to_f32(), x, y }) }
+    else if x >= LOOP_X && x < LOOP_X + LOOP_W { r.knob = .Some(Knob { what: .Loop, from: r.loop_ticks, x, y }) }
+    else if x >= TABS_X {
+        let tabs = r.tabs()
+        let i = ((x - TABS_X) / TAB_W).to_u64()
+        if i >= tabs.len() { return }
+        // Nothing can be shown while a part has the mouse.
+        r.held = .None
+        if tabs[i].1 is .Show { view } { r.show(view) }
+        if tabs[i].1 is .Open { detail } { r.toggle(detail) }
     }
-    if y < BAR_H {
-        if x >= PLAY_X && x < PLAY_X + PLAY_W { play(mut r) }
-        else if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.knob = .Some(Knob { what: .Tempo, from: r.tempo.to_f32(), x, y }) }
-        else if x >= LOOP_X && x < LOOP_X + LOOP_W { r.knob = .Some(Knob { what: .Loop, from: r.loop_ticks, x, y }) }
-    } else if y >= r.h - RACK_H { r.rack(x, y) }
-    else if y < TOP {
+}
+
+/// The left button went down on the piano roll or its ruler.
+fn Roll.notes_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
+    if y < TOP {
         if x < KEYS_W { return }
         r.knob = .Some(Knob { what: .Seek, from: 0.0, x, y })
         r.turn(x, y, mods.opt)
@@ -207,7 +198,7 @@ fn Roll.down(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
 }
 
 /// The left button went down on the tracks.
-fn Roll.rack(mut r: Roll, x: f32, y: f32) {
+fn Roll.rack_down(mut r: Roll, x: f32, y: f32) {
     let .Some((i, spot)) = r.card_at(x, y) else {
         let (n, w) = r.cards()
         if x < n.to_f32() * w + ADD_W { r.add_track() }
@@ -218,7 +209,7 @@ fn Roll.rack(mut r: Roll, x: f32, y: f32) {
         .Remove => r.remove_track(i)
         .Instrument => {
             r.focus(i)
-            r.menu = .Some(i)
+            r.open_menu(.Instrument { track: i }, r.card_x(i), r.h - RACK_H)
         }
         .Mute => {
             r.tracks[i].mute = !r.tracks[i].mute
@@ -252,7 +243,7 @@ fn Roll.turn(mut r: Roll, x: f32, y: f32, fine: bool) {
             let t = if fine { round_to(k.from + up * 5.0, 10.0) } else { round_to(k.from + up * 50.0, 100.0) }
             r.set_tempo(std.num.max(t, 0.0).to_u32())
         }
-        .Loop => r.set_loop(std.num.max(k.from + round_to(up / 12.0, 1.0) * BAR, BAR))
+        .Loop => r.set_loop(r.loop_from, std.num.max(k.from + round_to(up / 12.0, 1.0) * BAR, BAR))
         .Seek => {
             let t = std.num.max(r.cam.tick_at(x), 0.0)
             r.seek(if fine { t } else { std.f32.floor(t / SNAP) * SNAP })
@@ -273,15 +264,19 @@ fn Roll.let_go(mut r: Roll) {
     }
 }
 
-/// The wheel over the bar or the tracks.
-fn Roll.spin(mut r: Roll, x: f32, y: f32, dy: f32, fine: bool) {
-    if dy == 0.0 || r.knob is .Some(_) { return }
+/// The wheel over the bar.
+fn Roll.spin(mut r: Roll, x: f32, dy: f32, fine: bool) {
+    if dy == 0.0 || r.busy() { return }
     let up = if dy < 0.0 { 1.0f32 } else { -1.0f32 }
-    if y < BAR_H {
-        if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.set_tempo((r.tempo.to_f32() + up * if fine { 10.0 } else { 100.0 }).to_u32()) }
-        else if x >= LOOP_X && x < LOOP_X + LOOP_W { r.set_loop(std.num.max(r.loop_ticks + up * BAR, BAR)) }
-        r.finish()
-    } else if r.card_at(x, y) is .Some((i, spot)) && spot == .Level { r.set_level(i, r.tracks[i].level.to_f32() + up * 25.0) }
+    if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.set_tempo((r.tempo.to_f32() + up * if fine { 10.0 } else { 100.0 }).to_u32()) }
+    else if x >= LOOP_X && x < LOOP_X + LOOP_W { r.set_loop(r.loop_from, std.num.max(r.loop_ticks + up * BAR, BAR)) }
+    r.finish()
+}
+
+/// The wheel over the strip of tracks.
+fn Roll.rack_spin(mut r: Roll, x: f32, y: f32, dy: f32) {
+    if dy == 0.0 || r.busy() { return }
+    if r.card_at(x, y) is .Some((i, spot)) && spot == .Level { r.set_level(i, r.tracks[i].level.to_f32() + if dy < 0.0 { 25.0 } else { -25.0 }) }
 }
 
 fn Roll.type_in(mut r: Roll, ch: u32) {
@@ -303,7 +298,7 @@ fn Roll.commit(mut r: Roll) {
     if n <= 0.0 { return }
     match field {
         .Tempo => r.set_tempo(round_to(std.num.min(n, 999.0) * 100.0, 1.0).to_u32())
-        .Loop => r.set_loop(std.num.max(round_to(std.num.min(n, 2600.0) * 16.0, 1.0) * SNAP, SNAP))
+        .Loop => r.set_loop(r.loop_from, std.num.max(round_to(std.num.min(n, 2600.0) * 16.0, 1.0) * SNAP, SNAP))
     }
     r.finish()
 }

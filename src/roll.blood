@@ -5,9 +5,9 @@ namespace daw.roll
 pub const PPQ: f32 = 960.0
 pub const BAR: f32 = 3840.0
 pub const KEYS_W: f32 = 56.0
-/// The bar with the tempo, and the ruler under it: the grid starts at `TOP`.
 pub const BAR_H: f32 = 36.0
-pub const TOP: f32 = 56.0
+/// The ruler over the notes: the grid starts at `TOP`.
+pub const TOP: f32 = 20.0
 /// The strip of tracks along the bottom.
 pub const RACK_H: f32 = 64.0
 pub const PITCHES: f32 = 128.0
@@ -65,9 +65,15 @@ pub struct Track {
     stamp: Vec<u64> = []
     /// Volume in thousandths.
     level: u32 = 1000
+    /// From 0, left, to 2000, right.
+    pan: u32 = 1000
+    /// How much of it goes to the reverb and to the delay, in thousandths.
+    reverb: u32 = 0
+    delay: u32 = 0
     mute: bool = false
     solo: bool = false
-    /// What it plays on, as it was when last saved or opened. An empty path is our own synth.
+    /// What it plays on, as it was when last saved or opened. An empty path is our own synth;
+    /// `daw.inst` says how our other instruments are named.
     sound: daw.vein.Sound = daw.vein.Sound {}
     /// The state the plugin gave last. It may differ from the saved one with nothing changed:
     /// Vital writes its noise sample a little shifted each time it is restored.
@@ -86,7 +92,7 @@ pub fn Track.hear(mut t: Track, state: str) -> bool {
 
 /// What undo takes back besides notes. `alive` has a bit for each track that was not removed.
 @derive(Copy, Eq)
-pub struct Globals { tempo: u32 = 12000, loop_ticks: f32 = 30720.0, alive: u32 = 1 }
+pub struct Globals { tempo: u32 = 12000, loop_from: f32 = 0.0, loop_ticks: f32 = 30720.0, alive: u32 = 1 }
 
 pub struct Step { notes: Vec<Before>, globals: Globals }
 
@@ -105,10 +111,29 @@ pub struct Roll {
     grab: Option<(f32, f32)> = .None
     /// Hundredths of a beat per minute.
     tempo: u32 = 12000
-    /// Ticks in the loop, which starts at 0. Eight bars.
+    /// Where the loop starts, and how long it is, in ticks. Eight bars.
+    loop_from: f32 = 0.0
     loop_ticks: f32 = 30720.0
     alive: u32 = 1
     playing: bool = false
+    /// Volume of everything, in thousandths.
+    master: u32 = 700
+    /// The metronome.
+    click: bool = false
+    /// Keys played while the song plays become notes.
+    record: bool = false
+    /// How loud each track is, and last the master: 1 is as loud as it goes.
+    meters: [f32; 17] = [0.0f32; 17]
+    layout: Layout = .Full
+    view: View = .Notes
+    detail: Detail = .Closed
+    /// How tall the detail is in the split layout.
+    detail_h: f32 = 340.0
+    /// Shows how hard the notes are played.
+    velocity: bool = false
+    /// The part of the window that has the mouse.
+    held: Option<Area> = .None
+    wish: Option<Wish> = .None
     /// The tick being heard.
     head: f32 = 0.0
     /// Commands the realtime thread has not been given yet.
@@ -134,11 +159,11 @@ pub struct Roll {
     /// A control of the bar or the tracks being dragged, and the one being typed into.
     knob: Option<Knob> = .None
     typing: Option<Typing> = .None
-    /// The track whose list of instruments is open, and what is in the list: paths.
-    menu: Option<u64> = .None
+    menu: Option<Menu> = .None
+    /// What a track can play on besides our synth: paths.
     instruments: Vec<str> = []
     swap: Option<Swap> = .None
-    /// The pointer.
+    /// The pointer, in the window.
     px: f32 = 0.0
     py: f32 = 0.0
     /// A word for the user, in the bar.
@@ -152,9 +177,9 @@ pub struct Roll {
     editor: bool = false
 }
 
-pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.h - TOP - RACK_H, 1.0) }
+pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.place(.Notes).h - TOP, 1.0) }
 pub fn Roll.is_alive(r: Roll, i: u64) -> bool { r.alive >> i.to_u32() & 1 == 1 }
-fn Roll.globals(r: Roll) -> Globals { Globals { tempo: r.tempo, loop_ticks: r.loop_ticks, alive: r.alive } }
+fn Roll.globals(r: Roll) -> Globals { Globals { tempo: r.tempo, loop_from: r.loop_from, loop_ticks: r.loop_ticks, alive: r.alive } }
 
 /// The tempo, the loop and the tracks as they are now are where undo stops. For a song just read.
 pub fn Roll.settle(mut r: Roll) { r.was = r.globals() }
@@ -179,8 +204,48 @@ pub fn Roll.level_of(r: Roll, i: u64) -> u32 {
 pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
     for i in 0..r.tracks.len() {
         for k in 0..r.tracks[i].notes.len() { s.apply(.Set { track: i.to_u8(), slot: k.to_u32(), note: r.tracks[i].notes[k] }) }
-        s.apply(.Level { track: i.to_u8(), level: r.level_of(i) })
+        for c in r.strip_of(i) { s.apply(c) }
+        // The others get theirs once the plugins' thread has them ready.
+        if r.tracks[i].sound.path.is_empty() { for c in r.params_of(i) { s.apply(c) } }
     }
+    s.apply(.Master { level: r.master })
+    s.apply(.Arm { track: r.cur.to_u8() })
+    s.apply(.Click { on: r.click })
+    s.apply(.Loop { from: r.loop_from.to_u32(), ticks: r.loop_ticks.to_u32() })
+}
+
+/// How track `i` is mixed.
+pub fn Roll.strip_of(r: Roll, i: u64) -> Vec<daw.song.Cmd> {
+    let track = i.to_u8()
+    [daw.song.Cmd.Level { track, level: r.level_of(i) }, .Pan { track, pan: r.tracks[i].pan }, .Reverb { track, send: r.tracks[i].reverb }, .Delay { track, send: r.tracks[i].delay }]
+}
+
+/// The controls of its instrument, which the plugins do not have here.
+pub fn Roll.params_of(r: Roll, i: u64) -> Vec<daw.song.Cmd> {
+    let out: Vec<daw.song.Cmd> = []
+    if daw.inst.is_plugin(r.tracks[i].sound.path) { return out }
+    for k in 0..daw.inst.params(daw.inst.Kind.of(r.tracks[i].sound.path)).len() { out.push(.Param { track: i.to_u8(), index: k.to_u8(), value: r.param(i, k) }) }
+    out
+}
+
+/// What control `k` of track `i`'s instrument is at.
+pub fn Roll.param(r: Roll, i: u64, k: u64) -> u32 {
+    if k < r.tracks[i].sound.params.len() { return r.tracks[i].sound.params[k] }
+    let all = daw.inst.params(daw.inst.Kind.of(r.tracks[i].sound.path))
+    if k < all.len() { all[k].start } else { 0 }
+}
+
+pub fn Roll.set_param(mut r: Roll, i: u64, k: u64, value: u32) {
+    let v = std.num.min(value, 1000)
+    if k >= daw.inst.PARAMS || r.param(i, k) == v { return }
+    // The ones before it keep what they had.
+    for j in r.tracks[i].sound.params.len()..=k {
+        let was = r.param(i, j)
+        r.tracks[i].sound.params.push(was)
+    }
+    r.tracks[i].sound.params[k] = v
+    r.dirty = true
+    r.outbox.push(.Param { track: i.to_u8(), index: k.to_u8(), value: v })
 }
 
 /// A minor pentatonic, so random notes are bearable.
@@ -239,6 +304,13 @@ pub enum Msg {
     Editor
     PlayStop
     Rewind
+    Show { view: View }
+    Open { detail: Detail }
+    Relayout
+    Quit
+    Click
+    Record
+    Do { wish: Wish }
 }
 
 /// Turns a mouse event over the window into a message.
@@ -262,15 +334,12 @@ pub fn play(mut r: Roll) {
 }
 
 fn Roll.seek(mut r: Roll, tick: f32) {
-    r.head = std.num.clamp(tick, 0.0, r.loop_ticks - 1.0)
+    r.head = std.num.clamp(tick, 0.0, r.loop_from + r.loop_ticks - 1.0)
     r.outbox.push(.Seek { tick: r.head.to_u32() })
 }
 
-fn Roll.wheel(mut r: Roll, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
-    if y < BAR_H || y >= r.h - RACK_H {
-        r.spin(x, y, dy, mods.opt)
-        return
-    }
+/// The wheel over the notes or their ruler.
+fn Roll.notes_wheel(mut r: Roll, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
     let f = std.f32.exp(-dy * 0.008)
     let h = r.grid_h()
     if mods.cmd { r.cam.zoom_x(x, f) }
@@ -279,15 +348,38 @@ fn Roll.wheel(mut r: Roll, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
     else { r.cam.pan(dx, dy * 2.0, h) }
 }
 
+/// A button went down anywhere in the window.
+fn Roll.down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) -> Option<Msg> {
+    r.commit()
+    r.says = ""
+    if r.busy() { return .None }
+    if r.menu is .Some(m) {
+        r.menu = .None
+        // A click outside only closes it.
+        if !right { if r.line_at(m, x, y) is .Some(i) { return r.menu_pick(m.what, i) } }
+        return .None
+    }
+    let a = r.area_at(y)
+    let p = r.place(a)
+    r.held = .Some(a)
+    r.area_down(a, x - p.x, y - p.y, mods, right)
+    .None
+}
+
 pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
-        .Wheel { x, y, dx, dy, mods } => r.wheel(x, y, dx, dy, mods)
-        .Grab { x, y } => if y >= TOP && y < r.h - RACK_H { r.grab = .Some((x, y)) }
-        .Press { x, y, mods } => r.down(x, y, mods)
-        .Erase { x, y } => {
-            r.menu = .None
-            if y >= TOP && y < r.h - RACK_H { r.erase(x, y) }
+        .Wheel { x, y, dx, dy, mods } => {
+            if r.menu is .Some(m) { r.menu_wheel(m, dy) } else {
+                let a = r.area_at(y)
+                let p = r.place(a)
+                r.area_wheel(a, x - p.x, y - p.y, dx, dy, mods)
+            }
         }
+        .Grab { x, y } => if r.held is .None && r.area_at(y) == .Notes { r.grab = .Some((x, y)) }
+        .Press { x, y, mods } => {
+            if r.down(x, y, mods, false) is .Some(m) { update(mut r, m, mut cmds) }
+        }
+        .Erase { x, y } => { let _ = r.down(x, y, ui.Mods {}, true) }
         .Point { x, y, mods } => {
             r.px = x
             r.py = y
@@ -295,13 +387,17 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let h = r.grid_h()
                 r.cam.pan(p.0 - x, p.1 - y, h)
                 r.grab = .Some((x, y))
-            } else if r.knob is .Some(_) { r.turn(x, y, mods.opt) }
-            else { r.drag(x, y, mods.opt) }
-            r.cursor = if y >= TOP && y < r.h - RACK_H || r.edit is .Some(_) { r.cursor_at(x, y) } else { .Default }
+            } else if r.held is .Some(a) {
+                let p = r.place(a)
+                r.area_move(a, x - p.x, y - p.y, mods)
+            }
+            let over = r.held ?? r.area_at(y)
+            r.cursor = if r.menu is .Some(_) { .Default } else if over == .Notes { r.cursor_at(x, y - r.place(.Notes).y) } else if over == .Split { .ResizeNS } else { .Default }
         }
         .Release => {
             r.grab = .None
-            r.let_go()
+            if r.held is .Some(a) { r.area_up(a) }
+            r.held = .None
             r.finish()
         }
         .Type { ch } => r.type_in(ch)
@@ -311,7 +407,6 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if r.typing is .Some(_) { r.typing = .None }
             else if r.menu is .Some(_) { r.menu = .None }
             else if r.selected() > 0 { r.sel = [] }
-            else { cmds.quit() }
         }
         .All => r.select_all()
         .Copy => r.yank()
@@ -332,5 +427,20 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             r.seek(0.0)
             r.cam.x = 0.0
         }
+        .Show { view } => r.show(view)
+        .Open { detail } => r.toggle(detail)
+        .Relayout => {
+            if r.busy() { return }
+            r.layout = if r.layout == .Full { .Split } else { .Full }
+            r.view = if r.layout == .Full { .Notes } else { .Song }
+            r.detail = if r.layout == .Full { .Closed } else { .Notes }
+        }
+        .Quit => cmds.quit()
+        .Click => {
+            r.click = !r.click
+            r.outbox.push(.Click { on: r.click })
+        }
+        .Record => r.record = !r.record
+        .Do { wish } => r.wish = .Some(wish)
     }
 }

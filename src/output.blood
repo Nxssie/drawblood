@@ -55,6 +55,8 @@ pub struct Voice {
     synth: audio.AnalogPolySynth
     song: daw.song.Song
     mix: Vec<f32>
+    /// The loudest sample of the last cycle.
+    peak: f32 = 0.0
 }
 
 pub fn Voice.new(source: Source, gain: f32) -> Voice { Voice.playing(source, gain, daw.song.Song.new(daw.song.TEMPO, 3840)) }
@@ -99,35 +101,37 @@ pub fn Voice.render(mut v: Voice, frames: u64) {
         }
         .Song => {
             for i in 0..frames * 2 { v.mix[i] = 0.0 }
-            // `finish` does the rest, once the plugins have added theirs.
+            // `Song.mix` does the rest, once the plugins have done theirs.
             v.song.render(mut v.mix, frames)
         }
     }
     v.frame += frames
 }
 
-/// The master volume, never past what a sound card takes.
-fn Voice.finish(mut v: Voice, frames: u64) {
-    for i in 0..frames * 2 { v.mix[i] = std.num.clamp(v.mix[i] * v.gain, -1.0, 1.0) }
+/// Mixes the tracks. `gain` is only for measuring in silence.
+pub fn Voice.finish(mut v: Voice, frames: u64) -> f32 {
+    let peak = v.song.mix(mut v.mix, frames)
+    if v.gain != 1.0 { for i in 0..frames * 2 { v.mix[i] = v.mix[i] * v.gain } }
+    peak
 }
 
 /// Lets every track that plays on a plugin sound.
-fn Voice.host(mut v: Voice, before: daw.song.Clock, frames: u64) needs { std.Unsafe, daw.vst3.Sys } {
+pub fn Voice.host(mut v: Voice, before: daw.song.Clock, frames: u64) needs { std.Unsafe, daw.vst3.Sys } {
     for i in 0..daw.song.MAX_TRACKS {
         let .Some(p) = v.song.parts[i].plugin else { continue }
-        let (was, to) = (v.song.parts[i].now, v.song.parts[i].level)
-        p.render(v.song.parts[i].synth.notes, v.song.parts[i].synth.count, before, was, to, mut v.mix, frames)
-        v.song.parts[i].now = to
+        p.render(v.song.parts[i].synth.notes, v.song.parts[i].synth.count, before, mut v.song.parts[i].one, frames)
         v.song.parts[i].synth.handed()
     }
 }
 
 /// Changes what a track plays on.
-fn Voice.rehost(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>) {
+pub fn Voice.rehost(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>, kind: daw.inst.Kind, sample: daw.inst.Sample) {
     v.song.parts[track].silence()
     v.song.parts[track].synth.handed()
     v.song.parts[track].plugin = plugin
     v.song.parts[track].synth.hosted = plugin is .Some(_)
+    v.song.parts[track].synth.own.kind = kind
+    v.song.parts[track].synth.own.sampler.load(sample)
 }
 
 /// Everything the callback reaches through its `void *data`.
@@ -158,7 +162,7 @@ fn fill(mut v: Voice, s: daw.pw.Stream, quantum: u64) -> u64 needs { std.Unsafe,
     v.render(frames)
     if v.source == .Song {
         v.host(before, frames)
-        v.finish(frames)
+        v.peak = v.finish(frames)
     }
     for i in 0..frames * 2 { d.data.write_at(i, v.mix[i]) }
     d.chunk.write(daw.pw.SpaChunk { offset: 0, size: (frames * 8).to_u32(), stride: 8, flags: 0 })
@@ -176,16 +180,32 @@ fn cycle(mut st: RtState) needs { std.Unsafe, daw.pw.Rt, daw.vst3.Sys } {
         let next = st.link.with() { l => l.pop() }
         let .Some(c) = next else { break }
         if c is .Host { track } {
-            let plugin = st.link.with() { l => daw.vst3.Plugin.from_words(l.hosts, track.to_u64() % daw.song.MAX_TRACKS * 5) }
-            st.voice.rehost(track.to_u64() % daw.song.MAX_TRACKS, plugin)
+            let at = track.to_u64() % daw.song.MAX_TRACKS * 5
+            let (plugin, kind, sample) = st.link.with() { l =>
+                if daw.vst3.Plugin.from_words(l.hosts, at) is .Some(p) { (Option.Some<daw.vst3.Plugin>(p), daw.inst.Kind.Synth, daw.inst.Sample {}) }
+                else { (Option.None<daw.vst3.Plugin>, daw.inst.Kind.from_word(l.hosts[at + 1].load(.Relaxed)), daw.inst.Sample { at: l.hosts[at + 2].load(.Relaxed), frames: l.hosts[at + 3].load(.Relaxed) }) }
+            }
+            st.voice.rehost(track.to_u64() % daw.song.MAX_TRACKS, plugin, kind, sample)
         } else { st.voice.song.apply(c) }
+    }
+    loop {
+        let .Some(key) = st.link.with() { l => l.pop_key() } else { break }
+        st.voice.song.apply(key)
     }
     let delay: u64 = if t.delay > 0 { t.delay.to_u64() } else { 0 }
     let clock = st.voice.song.clock()
     clock.when = if t.now > 0 { t.now.to_u64() } else { start }
     clock.delay = delay
     let frames = fill(mut st.voice, s, t.size)
-    st.link.with() { l => l.publish(clock) }
+    let peaks: [f32; 17] = [st.voice.peak; 17]
+    for i in 0..daw.song.MAX_TRACKS {
+        peaks[i] = st.voice.song.parts[i].peak
+        st.voice.song.parts[i].peak = 0.0
+    }
+    st.link.with() { l =>
+        l.publish(clock)
+        for i in 0..=daw.song.MAX_TRACKS { l.meter(i, peaks[i]) }
+    }
     let late = st.last_ns != 0 && (start - st.last_ns) * 2 * RATE.to_u64() > frames * 3_000_000_000
     let gap = st.last_ticks != 0 && t.ticks != st.last_ticks + t.size
     st.last_ns = start

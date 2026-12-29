@@ -1,0 +1,15 @@
+/// The tracks side by side: volume, pan, what they send to the effects, and how loud they are.
+namespace daw.roll
+
+/// A button went down here. `right` is the right one.
+fn Roll.mixer_down(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods, _right: bool) {}
+
+/// The pointer moved, with that button still down.
+fn Roll.mixer_move(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods) {}
+
+fn Roll.mixer_up(mut _r: Roll) {}
+
+/// `dy` is negative away from the user.
+fn Roll.mixer_wheel(mut _r: Roll, _x: f32, _y: f32, _dx: f32, _dy: f32, _mods: ui.Mods) {}
+
+fn mixer_paint(_r: Roll, mut _v: ui.View<Msg>, _w: f32, _h: f32) {}

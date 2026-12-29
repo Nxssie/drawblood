@@ -126,7 +126,7 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
         if r.is_alive(b.track) { r.cur = b.track }
     }
     r.set_tempo(step.globals.tempo)
-    r.set_loop(step.globals.loop_ticks)
+    r.set_loop(step.globals.loop_from, step.globals.loop_ticks)
     if step.globals.alive != r.alive {
         r.alive = step.globals.alive
         r.push_levels()

@@ -1,0 +1,15 @@
+/// The controls of the instrument the track plays on.
+namespace daw.roll
+
+/// A button went down here. `right` is the right one.
+fn Roll.sound_down(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods, _right: bool) {}
+
+/// The pointer moved, with that button still down.
+fn Roll.sound_move(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods) {}
+
+fn Roll.sound_up(mut _r: Roll) {}
+
+/// `dy` is negative away from the user.
+fn Roll.sound_wheel(mut _r: Roll, _x: f32, _y: f32, _dx: f32, _dy: f32, _mods: ui.Mods) {}
+
+fn sound_paint(_r: Roll, mut _v: ui.View<Msg>, _w: f32, _h: f32) {}

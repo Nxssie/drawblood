@@ -1,0 +1,65 @@
+/// Where the tracks meet: each one's volume and pan, the reverb and the delay they share, and the
+/// master with its limiter. Runs on the realtime thread and never allocates.
+namespace daw.mix
+
+/// How a track goes into the mix. Everything slides during one cycle, so nothing ever clicks.
+@derive(Copy, Eq, Show)
+pub struct Strip {
+    /// 1 leaves the sound as it is.
+    level: f32 = 1.0
+    /// From -1, left, to 1, right.
+    pan: f32 = 0.0
+    /// How much goes to the reverb and to the delay.
+    reverb: f32 = 0.0
+    delay: f32 = 0.0
+}
+
+pub struct Bus {
+    /// What the tracks send to each effect in this cycle.
+    reverb: Vec<f32>
+    delay: Vec<f32>
+    /// The master volume asked for, and the one the last cycle ended with.
+    level: f32 = 1.0
+    now: f32 = 1.0
+}
+
+pub fn Bus.new() -> Bus { Bus { reverb: Vec.filled(daw.out.MAX_FRAMES * 2, 0.0), delay: Vec.filled(daw.out.MAX_FRAMES * 2, 0.0) } }
+
+/// Before the first track of a cycle.
+@budget(max_heap_allocs: 0)
+pub fn Bus.start(mut b: Bus, frames: u64) {
+    for i in 0..frames * 2 {
+        b.reverb[i] = 0.0
+        b.delay[i] = 0.0
+    }
+}
+
+/// Adds a track to `mix`, sliding from `was` to `to`, and returns its loudest sample.
+@budget(max_heap_allocs: 0)
+pub fn Bus.add(mut b: Bus, one: [f32], was: Strip, to: Strip, mut mix: [f32], frames: u64) -> f32 {
+    let _ = b.level
+    let by = (to.level - was.level) / frames.to_f32()
+    let peak: f32 = 0.0
+    for i in 0..frames {
+        let g = was.level + by * i.to_f32()
+        let (l, r) = (one[i * 2] * g, one[i * 2 + 1] * g)
+        mix[i * 2] += l
+        mix[i * 2 + 1] += r
+        peak = std.num.max(peak, std.num.max(l.abs(), r.abs()))
+    }
+    peak
+}
+
+/// After the last one: the effects, the master volume and the limiter. `tempo` is in hundredths of
+/// a beat per minute. Returns the loudest sample, which is never past 1.
+@budget(max_heap_allocs: 0)
+pub fn Bus.finish(mut b: Bus, mut mix: [f32], frames: u64, _tempo: u64) -> f32 {
+    let by = (b.level - b.now) / frames.to_f32()
+    let peak: f32 = 0.0
+    for i in 0..frames * 2 {
+        mix[i] = std.num.clamp(mix[i] * (b.now + by * (i / 2).to_f32()), -1.0, 1.0)
+        peak = std.num.max(peak, mix[i].abs())
+    }
+    b.now = b.level
+    peak
+}

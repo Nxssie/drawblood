@@ -1,0 +1,22 @@
+/// The synth a new track plays on.
+namespace daw.synth
+
+pub struct Synth { own: audio.AnalogPolySynth }
+
+pub fn params() -> Vec<daw.inst.Param> { [] }
+
+pub fn Synth.new() -> Synth { Synth { own: audio.AnalogPolySynth.new(audio.AnalogPatch.moog_lead_or_bass(), 7) } }
+
+@budget(max_heap_allocs: 0)
+pub fn Synth.set(mut _s: Synth, _i: u64, _value: u32) {}
+
+@budget(max_heap_allocs: 0)
+pub fn Synth.note(mut s: Synth, pitch: u8, vel: f32, on: bool) {
+    if on { s.own.note_on_midi(pitch.to_f32(), vel) } else { s.own.note_off_midi(pitch.to_f32()) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Synth.active(s: Synth) -> bool { s.own.active_voices() > 0 }
+
+@budget(max_heap_allocs: 0)
+pub fn Synth.render(mut s: Synth, mut mix: [f32], frames: u64) { s.own.render_stereo_add(mut mix, frames) }

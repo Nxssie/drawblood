@@ -1,0 +1,92 @@
+/// The lists that open over the window: one at a time, as many lines as fit, and the wheel for the
+/// rest.
+namespace daw.roll
+
+@derive(Copy, Eq, Show)
+pub enum Menus {
+    Files
+    /// What a track can play on.
+    Instrument { track: u64 }
+}
+
+/// An open list and the point of the window it grows from: down, or up if there is no room.
+@derive(Copy)
+pub struct Menu { what: Menus, x: f32, y: f32, skip: u64 = 0 }
+
+pub const MENU_W: f32 = 240.0
+pub const ITEM_H: f32 = 24.0
+
+/// The list under "File".
+const FILES: [(str, Msg); 9] = [
+    ("New song   Ctrl+N", .Do { wish: .New }), ("Open...   Ctrl+O", .Do { wish: .Open }), ("Save   Ctrl+S", .Save), ("Save as...", .Do { wish: .SaveAs })
+    ("Export WAV...   Ctrl+R", .Do { wish: .Export }), ("Import MIDI...", .Do { wish: .ImportMidi }), ("Export MIDI...", .Do { wish: .ExportMidi })
+    ("Change layout   Ctrl+L", .Relayout), ("Quit   Ctrl+Q", .Quit)
+]
+
+pub fn Roll.open_menu(mut r: Roll, what: Menus, x: f32, y: f32) { r.menu = .Some(Menu { what, x, y }) }
+
+/// Its lines, and whether each one is what is chosen now.
+pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    match what {
+        .Files => for f in FILES { out.push((f.0.clone(), false)) }
+        .Instrument { track } => {
+            let now = r.tracks[track].sound.path.clone()
+            out.push((label(""), now.is_empty()))
+            for path in r.instruments { out.push((label(path), path == now)) }
+            out.push(("A WAV file...", false))
+            out.push(("Its controls   E", false))
+        }
+    }
+    out
+}
+
+/// Where the list is, and how many lines show.
+fn Roll.menu_place(r: Roll, m: Menu) -> (ui.Rect, u64) {
+    let n = r.lines(m.what).len()
+    let show = std.num.min(n, std.num.max((r.h - 16.0) / ITEM_H, 1.0).to_u64())
+    let h = show.to_f32() * ITEM_H
+    let y = if m.y + h <= r.h - 4.0 { m.y } else { std.num.max(m.y - h, 4.0) }
+    if y + h > r.h { y = std.num.max(r.h - h, 0.0) }
+    (ui.Rect.new(std.num.max(std.num.min(m.x, r.w - MENU_W), 0.0), y, MENU_W, h), show)
+}
+
+/// Which line is at a point of the window.
+pub fn Roll.line_at(r: Roll, m: Menu, x: f32, y: f32) -> Option<u64> {
+    let (p, _) = r.menu_place(m)
+    if x < p.x || x >= p.x + p.w || y < p.y || y >= p.y + p.h { return .None }
+    .Some(m.skip + ((y - p.y) / ITEM_H).to_u64())
+}
+
+fn Roll.menu_wheel(mut r: Roll, m: Menu, dy: f32) {
+    let most = r.lines(m.what).len() - r.menu_place(m).1
+    let skip = if dy > 0.0 { std.num.min(m.skip + 3, most) } else if m.skip > 3 { m.skip - 3 } else { 0 }
+    r.menu = .Some(Menu { skip, ..m })
+}
+
+/// Does what line `i` says, and hands back what `update` has to do for it.
+fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
+    match what {
+        .Files => return if i < FILES.len { .Some(FILES[i].1) } else { .None }
+        .Instrument { track } => {
+            let n = r.instruments.len()
+            if i == n + 1 { return .Some(.Do { wish: .Sample { track } }) }
+            if i > n { return .Some(.Editor) }
+            let path = if i == 0 { "" } else { r.instruments[i - 1].clone() }
+            if path != r.tracks[track].sound.path { r.swap = .Some(Swap { track, path }) }
+        }
+    }
+    .None
+}
+
+fn menu_paint(r: Roll, mut v: ui.View<Msg>, m: Menu) {
+    let (p, show) = r.menu_place(m)
+    let _ = v.paint_rect(ui.PaintRect { at: p, fill: rgb(0x2a2d35), radius: 5.0, border_w: 1.0, border_color: rgb(0x4a505e) })
+    let all = r.lines(m.what)
+    for k in 0..show {
+        let i = m.skip + k
+        let y = p.y + k.to_f32() * ITEM_H
+        if r.line_at(m, r.px, r.py) == .Some(i) { round(mut v, p.x + 2.0, y + 1.0, p.w - 4.0, ITEM_H - 2.0, 0x3f4552) }
+        words(mut v, all[i].0, p.x + 10.0, y, p.w - 20.0, ITEM_H, 12.0, if all[i].1 { LIT } else { INK }, .Left)
+    }
+}

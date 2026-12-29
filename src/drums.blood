@@ -1,0 +1,20 @@
+/// The drum kit: General MIDI pitches, one shot each.
+namespace daw.drums
+
+pub struct Kit { live: bool = false }
+
+pub fn params() -> Vec<daw.inst.Param> { [] }
+
+pub fn Kit.new() -> Kit { Kit {} }
+
+@budget(max_heap_allocs: 0)
+pub fn Kit.set(mut _s: Kit, _i: u64, _value: u32) {}
+
+@budget(max_heap_allocs: 0)
+pub fn Kit.note(mut _s: Kit, _pitch: u8, _vel: f32, _on: bool) {}
+
+@budget(max_heap_allocs: 0)
+pub fn Kit.active(s: Kit) -> bool { s.live }
+
+@budget(max_heap_allocs: 0)
+pub fn Kit.render(mut _s: Kit, mut _mix: [f32], _frames: u64) {}

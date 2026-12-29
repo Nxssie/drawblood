@@ -2,7 +2,7 @@
 /// 2,000 example notes, `drawblood empty` none and `drawblood sync` one per beat.
 /// The first track plays on a VST3 instrument with `--vst PATH`; `drawblood vst PATH` only tries it out.
 /// `drawblood probe` measures the audio output alone, and `drawblood bench SECONDS NOTES [SINK [GAIN]]`
-/// the drawing, playing on SINK too if there is one.
+/// the drawing, playing on SINK too if there is one. `drawblood drive` is in `src/drive.blood`.
 namespace daw
 
 priv const QUANTUM: u32 = 128
@@ -67,9 +67,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     if args.len() > 1 && args[0] == "vst" {
         return provide { std.Unsafe } { provide { daw.vst3.Sys, daw.editor.X } { daw.probe.plugin(args[1])? } }
     }
+    let drive = ""
+    if args.len() > 1 && args[0] == "drive" {
+        drive = args[1].clone()
+        args = if args.len() > 2 { [args[2].clone()] } else { ["empty"] }
+    }
     let secs: u64 = 0
     let sink = ""
-    let gain: f32 = 0.5
+    let gain: f32 = 1.0
     let d = daw.vein.Doc {}
     let r = if args.len() > 2 && args[0] == "bench" {
         secs = std.num.parse_u64(args[1])?
@@ -107,7 +112,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
             daw.roll.Roll {}
         }
     } else { daw.roll.Roll.demo(2000) }
-    r.instruments = daw.host.installed()
+    if secs == 0 {
+        r.layout = .Split
+        r.view = .Song
+        r.detail = .Notes
+    }
+    r.velocity = true
+    r.instruments = [daw.inst.DRUMS.clone()]
+    for path in daw.host.installed() { r.instruments.push(path.clone()) }
     if !vst.is_empty() {
         if !std.sys.Fs.exists(daw.vst3.library(vst))? {
             std.sys.Stdio.eprintln("there is no plugin in $vst")
@@ -123,6 +135,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     for i in 0..r.tracks.len() {
         let path = r.tracks[i].sound.path.clone()
         if !path.is_empty() && !r.instruments.contains(path) { r.instruments.push(path) }
+    }
+    if !drive.is_empty() {
+        let script = std.sys.Fs.read_text(drive)?
+        return provide { ui.WindowHost } { daw.drive.run(script, mut r)? }
     }
     let asks = std.sync.Channel.unbounded<daw.host.Ask>()
     let told = std.sync.Channel.unbounded<daw.host.Told>()

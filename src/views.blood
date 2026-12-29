@@ -1,0 +1,196 @@
+/// The parts of the window and which one gets the mouse. Every part has its own place and its own
+/// coordinates, from its top left corner, and a file with the same functions: `NAME_down`,
+/// `NAME_move`, `NAME_up`, `NAME_wheel` and `NAME_paint`. None of them knows where it is.
+namespace daw.roll
+
+/// How the parts are laid out.
+@derive(Copy, Eq, Show)
+pub enum Layout {
+    /// The song above, and under it the notes or the instrument of what is chosen there.
+    Split
+    /// The piano roll takes the window, with the tracks in a strip along the bottom.
+    Full
+}
+
+/// What the main part shows. In the split layout `Notes` counts as `Song`.
+@derive(Copy, Eq, Show)
+pub enum View { Notes, Song, Mixer }
+
+/// What is open under it.
+@derive(Copy, Eq, Show)
+pub enum Detail { Closed, Notes, Sound }
+
+@derive(Copy, Eq, Show)
+pub enum Area {
+    Bar
+    /// `src/arrange.blood`: every track along time.
+    Song
+    /// `src/mixer.blood`.
+    Mixer
+    /// The line between the main part and the detail, which can be dragged.
+    Split
+    /// The piano roll with its ruler: `src/edit.blood` and `src/paint.blood`.
+    Notes
+    /// Under the notes, how hard each one is played: `src/velocity.blood`.
+    Velocity
+    /// The controls of the instrument: `src/sound.blood`.
+    Sound
+    /// The strip of tracks of the full layout.
+    Rack
+}
+
+/// From top to bottom. Never two at the same place.
+const AREAS: [Area; 8] = [.Bar, .Song, .Mixer, .Split, .Notes, .Velocity, .Sound, .Rack]
+
+/// Something the window's loop has to do: `src/files.blood`.
+@derive(Copy, Eq, Show)
+pub enum Wish { New, Open, SaveAs, Export, ImportMidi, ExportMidi, Sample { track: u64 } }
+
+const SPLIT_H: f32 = 6.0
+const VELOCITY_H: f32 = 72.0
+const SOUND_H: f32 = 190.0
+/// No part of the split layout gets smaller than this.
+const LEAST: f32 = 150.0
+
+/// Where a part is in the window. A part that is not showing has no height.
+pub fn Roll.place(r: Roll, a: Area) -> ui.Rect {
+    let floor = if r.layout == .Full && r.view == .Notes { r.h - RACK_H } else { r.h }
+    let none = ui.Rect.new(0.0, 0.0, r.w, 0.0)
+    if a == .Bar { return ui.Rect.new(0.0, 0.0, r.w, BAR_H) }
+    if a == .Rack { return ui.Rect.new(0.0, floor, r.w, r.h - floor) }
+    // Where the main part ends, and the detail starts.
+    let end = floor
+    let start = floor
+    let main: Area = if r.view == .Mixer { .Mixer } else { .Song }
+    if r.layout == .Split {
+        if r.detail != .Closed {
+            start = r.h - std.num.max(std.num.min(r.detail_h, r.h - BAR_H - LEAST), LEAST)
+            end = start - SPLIT_H
+        }
+    } else if r.view == .Notes {
+        start = BAR_H
+        end = BAR_H
+    }
+    if a == main { return ui.Rect.new(0.0, BAR_H, r.w, std.num.max(end - BAR_H, 0.0)) }
+    if a == .Split { return ui.Rect.new(0.0, end, r.w, start - end) }
+    let sound = if r.detail != .Sound { 0.0f32 } else if r.layout == .Split { floor - start } else if r.view == .Notes { SOUND_H } else { 0.0 }
+    if a == .Sound { return ui.Rect.new(0.0, floor - sound, r.w, sound) }
+    let notes = std.num.max(floor - start - sound, 0.0)
+    let velocity = if r.velocity && notes > VELOCITY_H * 2.0 { VELOCITY_H } else { 0.0 }
+    if a == .Velocity { return ui.Rect.new(0.0, floor - sound - velocity, r.w, velocity) }
+    if a == .Notes { return ui.Rect.new(0.0, start, r.w, notes - velocity) }
+    none
+}
+
+pub fn Roll.area_at(r: Roll, y: f32) -> Area {
+    for a in AREAS {
+        let p = r.place(a)
+        if y >= p.y && y < p.y + p.h { return a }
+    }
+    .Bar
+}
+
+/// The mouse is busy with something.
+pub fn Roll.busy(r: Roll) -> bool { r.held is .Some(_) || r.edit is .Some(_) || r.grab is .Some(_) }
+
+pub fn Roll.show(mut r: Roll, view: View) {
+    if r.busy() { return }
+    r.view = view
+    r.menu = .None
+}
+
+/// Opens what goes under the main part, or closes it if it is already there.
+pub fn Roll.toggle(mut r: Roll, d: Detail) {
+    if r.busy() { return }
+    let shown = r.detail == d && (r.layout == .Split || r.view == .Notes)
+    r.detail = if shown { .Closed } else { d }
+    if r.layout == .Full { r.view = .Notes }
+    r.menu = .None
+    let h = r.grid_h()
+    r.cam.fit(h)
+}
+
+/// The buttons of the bar that change what is showing, and whether each is lit.
+pub fn Roll.tabs(r: Roll) -> Vec<(str, Msg, bool)> {
+    let out: Vec<(str, Msg, bool)> = []
+    if r.layout == .Split {
+        out.push(("Song", .Show { view: .Song }, r.view != .Mixer))
+        out.push(("Mixer", .Show { view: .Mixer }, r.view == .Mixer))
+        out.push(("Notes", .Open { detail: .Notes }, r.detail == .Notes))
+    } else {
+        out.push(("Notes", .Show { view: .Notes }, r.view == .Notes))
+        out.push(("Song", .Show { view: .Song }, r.view == .Song))
+        out.push(("Mixer", .Show { view: .Mixer }, r.view == .Mixer))
+    }
+    out.push(("Sound", .Open { detail: .Sound }, r.detail == .Sound && (r.layout == .Split || r.view == .Notes)))
+    out
+}
+
+/// The left button went down in a part.
+fn Roll.area_down(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods, right: bool) {
+    match a {
+        .Bar => if !right { r.bar_down(x, y) }
+        .Song => r.song_down(x, y, mods, right)
+        .Mixer => r.mixer_down(x, y, mods, right)
+        .Split => {}
+        .Notes => if right { r.erase(x, y) } else { r.notes_down(x, y, mods) }
+        .Velocity => r.velocity_down(x, y, mods, right)
+        .Sound => r.sound_down(x, y, mods, right)
+        .Rack => if !right { r.rack_down(x, y) }
+    }
+}
+
+fn Roll.area_move(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods) {
+    match a {
+        .Bar | .Rack => r.turn(x, y, mods.opt)
+        .Song => r.song_move(x, y, mods)
+        .Mixer => r.mixer_move(x, y, mods)
+        .Split => {
+            r.detail_h = std.num.clamp(r.h - r.py - SPLIT_H * 0.5, LEAST, std.num.max(r.h - BAR_H - LEAST, LEAST))
+            let h = r.grid_h()
+            r.cam.fit(h)
+        }
+        .Notes => if r.knob is .Some(_) { r.turn(x, y, mods.opt) } else { r.drag(x, y, mods.opt) }
+        .Velocity => r.velocity_move(x, y, mods)
+        .Sound => r.sound_move(x, y, mods)
+    }
+}
+
+/// The button went up. Afterwards everything done since it went down is one step of undo.
+fn Roll.area_up(mut r: Roll, a: Area) {
+    match a {
+        .Song => r.song_up()
+        .Mixer => r.mixer_up()
+        .Velocity => r.velocity_up()
+        .Sound => r.sound_up()
+        .Bar | .Rack | .Notes => r.let_go()
+        .Split => {}
+    }
+}
+
+fn Roll.area_wheel(mut r: Roll, a: Area, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
+    match a {
+        .Bar => r.spin(x, dy, mods.opt)
+        .Rack => r.rack_spin(x, y, dy)
+        .Song => r.song_wheel(x, y, dx, dy, mods)
+        .Mixer => r.mixer_wheel(x, y, dx, dy, mods)
+        .Split => {}
+        .Notes => r.notes_wheel(x, y, dx, dy, mods)
+        .Velocity => r.velocity_wheel(x, y, dx, dy, mods)
+        .Sound => r.sound_wheel(x, y, dx, dy, mods)
+    }
+}
+
+/// `w` and `h` are the size of the part, whose corner is at 0, 0. What sticks out is cut.
+fn area_paint(r: Roll, mut v: ui.View<Msg>, a: Area, w: f32, h: f32) {
+    match a {
+        .Bar => bar_paint(r, mut v, w)
+        .Song => song_paint(r, mut v, w, h)
+        .Mixer => mixer_paint(r, mut v, w, h)
+        .Split => fill(mut v, 0.0, 0.0, w, h, rgb(if r.held == .Some(.Split) { LIT } else { 0x101114 }))
+        .Notes => notes_paint(r, mut v, w, h)
+        .Velocity => velocity_paint(r, mut v, w, h)
+        .Sound => sound_paint(r, mut v, w, h)
+        .Rack => rack_paint(r, mut v, w)
+    }
+}

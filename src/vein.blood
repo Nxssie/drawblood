@@ -1,22 +1,30 @@
 /// `.vein` files. Plain text: a version line, the tempo, the loop and the tracks, in ticks:
 ///
-///     vein 2
+///     vein 3
 ///     bpm 120
 ///     loop 30720
+///     from 3840
+///     master 700
 ///     track NAME
 ///     level 1000
+///     pan 1000
+///     reverb 200
+///     delay 100
 ///     mute
 ///     solo
 ///     plugin /PATH/TO/NAME.vst3
 ///     state BASE64
+///     params 500 1000 0
 ///     note START LEN PITCH VEL
 ///
 /// What follows a `track` line, up to the next one, is of that track. `level` is its volume in
 /// thousandths. `mute` and `solo` are only there if it has them, and `plugin` and `state`, what
-/// that needs to sound the same, if it plays on one. Version 1 had one track and no `track` line.
+/// that needs to sound the same, if it plays on one. `plugin` may also be one of our own
+/// instruments (`daw.inst`), and `params` its controls in order. `from` is where the loop starts.
+/// What is at its usual value is left out. Version 1 had one track and no `track` line.
 namespace daw.vein
 
-const VERSION: u64 = 2
+const VERSION: u64 = 3
 /// No note ends after this tick, more than a day at 120 bpm. It keeps every sum in 32 bits.
 const MAX_TICK: u32 = 1_000_000_000
 
@@ -26,19 +34,29 @@ pub struct Bad { line: u64, why: str }
 
 /// The plugin a track plays on, as its file says it. `state` is in base64.
 @derive(Eq)
-pub struct Sound { path: str = "", state: str = "" }
+pub struct Sound { path: str = "", state: str = "", params: Vec<u32> = [] }
 
 pub fn write(r: daw.roll.Roll) -> str {
     let lines: Vec<str> = ["vein $VERSION", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
+    if r.loop_from > 0.0 { lines.push("from ${r.loop_from.to_u32()}") }
+    lines.push("master ${r.master}")
     for i in 0..r.tracks.len() {
         if !r.is_alive(i) { continue }
         lines.push("track ${r.tracks[i].name}")
         lines.push("level ${r.tracks[i].level}")
+        if r.tracks[i].pan != 1000 { lines.push("pan ${r.tracks[i].pan}") }
+        if r.tracks[i].reverb > 0 { lines.push("reverb ${r.tracks[i].reverb}") }
+        if r.tracks[i].delay > 0 { lines.push("delay ${r.tracks[i].delay}") }
         if r.tracks[i].mute { lines.push("mute") }
         if r.tracks[i].solo { lines.push("solo") }
         if !r.tracks[i].sound.path.is_empty() {
             lines.push("plugin ${r.tracks[i].sound.path}")
             if !r.tracks[i].sound.state.is_empty() { lines.push("state ${r.tracks[i].sound.state}") }
+        }
+        if !r.tracks[i].sound.params.is_empty() {
+            let l = "params"
+            for p in r.tracks[i].sound.params { l.push(" $p") }
+            lines.push(l)
         }
         for n in r.tracks[i].notes {
             // Erased notes leave empty slots behind.
@@ -79,6 +97,19 @@ pub fn read(text: str) -> daw.roll.Roll fails { Bad } {
             r.tempo = std.f64.floor(bpm * 100.0 + 0.5).to_u32()
         } else if w[0] == "loop" && w.len() == 2 {
             r.loop_ticks = number(w[1], 240, 10_000_000, line)?.to_f32()
+        } else if w[0] == "from" && w.len() == 2 {
+            r.loop_from = number(w[1], 0, 10_000_000, line)?.to_f32()
+        } else if w[0] == "master" && w.len() == 2 {
+            r.master = number(w[1], 0, daw.roll.LOUDEST.to_u32(), line)?
+        } else if w[0] == "pan" && w.len() == 2 {
+            r.tracks[t].pan = number(w[1], 0, 2000, line)?
+        } else if w[0] == "reverb" && w.len() == 2 {
+            r.tracks[t].reverb = number(w[1], 0, 1000, line)?
+        } else if w[0] == "delay" && w.len() == 2 {
+            r.tracks[t].delay = number(w[1], 0, 1000, line)?
+        } else if w[0] == "params" && w.len() <= daw.inst.PARAMS + 1 {
+            r.tracks[t].sound.params = []
+            for i in 1..w.len() { r.tracks[t].sound.params.push(number(w[i], 0, 1000, line)?) }
         } else if w[0] == "track" {
             if named {
                 if r.tracks.len() == daw.song.MAX_TRACKS { fail Bad { line, why: "more than ${daw.song.MAX_TRACKS} tracks" } }
