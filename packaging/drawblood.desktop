@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=drawblood
+GenericName=Music Studio
+GenericName[es]=Estudio de música
+Comment=Write music on a piano roll
+Comment[es]=Escribe música en un piano roll
+Exec=drawblood %f
+Icon=drawblood
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Sequencer;
+MimeType=application/x-drawblood-song;
+Keywords=daw;midi;synth;vst;piano roll;
+StartupWMClass=drawblood
