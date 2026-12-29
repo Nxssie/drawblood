@@ -6,24 +6,10 @@
 /// when they are opened.
 namespace daw.roll
 
-// Its colours.
-const B_PAPER: u32 = 0x17181c
-const B_FIELD: u32 = 0x24262c
-const B_SECTION: u32 = 0x1e2025
-const B_HOT: u32 = 0x23262d
-/// The chosen line, with and without the keys.
-const B_ON: u32 = 0x3a4150
-const B_ON_IDLE: u32 = 0x2a2d35
-const B_INK: u32 = 0xc9cdd6
-const B_BRIGHT: u32 = 0xffffff
-const B_FAINT: u32 = 0x7d828e
-const B_EDGE: u32 = 0x343842
-const B_LIT: u32 = 0xffb454
-
 const BROWSER_LEAST: f32 = 160.0
 const BROWSER_MOST: f32 = 400.0
-/// The strip with the search field.
-const FIND_H: f32 = 32.0
+/// The strip with the search field, as tall as the ruler next to it.
+const FIND_H: f32 = 28.0
 pub const LINE_H: f32 = 20.0
 const STEP_IN: f32 = 12.0
 /// The right edge, which can be dragged.
@@ -444,7 +430,8 @@ pub fn Roll.drop_at(r: Roll, x: f32, y: f32) -> Drop {
     match a {
         .Song => if dy < SONG_TOP { .Nowhere } else if r.lane_at(dy) is .Some(track) { .Track { track } } else { .New }
         .Mixer => {
-            if dx >= r.strips_w() { return .Nowhere }
+            // What the master and the effects leave free is for a new one.
+            if dx >= r.strips_w() { return if dx >= r.strips_w() + MASTER_W + EFFECTS_W { .New } else { .Nowhere } }
             for track in r.lanes() { if dx >= r.strip_x(track) && dx < r.strip_x(track) + STRIP_W { return .Track { track } } }
             .New
         }
@@ -595,48 +582,48 @@ fn arrow(mut v: ui.View<Msg>, x: f32, y: f32, down: bool, c: u32) {
 
 fn browser_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     let cut = v.style(ui.Style { clip_children: true })
-    let (px, py) = (r.px, r.py - r.place(.Browser).y)
-    let inside = r.held is .None && r.menu is .None && px >= 0.0 && px < w && py >= 0.0
+    let (px, py) = r.pointer(.Browser)
+    let inside = r.free() && px >= 0.0 && px < w && py >= 0.0
     let body = std.num.max(h - FIND_H, 0.0)
     v.col("browser", ui.Box { w: .Fixed(w), h: .Fixed(h), style: cut }) { mut v =>
         v.stack("find", ui.Box { w: .Fixed(w), h: .Fixed(FIND_H), style: cut }) { mut v => find_paint(r, mut v, w) }
         v.stack("lines", ui.Box { w: .Fixed(w), h: .Fixed(body), style: cut }) { mut v => lines_paint(r, mut v, w, body, if inside && px < w - RIM { r.browser_row(py) } else { .None }, px) }
     }
     v.stack("rim", ui.Box { w: .Fixed(w), h: .Fixed(h), style: cut }) { mut v =>
-        if r.browser.sizing || inside && px >= w - RIM { fill(mut v, w - 2.0, 0.0, 2.0, h, rgb(B_LIT)) } else { fill(mut v, w - 1.0, 0.0, 1.0, h, rgb(B_EDGE)) }
+        if r.browser.sizing || inside && px >= w - RIM { fill(mut v, w - 2.0, 0.0, 2.0, h, rgb(ACCENT)) } else { fill(mut v, w - 1.0, 0.0, 1.0, h, rgb(LINE)) }
     }
 }
 
 fn find_paint(r: Roll, mut v: ui.View<Msg>, w: f32) {
-    fill(mut v, 0.0, 0.0, w, FIND_H, rgb(B_PAPER))
-    let (x, y, wide, tall) = (6.0f32, 5.0f32, w - 13.0, FIND_H - 11.0)
+    ruler_back(mut v, w, FIND_H, r.browser.focus)
+    let (x, y, wide, tall) = (5.0f32, 4.0f32, w - 11.0, 19.0f32)
     if r.typing is .Some(t) && t.field == .Search {
-        entry(mut v, t, x, y, wide, tall, 11.0)
+        entry(mut v, t, x, y, wide, tall, BIG)
         return
     }
-    fill(mut v, x, y, wide, tall, rgb(B_FIELD))
+    fill(mut v, x, y, wide, tall, rgb(WELL))
     if r.browser.query.is_empty() {
-        words(mut v, "Search", x + 6.0, y, 60.0, tall, 11.0, B_FAINT, .Left)
-        words(mut v, "Ctrl+F", x + wide - 56.0, y, 50.0, tall, 9.5, B_FAINT, .Right)
+        words(mut v, "Search", x + 6.0, y, 60.0, tall, BIG, FAINT, .Left)
+        words(mut v, "Ctrl+F", x + wide - 56.0, y, 50.0, tall, TINY, FAINT, .Right)
     } else {
-        words(mut v, r.browser.query, x + 6.0, y, wide - 28.0, tall, 11.0, B_INK, .Left)
-        words(mut v, "x", x + wide - CROSS_W, y, CROSS_W, tall, 11.0, B_FAINT, .Center)
+        words(mut v, r.browser.query, x + 6.0, y, wide - 28.0, tall, BIG, TEXT, .Left)
+        words(mut v, "×", x + wide - CROSS_W, y, CROSS_W, tall, BIG, FAINT, .Center)
     }
 }
 
 fn lines_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, hot: Option<Row>, px: f32) {
-    fill(mut v, 0.0, 0.0, w, h, rgb(B_PAPER))
+    fill(mut v, 0.0, 0.0, w, h, rgb(SURFACE))
     let b = r.browser.rows.len()
     if b == 0 {
-        words(mut v, "Nothing with that name", 10.0, 6.0, w - 20.0, LINE_H, 11.0, B_INK, .Left)
-        words(mut v, "Folders are searched once opened", 10.0, 24.0, w - 20.0, LINE_H, 10.0, B_FAINT, .Left)
+        words(mut v, "Nothing with that name", 10.0, 6.0, w - 20.0, LINE_H, BIG, TEXT, .Left)
+        words(mut v, "Folders are searched once opened", 10.0, 24.0, w - 20.0, LINE_H, SMALL, FAINT, .Left)
         return
     }
     let first = (r.browser.y / LINE_H).to_u64()
     let end = std.num.min(first + (h / LINE_H).to_u64() + 2, b)
     for i in first..end { line_paint(r, mut v, r.browser.rows[i], i.to_f32() * LINE_H - r.browser.y, w, hot, px) }
     let all = b.to_f32() * LINE_H
-    if all > h + 1.0 { fill(mut v, w - 5.0, r.browser.y / all * h, 3.0, std.num.max(h / all * h, 12.0), ui.Color.from_rgb(B_BRIGHT, 0.22)) }
+    if all > h + 1.0 { fill(mut v, w - 5.0, r.browser.y / all * h, 3.0, std.num.max(h / all * h, 12.0), ui.Color.from_rgb(STRONG, 0.22)) }
 }
 
 fn line_paint(r: Roll, mut v: ui.View<Msg>, row: Row, y: f32, w: f32, hot: Option<Row>, px: f32) {
@@ -644,31 +631,31 @@ fn line_paint(r: Roll, mut v: ui.View<Msg>, row: Row, y: f32, w: f32, hot: Optio
     let x = arrow_x(row.depth)
     let left = x + ARROW_W
     if row.says {
-        words(mut v, r.browser.nodes[i].says, left, y, w - left - 8.0, LINE_H, 10.0, B_FAINT, .Left)
+        words(mut v, r.browser.nodes[i].says, left, y, w - left - 8.0, LINE_H, SMALL, FAINT, .Left)
         return
     }
     let item = r.browser.nodes[i].item
-    let over = hot == .Some(row)
+    let under = hot == .Some(row)
     let on = r.browser.sel == .Some(i)
-    let back = if on { if r.browser.focus { B_ON } else { B_ON_IDLE } } else if over { B_HOT } else if item == .Section { B_SECTION } else { B_PAPER }
-    if back != B_PAPER { fill(mut v, 0.0, y, w, LINE_H, rgb(back)) }
-    if item == .Section { fill(mut v, 0.0, y, w, 1.0, rgb(B_EDGE)) }
-    if r.browser.opens(i) { arrow(mut v, x + 4.0, y + 6.5, r.browser.nodes[i].open, if over || on { B_INK } else { B_FAINT }) }
+    let back = if on { if r.browser.focus { HOT } else { RAISED } } else if under { PANEL } else if item == .Section { PANEL } else { SURFACE }
+    if back != SURFACE { fill(mut v, 0.0, y, w, LINE_H, rgb(back)) }
+    if item == .Section { fill(mut v, 0.0, y, w, 1.0, rgb(LINE)) }
+    if r.browser.opens(i) { arrow(mut v, x + 4.0, y + 6.5, r.browser.nodes[i].open, if under || on { TEXT } else { FAINT }) }
     // What the current track plays on.
     let mine = item == .Instrument && r.browser.nodes[i].path == r.tracks[r.cur].sound.path
-    if mine { fill(mut v, 0.0, y, 2.0, LINE_H, rgb(B_LIT)) }
+    if mine { fill(mut v, 0.0, y, 2.0, LINE_H, rgb(ACCENT)) }
     let room = w - left - 10.0
-    if over && r.browser.is_added(i) {
+    if under && r.browser.is_added(i) {
         room -= CROSS_W
-        words(mut v, "x", w - CROSS_W - RIM, y, CROSS_W, LINE_H, 11.0, if px >= w - CROSS_W - RIM { B_BRIGHT } else { B_FAINT }, .Center)
+        words(mut v, "×", w - CROSS_W - RIM, y, CROSS_W, LINE_H, BIG, if px >= w - CROSS_W - RIM { STRONG } else { FAINT }, .Center)
     }
     // Something found says where it is.
     if !r.browser.query.is_empty() && row.depth == 1 && r.browser.nodes[i].up > SAMPLES {
-        words(mut v, r.browser.nodes[r.browser.nodes[i].up].name, left + room * 0.62, y, room * 0.38, LINE_H, 9.5, B_FAINT, .Right)
+        words(mut v, r.browser.nodes[r.browser.nodes[i].up].name, left + room * 0.62, y, room * 0.38, LINE_H, TINY, FAINT, .Right)
         room *= 0.6
     }
-    let ink = if on || mine { B_BRIGHT } else if item == .More { B_FAINT } else { B_INK }
-    words(mut v, r.browser.nodes[i].name, left, y, room, LINE_H, 11.0, ink, .Left)
+    let ink = if on || mine { STRONG } else if item == .More { FAINT } else { TEXT }
+    words(mut v, r.browser.nodes[i].name, left, y, room, LINE_H, BIG, ink, .Left)
 }
 
 /// What is being dragged, next to the pointer, and where it would go. Over everything.
@@ -676,12 +663,12 @@ fn carry_paint(r: Roll, mut v: ui.View<Msg>, c: Carry) {
     let d = r.drop_at(r.px, r.py)
     if d != .Nowhere {
         let p = r.drop_rect(r.px, r.py, d)
-        if p.w > 0.0 && p.h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: p, fill: ui.Color.from_rgb(B_LIT, 0.03), border_w: 1.0, border_color: rgb(B_LIT) }) }
+        if p.w > 0.0 && p.h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: p, fill: ui.Color.from_rgb(ACCENT, 0.03), border_w: 1.0, border_color: rgb(ACCENT) }) }
     }
     let name = if d == .New { "New track: ${r.browser.nodes[c.node].name}" } else { r.browser.nodes[c.node].name.clone() }
-    let w = std.num.min(v.measure_text(name, ui.Font.aligned(11.0, ui.FACE_REGULAR, .Left)) + 17.0, 260.0)
+    let w = std.num.min(v.measure_text(name, ui.Font.aligned(BIG, ui.FACE_REGULAR, .Left)) + 17.0, 260.0)
     let x = std.num.max(std.num.min(r.px + 12.0, r.w - w - 2.0), 0.0)
-    let y = std.num.max(std.num.min(r.py + 12.0, r.h - 24.0), 0.0)
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, 22.0), fill: rgb(B_FIELD), border_w: 1.0, border_color: rgb(if d == .Nowhere { B_EDGE } else { B_LIT }) })
-    words(mut v, name, x + 8.0, y, w - 14.0, 22.0, 11.0, if d == .Nowhere { B_FAINT } else { B_BRIGHT }, .Left)
+    let y = std.num.max(std.num.min(r.py + 12.0, r.h - 22.0), 0.0)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, LINE_H), fill: rgb(WELL), border_w: 1.0, border_color: rgb(if d == .Nowhere { LINE } else { ACCENT }) })
+    words(mut v, name, x + 8.0, y, w - 14.0, LINE_H, BIG, if d == .Nowhere { FAINT } else { STRONG }, .Left)
 }

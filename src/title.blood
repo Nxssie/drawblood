@@ -1,0 +1,129 @@
+/// Which clip the piano roll shows, how the camera finds it, and the strip over the notes that says
+/// what it is. Every track keeps the camera the user left it with; the first time, or when another
+/// clip is chosen, the camera frames the notes.
+namespace daw.roll
+
+pub const HEADER_H: f32 = 18.0
+const CHIP_W: f32 = 150.0
+const OTHERS_W: f32 = 78.0
+
+/// The clip of the current track that the piano roll is about.
+pub fn Roll.clip_shown(r: Roll) -> Option<u64> {
+    let t = r.cur
+    if clip_in(r.tracks[t].clips, r.tracks[t].shown) is .Some(i) { return .Some(i) }
+    if r.tracks[t].clips.find_index({ c => c.picked }) is .Some(i) { return .Some(i) }
+    if r.tracks[t].clips.is_empty() { .None } else { .Some(0) }
+}
+
+/// Changes track, each with its own camera.
+fn Roll.go(mut r: Roll, i: u64) {
+    if i == r.cur { return }
+    r.tracks[r.cur].cam = if r.lost { .None } else { .Some(r.cam) }
+    r.cur = i
+    r.lost = true
+    if r.tracks[i].cam is .Some(c) {
+        r.cam = c
+        r.lost = false
+    }
+}
+
+/// Makes the piano roll show clip `i` of the current track.
+fn Roll.look_at(mut r: Roll, i: u64) {
+    r.tracks[r.cur].shown = r.tracks[r.cur].clips[i].start
+    r.lost = true
+}
+
+/// After clips are chosen or changed: the piano roll goes to a selected one, unless it is on one.
+fn Roll.attend(mut r: Roll) {
+    let t = r.cur
+    let .Some(k) = r.tracks[t].clips.find_index({ c => c.picked }) else { return }
+    if clip_in(r.tracks[t].clips, r.tracks[t].shown) is .Some(i) && r.tracks[t].clips[i].picked { return }
+    r.look_at(k)
+}
+
+/// Shows a clip in the piano roll, whole.
+pub fn Roll.open_clip(mut r: Roll, track: u64, i: u64) {
+    r.focus(track)
+    r.detail = .Notes
+    if r.layout == .Full {
+        r.detail = .Closed
+        r.view = .Notes
+    }
+    r.on_song = false
+    r.look_at(i)
+}
+
+/// Frames the notes if the camera has yet to find them. Never while the mouse is at work, nor while
+/// there is no piano roll to frame them in.
+fn Roll.find_notes(mut r: Roll) -> bool {
+    if !r.lost || r.busy() || r.place(.Notes).h == 0.0 { return false }
+    r.lost = false
+    r.frame_notes()
+    true
+}
+
+/// The clip from side to side, and its notes from top to bottom.
+fn Roll.frame_notes(mut r: Roll) {
+    let p = r.place(.Notes)
+    let h = r.grid_h()
+    let (from, to) = (0u32, std.u32.MAX)
+    if r.clip_shown() is .Some(i) {
+        let c = r.tracks[r.cur].clips[i].clone()
+        from = c.start
+        to = c.end()
+        let len = c.len.to_f32()
+        r.cam.per_tick = std.num.clamp((p.w - KEYS_W) / (len * 1.04), 0.002, 2.0)
+        r.cam.x = std.num.max(c.start.to_f32() - len * 0.02, 0.0)
+    }
+    let (low, high) = (127u32, 0u32)
+    for n in r.tracks[r.cur].notes {
+        if n.len == 0 || n.start < from || n.start >= to { continue }
+        low = std.num.min(low, n.pitch.to_u32())
+        high = std.num.max(high, n.pitch.to_u32())
+    }
+    if high < low {
+        low = 55
+        high = 67
+    }
+    r.cam.row = std.num.clamp(h / (high - low + 3).to_f32(), 5.0, 16.0)
+    r.cam.y = 127.5 - (low + high).to_f32() * 0.5 - h / r.cam.row * 0.5
+    r.cam.fit(h)
+}
+
+/// The notes of the other tracks are drawn too.
+fn Roll.ghosts(r: Roll) -> bool { r.others || r.layout == .Full }
+
+/// Where the button for them is, in a strip `w` wide.
+fn others_at(w: f32) -> ui.Rect { ui.Rect.new(w - OTHERS_W - 4.0, 1.0, OTHERS_W, HEADER_H - 3.0) }
+
+/// The left button went down here.
+fn Roll.title_down(mut r: Roll, x: f32, y: f32) {
+    if r.layout == .Split && others_at(r.place(.Title).w).contains(x, y) { r.others = !r.others }
+}
+
+fn title_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let t = r.cur
+    fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
+    fill(mut v, 0.0, h - 1.0, w, 1.0, rgb(LINE))
+    let end = w - 8.0
+    if r.layout == .Split {
+        let b = others_at(w)
+        let (x, y) = r.pointer(.Title)
+        switch(mut v, "Other tracks", b, lit_if(r.others, ACCENT), r.free() && b.contains(x, y))
+        end = b.x - 8.0
+    }
+    let .Some(i) = r.clip_shown() else {
+        title(mut v, r.tracks[t].name, 0.0, 0.0, CHIP_W, h - 1.0, r.color_of(t))
+        words(mut v, "No clips yet. Draw a note to make one.", CHIP_W + 10.0, 0.0, end - CHIP_W - 10.0, h - 1.0, SMALL, FAINT, .Left)
+        return
+    }
+    let c = r.tracks[t].clips[i].clone()
+    title(mut v, if c.name.is_empty() { r.tracks[t].name } else { c.name }, 0.0, 0.0, CHIP_W, h - 1.0, r.color_of(t))
+    let x = CHIP_W + 10.0
+    for one in [("Start", place_text(c.start.to_f32()), 28.0f32, 52.0f32), ("Length", "${decimal((c.len.to_f32() / BAR * 100.0).to_u32())} bars", 38.0, 60.0)] {
+        if x + one.2 + one.3 > end { return }
+        words(mut v, one.0, x, 0.0, one.2, h - 1.0, SMALL, FAINT, .Left)
+        words(mut v, one.1, x + one.2, 0.0, one.3, h - 1.0, SMALL, TEXT, .Left)
+        x += one.2 + one.3 + 8.0
+    }
+}

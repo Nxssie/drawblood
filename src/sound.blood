@@ -1,21 +1,25 @@
 /// The controls of the instrument the track plays on, in groups, and its presets.
 namespace daw.roll
 
-/// The strip with the track, on the left.
-const TRACK_W: f32 = 168.0
-/// The title of a group, and the space around its knobs.
-const GROUP_TITLE_H: f32 = 22.0
-const GROUP_GAP: f32 = 6.0
-const GROUP_PAD: f32 = 6.0
-/// A knob gets a cell no wider than this, and two rows if it would get less than `CLOSE`.
-const LOOSE: f32 = 92.0
-const CLOSE: f32 = 66.0
+/// The device, a box as wide as it needs: a title with the track, the instrument and its presets, and
+/// under it the controls. What is to its right is for what comes after it.
+const DEVICE_AT: f32 = 6.0
+const DEVICE_LEAST: f32 = 366.0
+const DEVICE_TITLE_H: f32 = 20.0
+/// The title of a group, and the space at both sides of its knobs.
+const GROUP_TITLE_H: f32 = 16.0
+const GROUP_PAD: f32 = 5.0
+/// A knob gets a cell this wide, or less if they do not fit.
+const CELL_W: f32 = 52.0
+const CELL_H: f32 = 60.0
+const CELL_LEAST: f32 = 42.0
 
-const NAME_AT: ui.Rect = ui.Rect { x: 6.0, y: 8.0, w: 156.0, h: 52.0 }
-const BACK_AT: ui.Rect = ui.Rect { x: 6.0, y: 82.0, w: 24.0, h: 24.0 }
-const PRESET_AT: ui.Rect = ui.Rect { x: 32.0, y: 82.0, w: 104.0, h: 24.0 }
-const NEXT_AT: ui.Rect = ui.Rect { x: 138.0, y: 82.0, w: 24.0, h: 24.0 }
-const WINDOW_AT: ui.Rect = ui.Rect { x: 192.0, y: 58.0, w: 220.0, h: 44.0 }
+const CHIP_AT: ui.Rect = ui.Rect { x: 6.0, y: 6.0, w: 96.0, h: 19.0 }
+const NAME_AT: ui.Rect = ui.Rect { x: 103.0, y: 7.0, w: 106.0, h: 17.0 }
+const BACK_AT: ui.Rect = ui.Rect { x: 217.0, y: 8.0, w: 17.0, h: 15.0 }
+const PRESET_AT: ui.Rect = ui.Rect { x: 235.0, y: 8.0, w: 116.0, h: 15.0 }
+const NEXT_AT: ui.Rect = ui.Rect { x: 352.0, y: 8.0, w: 17.0, h: 15.0 }
+const WINDOW_AT: ui.Rect = ui.Rect { x: 16.0, y: 40.0, w: 110.0, h: 20.0 }
 
 /// Controls that go together: `count` of them from `first`.
 pub struct Group { title: str, first: u64, count: u64 }
@@ -30,25 +34,29 @@ pub fn groups(all: Vec<daw.inst.Param>) -> Vec<Group> {
     out
 }
 
-/// Where each group and each knob are.
-pub struct Board { groups: Vec<ui.Rect>, knobs: Vec<ui.Rect>, size: f32 }
+/// Where the device, each group and each knob are.
+pub struct Board { device: ui.Rect, groups: Vec<ui.Rect>, knobs: Vec<ui.Rect>, size: f32 }
 
 pub fn Board.of(all: Vec<Group>, w: f32, h: f32) -> Board {
-    let room = w - TRACK_W - 8.0 - all.len().to_f32() * (GROUP_GAP + GROUP_PAD * 2.0)
-    // As few rows as leave the names room, and no more than fit.
-    let rows: u64 = 1
-    let most = std.num.max((h - 16.0 - GROUP_TITLE_H) / 62.0, 1.0).to_u64()
-    while rows < most && room / columns(all, rows).to_f32() < CLOSE { rows += 1 }
-    let cw = std.num.clamp(room / std.num.max(columns(all, rows), 1).to_f32(), 24.0, LOOSE)
-    let ch = std.num.min((h - 16.0 - GROUP_TITLE_H - 4.0) / rows.to_f32(), 104.0)
-    let out = Board { groups: [], knobs: [], size: std.num.clamp(std.num.min(ch - 30.0, cw - 8.0), 16.0, 56.0) }
-    let x = TRACK_W + 8.0
+    let top = DEVICE_AT + DEVICE_TITLE_H
+    let tall = h - top - DEVICE_AT - GROUP_TITLE_H - 2.0
+    let room = w - DEVICE_AT * 2.0 - all.len().to_f32() * (GROUP_PAD * 2.0 + 1.0)
+    // Two rows, or more if they are too wide and there is room.
+    let most = std.num.max(tall / CELL_LEAST, 1.0).to_u64()
+    let rows = std.num.min(most, 2)
+    while rows < most && columns(all, rows).to_f32() * CELL_W > room { rows += 1 }
+    let cw = std.num.clamp(room / std.num.max(columns(all, rows), 1).to_f32(), 24.0, CELL_W)
+    let ch = std.num.min(tall / rows.to_f32(), CELL_H)
+    let box = GROUP_TITLE_H + ch * rows.to_f32() + 1.0
+    let out = Board { device: ui.Rect.zero(), groups: [], knobs: [], size: std.num.clamp(std.num.min(ch - 13.0, cw - 14.0), 16.0, 30.0) }
+    let x = DEVICE_AT + 1.0
     for g in all {
         let cols = (g.count + rows - 1) / rows
-        out.groups.push(ui.Rect.new(x, 8.0, cols.to_f32() * cw + GROUP_PAD * 2.0, GROUP_TITLE_H + ch * rows.to_f32() + 4.0))
-        for k in 0..g.count { out.knobs.push(ui.Rect.new(x + GROUP_PAD + (k % cols).to_f32() * cw, 8.0 + GROUP_TITLE_H + (k / cols).to_f32() * ch, cw, ch)) }
-        x += cols.to_f32() * cw + GROUP_PAD * 2.0 + GROUP_GAP
+        out.groups.push(ui.Rect.new(x, top, cols.to_f32() * cw + GROUP_PAD * 2.0, box))
+        for k in 0..g.count { out.knobs.push(ui.Rect.new(x + GROUP_PAD + (k % cols).to_f32() * cw, top + GROUP_TITLE_H + (k / cols).to_f32() * ch, cw, ch)) }
+        x += cols.to_f32() * cw + GROUP_PAD * 2.0 + 1.0
     }
+    out.device = ui.Rect.new(DEVICE_AT, DEVICE_AT, std.num.max(x - DEVICE_AT, DEVICE_LEAST), DEVICE_TITLE_H + box + 1.0)
     out
 }
 
@@ -107,11 +115,12 @@ pub fn Roll.sound_at(r: Roll, x: f32, y: f32) -> Option<Aim> {
 /// A button went down here. `right` is the right one.
 fn Roll.sound_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
     if right { return }
-    let (left, top) = (r.place(.Sound).x, r.place(.Sound).y)
-    if NAME_AT.contains(x, y) { r.open_menu(.Instrument { track: r.cur }, left + NAME_AT.x, top + NAME_AT.bottom() + 2.0) }
+    let p = r.place(.Sound)
+    if NAME_AT.contains(x, y) { r.open_menu(.Instrument { track: r.cur }, p.x + NAME_AT.x, p.y + NAME_AT.bottom() + 2.0) }
+    else if CHIP_AT.contains(x, y) { if r.clicks == 2 { r.rename_track(r.cur) } }
     else if BACK_AT.contains(x, y) { r.turn_preset(true) }
     else if NEXT_AT.contains(x, y) { r.turn_preset(false) }
-    else if PRESET_AT.contains(x, y) && !presets_of(r, r.cur).is_empty() { r.open_menu(.Preset { track: r.cur }, left + BACK_AT.x, top + PRESET_AT.bottom() + 2.0) }
+    else if PRESET_AT.contains(x, y) && !presets_of(r, r.cur).is_empty() { r.open_menu(.Preset { track: r.cur }, p.x + PRESET_AT.x, p.y + PRESET_AT.bottom() + 2.0) }
     else if daw.inst.is_plugin(r.tracks[r.cur].sound.path) { if WINDOW_AT.contains(x, y) { r.editor = true } }
     else if r.sound_at(x, y) is .Some(a) { r.grip(a, y, KNOB_WAY) }
 }
@@ -126,61 +135,53 @@ fn Roll.sound_wheel(mut r: Roll, x: f32, y: f32, _dx: f32, dy: f32, mods: ui.Mod
     if r.sound_at(x, y) is .Some(a) { r.spin_aim(a, dy, mods) }
 }
 
-/// The track, what it plays on, and its presets.
-fn track_paint(r: Roll, mut v: ui.View<Msg>, h: f32, px: f32, py: f32) {
+/// The box, and in its title the track, what it plays on, and the presets.
+fn device_paint(r: Roll, mut v: ui.View<Msg>, mut marks: Vec<Mark>, d: ui.Rect, px: f32, py: f32) {
     let i = r.cur
-    let free = r.held is .None && r.menu is .None
-    fill(mut v, 0.0, 0.0, TRACK_W, h, rgb(PANEL))
-    fill(mut v, TRACK_W - 1.0, 0.0, 1.0, h, rgb(LINE))
-    let c = NAME_AT
-    round(mut v, c.x, c.y, c.w, c.h, if free && c.contains(px, py) { 0x3a3e48 } else { 0x2a2d35 })
-    fill(mut v, c.x, c.y + 4.0, 3.0, c.h - 8.0, rgb(COLORS[i % 8]))
-    words(mut v, r.tracks[i].name, c.x + 12.0, c.y + 6.0, c.w - 20.0, 20.0, 13.0, 0xffffff, .Left)
-    words(mut v, label(r.tracks[i].sound.path), c.x + 12.0, c.y + 26.0, c.w - 36.0, 18.0, 11.0, INK, .Left)
-    words(mut v, "...", c.x + c.w - 24.0, c.y + 24.0, 16.0, 18.0, 12.0, FAINT, .Right)
+    frame(mut v, d, rgb(PANEL), rgb(LINE))
+    fill(mut v, d.x, d.y, d.w, DEVICE_TITLE_H, rgb(RAISED))
+    fill(mut v, d.x, d.y + DEVICE_TITLE_H - 1.0, d.w, 1.0, rgb(LINE))
+    track_title(r, mut v, i, CHIP_AT)
+    let n = NAME_AT
+    if r.free() && n.contains(px, py) { fill(mut v, n.x, CHIP_AT.y, n.w, CHIP_AT.h, rgb(HOT)) }
+    words(mut v, label(r.tracks[i].sound.path), n.x + 6.0, n.y, n.w - 22.0, n.h, BIG, STRONG, .Left)
+    marks.push(Mark { icon: .Down, x: n.right() - 9.0, y: n.y + n.h * 0.5, color: FAINT })
     let all = presets_of(r, i)
     if all.is_empty() { return }
-    words(mut v, "Preset", BACK_AT.x + 2.0, 65.0, 80.0, 15.0, 10.0, FAINT, .Left)
-    for b in [BACK_AT, PRESET_AT, NEXT_AT] { round(mut v, b.x, b.y, b.w, b.h, if free && b.contains(px, py) { 0x3a3e48 } else { 0x24262c }) }
-    words(mut v, "<", BACK_AT.x, BACK_AT.y, BACK_AT.w, BACK_AT.h, 13.0, INK, .Center)
-    words(mut v, ">", NEXT_AT.x, NEXT_AT.y, NEXT_AT.w, NEXT_AT.h, 13.0, INK, .Center)
+    for b in [BACK_AT, PRESET_AT, NEXT_AT] { round(mut v, b.x, b.y, b.w, b.h, if r.free() && b.contains(px, py) { HOT } else if b == PRESET_AT { WELL } else { SURFACE }) }
+    marks.push(mark_in(BACK_AT, .Back, TEXT))
+    marks.push(mark_in(NEXT_AT, .Next, TEXT))
     let (name, same) = if r.preset_of(i) is .Some(p) { (all[p.0].name.clone(), p.1) } else if r.tracks[i].sound.params.is_empty() { ("Default", true) } else { ("Your own", true) }
-    words(mut v, if same { name } else { "$name *" }, PRESET_AT.x + 8.0, PRESET_AT.y, PRESET_AT.w - 16.0, PRESET_AT.h, 11.0, INK, .Left)
+    words(mut v, if same { name } else { "$name *" }, PRESET_AT.x + 6.0, PRESET_AT.y, PRESET_AT.w - 10.0, PRESET_AT.h, SMALL, TEXT, .Left)
 }
 
 fn sound_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let (px, py) = (r.px - r.place(.Sound).x, r.py - r.place(.Sound).y)
-    fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
-    fill(mut v, 0.0, 0.0, w, 1.0, rgb(LINE))
-    track_paint(r, mut v, h, px, py)
-    let path = r.tracks[r.cur].sound.path.clone()
-    let x = WINDOW_AT.x
-    if daw.inst.is_plugin(path) {
-        words(mut v, label(path), x, 20.0, w - x - 12.0, 26.0, 18.0, INK, .Left)
-        let b = WINDOW_AT
-        round(mut v, b.x, b.y, b.w, b.h, if r.held is .None && r.menu is .None && b.contains(px, py) { 0x4a505e } else { 0x3a3e48 })
-        words(mut v, "Open its window", b.x, b.y, b.w, b.h, 14.0, 0xffffff, .Center)
-        words(mut v, "A plugin has its controls and presets in its own window. E opens and closes it.", x, 112.0, w - x - 12.0, 18.0, 11.0, FAINT, .Left)
-        return
-    }
+    let (px, py) = r.pointer(.Sound)
+    let marks: Vec<Mark> = []
+    let out: Vec<Dial> = []
+    fill(mut v, 0.0, 0.0, w, h, rgb(SURFACE))
     let all = r.controls()
     if all.is_empty() {
-        words(mut v, label(path), x, 20.0, w - x - 12.0, 26.0, 18.0, INK, .Left)
-        words(mut v, "It has no controls. Click on its name to play on something else.", x, 48.0, w - x - 12.0, 18.0, 11.0, FAINT, .Left)
-        return
-    }
-    let sets = groups(all)
-    let b = Board.of(sets, w, h)
-    let out: Vec<Dial> = []
-    for g in 0..sets.len() {
-        let c = b.groups[g]
-        round(mut v, c.x, c.y, c.w, c.h, 0x1e2025)
-        let title = sets[g].title.clone()
-        words(mut v, title, c.x + 8.0, c.y + 2.0, c.w - 12.0, 18.0, 11.0, INK, .Left)
-        for i in sets[g].first..sets[g].first + sets[g].count {
-            let a: Aim = .Param { track: r.cur, index: i }
-            knob(r, mut v, mut out, a, all[i].name, b.knobs[i], b.size, COLORS[r.cur % 8], r.shows(a, b.knobs[i], px, py))
+        device_paint(r, mut v, mut marks, ui.Rect.new(DEVICE_AT, DEVICE_AT, DEVICE_LEAST, 64.0), px, py)
+        let b = WINDOW_AT
+        if daw.inst.is_plugin(r.tracks[r.cur].sound.path) {
+            switch(mut v, "Open its window", b, .None, r.free() && b.contains(px, py))
+            words(mut v, "Or press E. Its presets are there too.", b.right() + 10.0, b.y, 220.0, b.h, SMALL, FAINT, .Left)
+        } else { words(mut v, "It has no controls.", b.x, b.y, 200.0, b.h, SMALL, FAINT, .Left) }
+    } else {
+        let sets = groups(all)
+        let b = Board.of(sets, w, h)
+        device_paint(r, mut v, mut marks, b.device, px, py)
+        for g in 0..sets.len() {
+            let c = b.groups[g]
+            words(mut v, sets[g].title, c.x + 6.0, c.y, c.w - 8.0, GROUP_TITLE_H, SMALL, TEXT, .Left)
+            if g + 1 < sets.len() { fill(mut v, c.right(), c.y, 1.0, c.h, rgb(LINE)) }
+            for i in sets[g].first..sets[g].first + sets[g].count {
+                let a: Aim = .Param { track: r.cur, index: i }
+                knob(r, mut v, mut out, a, all[i].name, b.knobs[i], b.size, r.shows(a, b.knobs[i], px, py))
+            }
         }
     }
+    icons(mut v, marks, w, h)
     dials(mut v, out, w, h)
 }

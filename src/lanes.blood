@@ -2,17 +2,9 @@
 /// scrolls is cut at their edges, text too; and what goes over the clips is another one.
 namespace daw.roll
 
-/// The bar of a clip with its name.
-const TITLE_H: f32 = 15.0
-const LANE_BG: u32 = 0x202227
-const LANE_ON: u32 = 0x262931
-const DARK: u32 = 0x15171b
-
 /// The strip of the name in a lane this tall, and the height left for the notes.
-fn title_h(lane: f32) -> f32 { if lane < 44.0 { 11.0 } else { TITLE_H } }
-fn notes_h(lane: f32) -> f32 { std.num.max(lane - 3.0 - title_h(lane) - 5.0, 4.0) }
-
-fn over(a: u32, b: u32, t: f32) -> ui.Color { ui.Color.mix_srgb(rgb(a), rgb(b), t) }
+fn title_h(lane: f32) -> f32 { if lane < 30.0 { std.num.min(lane - 1.0, 12.0) } else { 14.0 } }
+fn notes_h(lane: f32) -> f32 { std.num.max(lane - 1.0 - title_h(lane) - 6.0, 2.0) }
 
 fn song_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     let cut = v.style(ui.Style { clip_children: true })
@@ -33,8 +25,8 @@ fn song_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
 
 /// What the pointer is over, if nothing is being dragged.
 fn Roll.pointed(r: Roll) -> Place {
-    let p = r.place(.Song)
-    if r.busy() || r.menu is .Some(_) || r.py < p.y || r.area_at(r.px, r.py) != .Song { .Corner } else { r.song_at(r.px - p.x, r.py - p.y) }
+    let (x, y) = r.pointer(.Song)
+    if r.busy() || r.menu is .Some(_) || !r.place(.Song).contains(r.px, r.py) { .Corner } else { r.song_at(x, y) }
 }
 
 /// "1/16", "1/4", "1 bar"...
@@ -44,8 +36,8 @@ fn grid_name(step: f32) -> str {
 
 fn song_ruler(r: Roll, mut v: ui.View<Msg>, sw: f32, w: f32, at: Place) {
     let c = r.song
-    fill(mut v, 0.0, 0.0, w, SONG_TOP, rgb(0x1c1e23))
-    fill(mut v, 0.0, SONG_TOP - 1.0, w, 1.0, rgb(DARK))
+    let keys = r.place(.Notes).h > 0.0 && r.clips_first() && !r.browser.focus
+    ruler_back(mut v, w, SONG_TOP, keys)
     // Numbers never closer than 52 points.
     let every = if PPQ * c.per_tick >= 52.0 { PPQ } else { BAR }
     while every * c.per_tick < 52.0 { every *= 2.0 }
@@ -53,37 +45,29 @@ fn song_ruler(r: Roll, mut v: ui.View<Msg>, sw: f32, w: f32, at: Place) {
     while c.x_of(t) < sw {
         let x = c.x_of(t)
         let (bar, beat) = ((t / BAR).to_u64() + 1, (t / PPQ).to_u64() % 4 + 1)
-        fill(mut v, x, 3.0, 1.0, 13.0, rgb(if beat == 1 { 0x4a505e } else { LINE }))
-        words(mut v, if beat == 1 { "$bar" } else { "$bar.$beat" }, x + 5.0, 1.0, std.num.min(46.0, sw - x - 6.0), 16.0, 11.0, if beat == 1 { 0xa4a9b5 } else { FAINT }, .Left)
+        fill(mut v, x, 0.0, 1.0, LOOP_Y - 2.0, rgb(LINE))
+        words(mut v, if beat == 1 { "$bar" } else { "$bar.$beat" }, x + 4.0, 0.0, std.num.min(46.0, sw - x - 6.0), LOOP_Y - 1.0, SMALL, if keys { TEXT } else { FAINT }, .Left)
         t += every
     }
     // The loop.
     let held: Option<Grip> = if r.hold is .Some(h) { .Some(h.grip) } else { .None }
     let (a, b) = (c.x_of(r.loop_from), c.x_of(r.loop_from + r.loop_ticks))
     let lit = at is .LoopBody | .LoopFrom | .LoopTo || held is .Some(g) && (g == .LoopBody || g == .LoopFrom || g == .LoopTo)
+    fill(mut v, 0.0, LOOP_Y, sw, LOOP_H, rgb(LINE))
     let (x0, x1) = (std.num.max(a, -8.0), std.num.min(b, sw + 8.0))
     if x1 > x0 && a < sw {
-        let end = std.num.min(x1, sw)
-        fill(mut v, x0, LOOP_Y, end - x0, LOOP_H, rgb(if lit { 0x626a7c } else { 0x484e5c }))
-        let ends = rgb(if lit { 0xffffff } else { INK })
-        fill(mut v, a, LOOP_Y, 3.0, LOOP_H, ends)
-        if b <= sw { fill(mut v, b - 3.0, LOOP_Y, 3.0, LOOP_H, ends) }
+        fill(mut v, x0, LOOP_Y, std.num.min(x1, sw) - x0, LOOP_H, rgb(if lit { SILENT } else { HOT }))
+        let ends = rgb(if lit { STRONG } else { FAINT })
+        fill(mut v, a, LOOP_Y, 2.0, LOOP_H, ends)
+        if b <= sw { fill(mut v, b - 2.0, LOOP_Y, 2.0, LOOP_H, ends) }
     }
     let head = c.x_of(r.head)
-    if head >= 0.0 && head < sw {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(head - 4.5, SONG_TOP - 7.0, 9.0, 7.0), fill: rgb(LIT), radius: 2.0 })
-    }
+    if head >= 0.0 && head < sw { fill(mut v, head - 3.5, SONG_TOP - 8.0, 7.0, 8.0, rgb(ACCENT)) }
     // Over the heads: the grid the mouse snaps to.
-    fill(mut v, sw, 0.0, w - sw, SONG_TOP, rgb(PANEL))
-    fill(mut v, sw, 0.0, 1.0, SONG_TOP, rgb(DARK))
-    words(mut v, "Grid", sw + 14.0, 0.0, 40.0, SONG_TOP, 11.0, FAINT, .Left)
-    words(mut v, grid_name(c.step()), sw + 44.0, 0.0, 80.0, SONG_TOP, 11.0, INK, .Left)
-    keys_here(r, mut v, w, r.clips_first())
-}
-
-/// A thin line over the part that gets the keys, when both can.
-fn keys_here(r: Roll, mut v: ui.View<Msg>, w: f32, mine: bool) {
-    if mine && !r.browser.focus && r.place(.Song).h > 0.0 && r.place(.Notes).h > 0.0 { fill(mut v, 0.0, 0.0, w, 1.5, ui.Color.from_rgb(LIT, 0.75)) }
+    fill(mut v, sw, 0.0, w - sw, SONG_TOP - 1.0, rgb(PANEL))
+    fill(mut v, sw, 0.0, 1.0, SONG_TOP, rgb(LINE))
+    words(mut v, "Grid", sw + 6.0, 0.0, 30.0, SONG_TOP - 1.0, SMALL, FAINT, .Left)
+    words(mut v, grid_name(c.step()), sw + 32.0, 0.0, 80.0, SONG_TOP - 1.0, SMALL, TEXT, .Left)
 }
 
 /// The colours of a track's clips.
@@ -94,35 +78,30 @@ struct Inks { title: ui.Color, body: ui.Color, note: ui.Color, edge: ui.Color }
 enum Shade { Plain, Hot, Picked }
 
 fn Roll.inks(r: Roll, track: u64, shade: Shade) -> Inks {
-    let c = COLORS[track % 8]
-    // Silent tracks lose most of their colour.
-    let ink = if r.level_of(track) > 0 { rgb(c) } else { over(0x6b707c, c, 0.18) }
-    let (bg, white) = (rgb(LANE_BG), rgb(0xffffff))
-    let (picked, hot) = (shade == .Picked, shade == .Hot)
-    let body = ui.Color.mix_srgb(bg, ink, if picked { 0.5 } else if hot { 0.36 } else { 0.28 })
-    Inks { title: if picked { ui.Color.mix_srgb(ink, white, 0.5) } else { ui.Color.mix_srgb(bg, ink, if hot { 0.95 } else { 0.82 }) }, body, note: ui.Color.mix_srgb(ink, white, if picked { 0.75 } else { 0.3 }), edge: white }
+    let c = r.color_of(track)
+    let hot = shade == .Hot
+    if shade == .Picked { return Inks { title: rgb(STRONG), body: over(c, STRONG, 0.3), note: over(c, DARK, 0.9), edge: rgb(STRONG) } }
+    Inks { title: if hot { over(c, STRONG, 0.2) } else { rgb(c) }, body: over(SURFACE, c, if hot { 0.8 } else { 0.7 }), note: over(c, DARK, 0.85), edge: rgb(LINE) }
 }
 
 /// A clip from `x0` to `x1`, in a lane `lane` tall whose top is at `y`. The miniature starts at `from`,
 /// which is not `x0` while the left edge is dragged.
 fn clip_paint(r: Roll, mut v: ui.View<Msg>, track: u64, i: u64, x0: f32, x1: f32, from: f32, y: f32, lane: f32, inks: Inks, sw: f32) {
     let c = r.tracks[track].clips[i].clone()
-    let (a, b) = (std.num.max(x0, -6.0), std.num.min(x1 - 1.0, sw + 6.0))
+    let (a, b) = (std.num.max(x0, -6.0), std.num.min(x1, sw + 6.0))
     if b <= a { return }
-    let (top, h) = (y + 1.0, lane - 3.0)
-    let title = title_h(lane)
-    let radius: f32 = if b - a > 8.0 { 3.0 } else { 0.0 }
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, top, b - a, h), fill: inks.title, radius })
-    if b - a > 3.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, top + title, b - a, h - title), fill: inks.body, radius }) }
-    if i < r.tracks[track].minis.len() { dashes_paint(r, mut v, track, i, a, b, from, top + title + 2.5, notes_h(lane), inks) }
-    if c.picked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, top, b - a, h), fill: ui.Color.clear(), radius, border_w: 1.5, border_color: inks.edge }) }
+    let h = lane - 1.0
+    let strip = title_h(lane)
+    fill(mut v, a, y, b - a, strip, inks.title)
+    fill(mut v, a, y + strip, b - a, h - strip, inks.body)
+    if i < r.tracks[track].minis.len() { dashes_paint(r, mut v, track, i, a, b, from, y + strip + 3.0, notes_h(lane), inks) }
+    // A line where it ends, so that two in a row are two.
+    if b - a > 2.0 { fill(mut v, b - 1.0, y, 1.0, h, inks.edge) }
     // The name stays in view while any of the clip is.
-    let left = std.num.max(a, 0.0) + 5.0
+    let left = std.num.max(a, 0.0) + 4.0
     let room = std.num.min(b, sw) - left - 3.0
-    if r.typing is .Some(t) && t.field == (Field.Clip { track, start: c.start }) {
-        let wide = std.num.max(room, 120.0)
-        entry(mut v, t, left - 3.0, top + 1.0, wide, title - 2.0, 10.5)
-    } else if room > 14.0 { words(mut v, if c.name.is_empty() { r.tracks[track].name } else { c.name }, left, top, room, title, if title < TITLE_H { 9.5 } else { 10.5 }, DARK, .Left) }
+    if r.typing is .Some(t) && t.field == (Field.Clip { track, start: c.start }) { entry(mut v, t, left - 4.0, y, std.num.max(room, 120.0), strip, SMALL) }
+    else if room > 14.0 { words(mut v, if c.name.is_empty() { r.tracks[track].name } else { c.name }, left, y, room, strip, if strip < 14.0 { TINY } else { SMALL }, DARK, .Left) }
 }
 
 fn dashes_paint(r: Roll, mut v: ui.View<Msg>, track: u64, i: u64, a: f32, b: f32, from: f32, top: f32, h: f32, inks: Inks) {
@@ -130,7 +109,7 @@ fn dashes_paint(r: Roll, mut v: ui.View<Msg>, track: u64, i: u64, a: f32, b: f32
     if m.high < m.low { return }
     let row = h / m.rows.to_f32()
     // Crowded ones are fainter, or they would be a solid block.
-    let ink = ui.Color.mix_srgb(inks.note, inks.body, std.num.clamp((m.full - 0.3) * 1.1, 0.0, 0.65))
+    let ink = ui.Color.mix_srgb(inks.note, inks.body, std.num.clamp((m.full - 0.3) * 1.1, 0.0, 0.5))
     let thick = std.num.min(if row > 3.0 { row - 1.0 } else { row }, 6.0)
     if m.plain {
         let c = r.tracks[track].clips[i].clone()
@@ -151,21 +130,31 @@ fn dashes_paint(r: Roll, mut v: ui.View<Msg>, track: u64, i: u64, a: f32, b: f32
 }
 
 fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
-    fill(mut v, 0.0, 0.0, sw, h, rgb(0x1a1c20))
-    let lanes = r.lanes()
-    for t in lanes {
-        let y = r.lane_y(t) - SONG_TOP
-        if y > h || y + r.tracks[t].lane < 0.0 { continue }
-        fill(mut v, 0.0, y, sw, r.tracks[t].lane - 1.0, rgb(if t == r.cur { LANE_ON } else { LANE_BG }))
-    }
     let c = r.song
+    let lanes = r.lanes()
     let bottom = std.num.min(r.lanes_h() - c.y, h)
+    fill(mut v, 0.0, 0.0, sw, h, rgb(SURFACE))
     let step = c.step()
-    let t = std.f32.floor(c.x / step) * step
+    // One of every two bars is a little darker, or one of every two groups of them.
+    let wide = std.num.max(step * 4.0, BAR)
+    let shade = rgb(ROW_BLACK)
+    let t = std.f32.floor(c.x / (wide * 2.0)) * wide * 2.0 + wide
     while c.x_of(t) < sw {
-        let strong = std.f32.floor(t / (step * 4.0)) * step * 4.0 == t
-        fill(mut v, c.x_of(t), 0.0, 1.0, bottom, rgb(if strong { 0x3a3e49 } else { 0x2a2d34 }))
+        let x = std.num.max(c.x_of(t), 0.0)
+        fill(mut v, x, 0.0, std.num.min(c.x_of(t + wide), sw) - x, bottom, shade)
+        t += wide * 2.0
+    }
+    if r.lane_y(r.cur) - SONG_TOP < h { fill(mut v, 0.0, r.lane_y(r.cur) - SONG_TOP, sw, r.tracks[r.cur].lane, ui.Color.from_rgb(STRONG, 0.035)) }
+    let (strong, weak) = (rgb(GRID_BEAT), rgb(GRID))
+    t = std.f32.floor(c.x / step) * step
+    while c.x_of(t) < sw {
+        fill(mut v, c.x_of(t), 0.0, 1.0, bottom, if std.f32.floor(t / wide) * wide == t { strong } else { weak })
         t += step
+    }
+    let line = rgb(LINE)
+    for t in lanes {
+        let y = r.lane_y(t) - SONG_TOP + r.tracks[t].lane - 1.0
+        if y >= 0.0 && y < h { fill(mut v, 0.0, y, sw, 1.0, line) }
     }
     let any = false
     for t in lanes {
@@ -184,20 +173,17 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
             let inks = if on || boxed { picked } else if hot { r.inks(t, .Hot) } else { plain }
             // What is being moved stays behind, faded.
             if on && r.hold is .Some(b) && b.moved && (b.grip == .Clips && !b.copy || b.grip == .Left || b.grip == .Right) {
-                fill(mut v, std.num.max(x0, -2.0), y + 1.0, std.num.min(x1 - 1.0, sw + 2.0) - std.num.max(x0, -2.0), r.tracks[t].lane - 3.0, ui.Color.mix_srgb(rgb(LANE_BG), plain.body, 0.5))
+                fill(mut v, std.num.max(x0, -2.0), y, std.num.min(x1, sw + 2.0) - std.num.max(x0, -2.0), r.tracks[t].lane - 1.0, over(SURFACE, r.color_of(t), 0.3))
                 continue
             }
             clip_paint(r, mut v, t, i, x0, x1, x0, y, r.tracks[t].lane, inks, sw)
             if at is .Clip { edge, .. } && hot && edge != .None {
-                let x = if edge == .Left { x0 } else { x1 - 4.0 }
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y + 1.0, 3.0, r.tracks[t].lane - 3.0), fill: rgb(0xffffff), radius: 1.5 })
+                fill(mut v, if edge == .Left { x0 } else { x1 - 2.0 }, y, 2.0, r.tracks[t].lane - 1.0, rgb(STRONG))
             }
         }
     }
     if !any && !lanes.is_empty() {
-        let y = r.lane_y(r.cur) - SONG_TOP + (r.tracks[r.cur].lane - 25.0) * 0.5
-        round(mut v, SONG_L + 14.0, y, 176.0, 24.0, LANE_ON)
-        words(mut v, "Double click to make a clip", SONG_L + 14.0, y, 176.0, 24.0, 12.0, 0x9a9fab, .Center)
+        words(mut v, "Double click to make a clip", SONG_L + 8.0, r.lane_y(r.cur) - SONG_TOP, 176.0, r.tracks[r.cur].lane, BIG, FAINT, .Left)
     }
 }
 
@@ -207,7 +193,7 @@ fn over_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32) {
     let mark = c.x_of(r.mark)
     let lane = r.lane_y(r.cur) - SONG_TOP
     if r.clips_first() && mark >= 0.0 && mark < sw && r.clips_picked() == 0 {
-        fill(mut v, mark, lane + 2.0, 1.0, r.tracks[r.cur].lane - 5.0, ui.Color.from_rgb(0xffffff, 0.7))
+        fill(mut v, mark, lane, 1.0, r.tracks[r.cur].lane - 1.0, ui.Color.from_rgb(STRONG, 0.7))
     }
     if r.hold is .Some(b) && b.moved {
         let lanes = r.lanes()
@@ -230,25 +216,23 @@ fn over_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32) {
             }
         } else if b.grip == .Box {
             let (x0, y0) = (c.x_of(b.tick), b.from - c.y - SONG_TOP)
-            let (x1, y1) = (std.num.clamp(r.px - r.place(.Song).x, 0.0, sw), std.num.clamp(r.py - r.place(.Song).y - SONG_TOP, 0.0, h))
-            let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(std.num.min(x0, x1), std.num.min(y0, y1), (x1 - x0).abs(), (y1 - y0).abs())
-                fill: ui.Color.from_rgb(0xffffff, 0.05), border_w: 1.0, border_color: ui.Color.from_rgb(0xffffff, 0.55)
-            })
+            let (hx, hy) = r.pointer(.Song)
+            let (x1, y1) = (std.num.clamp(hx, 0.0, sw), std.num.clamp(hy - SONG_TOP, 0.0, h))
+            frame(mut v, ui.Rect.new(std.num.min(x0, x1), std.num.min(y0, y1), (x1 - x0).abs(), (y1 - y0).abs()), ui.Color.from_rgb(STRONG, 0.05), ui.Color.from_rgb(STRONG, 0.6))
         }
     }
     let head = c.x_of(r.head)
-    if head >= 0.0 && head < sw { fill(mut v, head - 0.75, 0.0, 1.5, h, rgb(LIT)) }
+    if head >= 0.0 && head < sw { fill(mut v, head - 0.5, 0.0, 1.0, h, rgb(ACCENT)) }
     // How far down it is, when there is more than fits.
     let all = r.lanes_h() + ADD_H
     if all > h + 1.0 {
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(sw - 5.0, c.y / all * h, 3.0, h / all * h), fill: ui.Color.from_rgb(0xffffff, 0.22), radius: 1.5 })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(sw - 5.0, c.y / all * h, 3.0, h / all * h), fill: ui.Color.from_rgb(STRONG, 0.3) })
     }
 }
 
 /// Text being typed, with its end in view.
 fn entry(mut v: ui.View<Msg>, t: Typing, x: f32, y: f32, w: f32, h: f32, size: f32) {
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: rgb(0x0f1013), radius: 2.0, border_w: 1.0, border_color: rgb(LIT) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: rgb(WELL), border_w: 1.0, border_color: rgb(ACCENT) })
     let font = ui.Font.aligned(size, ui.FACE_REGULAR, .Left)
     let from: u64 = 0
     while from < t.text.len() && v.measure_text(t.text[from..], font) > w - 10.0 {
@@ -256,25 +240,16 @@ fn entry(mut v: ui.View<Msg>, t: Typing, x: f32, y: f32, w: f32, h: f32, size: f
         while !t.text.is_char_boundary(from) { from += 1 }
     }
     let wide = v.measure_text(t.text[from..], font)
-    if t.fresh && wide > 0.0 { fill(mut v, x + 3.0, y + 2.0, wide + 2.0, h - 4.0, rgb(0x6b5432)) }
-    fill(mut v, x + 5.0 + wide, y + 2.0, 1.0, h - 4.0, rgb(0xffffff))
-    words(mut v, t.text[from..].clone(), x + 4.0, y, w - 5.0, h, size, 0xffffff, .Left)
-}
-
-/// Volume in decibels.
-fn decibels(level: u32) -> str {
-    if level == 0 { return "-inf dB" }
-    let db = std.f32.log10(level.to_f32() / 1000.0) * 20.0
-    let tenths = (db.abs() * 10.0 + 0.5).to_u64()
-    "${if db < 0.0 && tenths > 0 { "-" } else { "" }}${tenths / 10}.${tenths % 10} dB"
+    if t.fresh && wide > 0.0 { fill(mut v, x + 3.0, y + 2.0, wide + 2.0, h - 4.0, over(WELL, ACCENT, 0.4)) }
+    fill(mut v, x + 5.0 + wide, y + 2.0, 1.0, h - 4.0, rgb(STRONG))
+    words(mut v, t.text[from..].clone(), x + 4.0, y, w - 5.0, h, size, STRONG, .Left)
 }
 
 /// How full a meter is: its lowest is 48 dB under the loudest.
 fn meter_part(x: f32) -> f32 { if x <= 0.004 { 0.0 } else { std.num.clamp(1.0 + std.f32.log10(x) * 20.0 / 48.0, 0.0, 1.0) } }
 
 fn heads_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, at: Place) {
-    fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
-    fill(mut v, 0.0, 0.0, 1.0, h, rgb(DARK))
+    fill(mut v, 0.0, 0.0, w, h, rgb(SURFACE))
     for t in r.lanes() {
         let y = r.lane_y(t) - SONG_TOP
         let lane = r.tracks[t].lane
@@ -282,55 +257,41 @@ fn heads_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, at: Place) {
         let spot: Option<Spot> = if at is .Head { track, spot } && track == t { .Some(spot) } else { .None }
         head_paint(r, mut v, t, y, w, spot)
         let grown = r.hold is .Some(b) && b.grip == .Height && b.track == t
-        if grown || at is .HeadEdge { track } && track == t { fill(mut v, 1.0, y + lane - 2.0, w - 1.0, 2.0, rgb(LIT)) }
+        fill(mut v, 0.0, y + lane - 1.0, w, 1.0, rgb(if grown || at is .HeadEdge { track } && track == t { ACCENT } else { LINE }))
     }
     let y = r.lanes_h() - r.song.y
     if y < h {
-        round(mut v, 9.0, y + 6.0, w - 18.0, ADD_H - 12.0, if at is .Add { 0x2a2d35 } else { 0x1e2025 })
-        words(mut v, "+ Add track", 9.0, y + 6.0, w - 18.0, ADD_H - 12.0, 11.0, if at is .Add { INK } else { FAINT }, .Center)
+        fill(mut v, 0.0, y, w, ADD_H - 1.0, rgb(if at is .Add { RAISED } else { PANEL }))
+        fill(mut v, 0.0, y + ADD_H - 1.0, w, 1.0, rgb(LINE))
+        words(mut v, "+ Add track", 6.0, y, w - 12.0, ADD_H - 1.0, SMALL, if at is .Add { STRONG } else { FAINT }, .Left)
     }
+    fill(mut v, 0.0, 0.0, 1.0, h, rgb(LINE))
 }
 
 fn head_paint(r: Roll, mut v: ui.View<Msg>, t: u64, y: f32, w: f32, spot: Option<Spot>) {
     let lane = r.tracks[t].lane
-    let short = lane < LANE_SHORT
-    let heard = r.level_of(t) > 0
     let mine = t == r.cur
-    fill(mut v, 1.0, y, w - 1.0, lane - 1.0, rgb(if mine { 0x2c3039 } else if spot is .Some(_) { 0x22252b } else { 0x1e2025 }))
-    fill(mut v, 1.0, y, 4.0, lane - 1.0, if heard { rgb(COLORS[t % 8]) } else { rgb(0x4a4e58) })
-    let line = if short { y + (lane - 1.0 - 18.0) * 0.5 } else { y + 9.0 }
-    if r.typing is .Some(e) && e.field == (Field.Name { track: t }) { entry(mut v, e, 10.0, line - 1.0, MUTE_X - 18.0, 20.0, 12.5) }
-    else { words(mut v, r.tracks[t].name, 14.0, line, MUTE_X - 22.0, 18.0, 12.5, if mine { 0xffffff } else { INK }, .Left) }
-    button(mut v, "M", MUTE_X, line + 1.0, r.tracks[t].mute, 0xf08f7f)
-    button(mut v, "S", SOLO_X, line + 1.0, r.tracks[t].solo, 0xe6d06a)
-    if spot is .Some(s) {
-        if s == .Mute && !r.tracks[t].mute || s == .Solo && !r.tracks[t].solo {
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(if s == .Mute { MUTE_X } else { SOLO_X }, line + 1.0, 17.0, 16.0), fill: ui.Color.from_rgb(0xffffff, 0.08), radius: 4.0 })
-        }
-        words(mut v, "x", REMOVE_X, line, 18.0, 17.0, 12.0, if s == .Remove { 0xf08f7f } else { FAINT }, .Center)
-    }
-    if !short {
+    fill(mut v, 1.0, y, w - 1.0, lane - 1.0, rgb(if mine { RAISED } else { PANEL }))
+    track_title(r, mut v, t, NAME_CELL.offset(0.0, y))
+    switch(mut v, "M", MUTE_CELL.offset(0.0, y), lit_if(r.tracks[t].mute, MUTE), spot == .Some(.Mute))
+    switch(mut v, "S", SOLO_CELL.offset(0.0, y), lit_if(r.tracks[t].solo, SOLO), spot == .Some(.Solo))
+    if spot is .Some(s) { words(mut v, "×", REMOVE_CELL.x, y + REMOVE_CELL.y, REMOVE_CELL.w, REMOVE_CELL.h, BIG, if s == .Remove { STRONG } else { FAINT }, .Center) }
+    if lane >= LANE_SHORT {
+        let c = SOUND_CELL
+        if spot == .Some(.Instrument) { fill(mut v, c.x, y + c.y, c.w, c.h, rgb(HOT)) }
+        words(mut v, label(r.tracks[t].sound.path), c.x + 5.0, y + c.y, c.w - 10.0, c.h, SMALL, if mine || spot == .Some(.Instrument) { TEXT } else { FAINT }, .Left)
         let dragged = r.hold is .Some(b) && b.grip == .Level && b.track == t
-        let second = y + 34.0
-        if spot == .Some(.Instrument) { round(mut v, 9.0, second - 1.0, SLIDER_X - 17.0, 19.0, 0x3a3f4b) }
-        words(mut v, if dragged { decibels(r.tracks[t].level) } else { label(r.tracks[t].sound.path) }, 14.0, second, SLIDER_X - 26.0, 17.0, 11.0, if dragged || spot == .Some(.Instrument) { INK } else { 0x8d929e }, .Left)
-        let mid = second + 8.5
-        round(mut v, SLIDER_X, mid - 2.5, SLIDER_W, 5.0, 0x3a3e48)
-        let part = SLIDER_W * r.tracks[t].level.to_f32() / LOUDEST
-        if part > 2.0 { round(mut v, SLIDER_X, mid - 2.5, part, 5.0, if heard { COLORS[t % 8] } else { 0x5a5f6b }) }
-        // Where the sound is left as it is.
-        fill(mut v, SLIDER_X + SLIDER_W * 1000.0 / LOUDEST, mid - 5.0, 1.0, 10.0, rgb(FAINT))
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SLIDER_X + part - 2.0, mid - 6.0, 4.0, 12.0), fill: rgb(if dragged || spot == .Some(.Level) { 0xffffff } else { INK }), radius: 2.0 })
+        level_bar(r, mut v, t, LEVEL_CELL.offset(0.0, y), dragged || spot == .Some(.Level))
     }
-    let (top, full) = (y + 5.0, lane - 11.0)
-    fill(mut v, METER_X, top, 5.0, full, rgb(DARK))
+    let (top, full) = (y + 1.0, lane - 3.0)
+    fill(mut v, METER_X, top, METER_W, full, rgb(WELL))
     let part = full * meter_part(r.meters[t])
     if part > 0.5 {
-        fill(mut v, METER_X, top + full - part, 5.0, part, rgb(0x6cc48f))
+        fill(mut v, METER_X, top + full - part, METER_W, part, rgb(LOUD))
         // The last 6 dB, and the last one.
         let (warm, hot) = (full * (1.0 - 6.0 / 48.0), full * (1.0 - 1.0 / 48.0))
-        if part > warm { fill(mut v, METER_X, top + full - part, 5.0, part - warm, rgb(0xe6d06a)) }
-        if part > hot { fill(mut v, METER_X, top + full - part, 5.0, part - hot + 1.0, rgb(0xf08f7f)) }
+        if part > warm { fill(mut v, METER_X, top + full - part, METER_W, part - warm, rgb(LOUDER)) }
+        if part > hot { fill(mut v, METER_X, top + full - part, METER_W, part - hot + 1.0, rgb(RECORD)) }
     }
 }
 

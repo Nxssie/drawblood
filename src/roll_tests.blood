@@ -87,7 +87,7 @@ test "growing the window paints the new space" {
         right = std.num.max(right, p.mark.at.right())
         bottom = std.num.max(bottom, p.mark.at.bottom())
     }
-    assert right >= 1920.0 && bottom >= 1000.0 - BAR_H - RACK_H
+    assert right >= 1920.0 && bottom >= 1000.0 - BAR_H - RACK_H - HEADER_H
 }
 
 test "Space plays and stops, Ctrl+S asks to save, and the view follows the playhead only if it was in view" {
@@ -123,27 +123,27 @@ test "the mouse draws, moves, stretches and erases, and the sound gets every cha
     let right: u32 = 1 << ui.engine.BUTTON_SHIFT
     provide { ui.WindowHost } {
         // Draws inside the third sixteenth and, without letting go, moves it one right and one down.
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 85 * 16, 126 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 73 * 16, 140 * 16)
         assert r.tracks[0].notes == [daw.song.Note { start: 480, len: 960, pitch: 84 }]
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 97 * 16, 146 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 97 * 16, 146 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 85 * 16, 160 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 85 * 16, 160 * 16)
         assert r.tracks[0].notes == [daw.song.Note { start: 720, len: 960, pitch: 83 }]
-        // It spans 92..140. Its edge stretches it by two sixteenths.
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 137 * 16, 146 * 16)
+        // It spans 80..128. Its edge stretches it by two sixteenths.
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 125 * 16, 160 * 16)
         assert r.cursor == .ResizeEW
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 137 * 16, 146 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 161 * 16, 146 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 161 * 16, 146 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 125 * 16, 160 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 149 * 16, 160 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 149 * 16, 160 * 16)
         assert r.tracks[0].notes == [daw.song.Note { start: 720, len: 1440, pitch: 83 }]
         // A new note takes the last length, and a right drag across both erases them.
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 300 * 16, 146 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 300 * 16, 146 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 288 * 16, 160 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 288 * 16, 160 * 16)
         assert r.tracks[0].notes.len() == 2 && r.tracks[0].notes[1].len == 1440
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, right, 400 * 16, 146 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 70 * 16, 146 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, right, 70 * 16, 146 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, right, 388 * 16, 160 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 58 * 16, 160 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, right, 58 * 16, 160 * 16)
         assert r.tracks[0].notes[0].len == 0 && r.tracks[0].notes[1].len == 0 && r.edit is .None
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 300 * 16, 146 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 288 * 16, 160 * 16)
         assert r.tracks[0].notes.len() == 2
     }
     // The realtime thread ends up with the same notes.
@@ -157,15 +157,15 @@ test "undo takes back whole strokes, redo puts them back, and slots stay sound" 
     let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
-    r.press(100.0, 110.0, false)
-    r.drag(160.0, 150.0, false)
-    r.drag(220.0, 190.0, false)
+    r.press(88.0, 110.0, false)
+    r.drag(148.0, 150.0, false)
+    r.drag(208.0, 190.0, false)
     r.finish()
     let first = r.tracks[0].notes[0]
-    r.press(500.0, 110.0, false)
+    r.press(488.0, 110.0, false)
     r.finish()
     // One sweep that erases nothing is not a step.
-    r.erase(700.0, 520.0)
+    r.erase(688.0, 520.0)
     r.finish()
     assert r.undo.len() == 2
     provide { ui.WindowHost } {
@@ -179,7 +179,7 @@ test "undo takes back whole strokes, redo puts them back, and slots stay sound" 
         assert r.tracks[0].notes[0] == first && r.tracks[0].free == [1u64]
     }
     // A new stroke forgets what could be redone.
-    r.press(500.0, 320.0, false)
+    r.press(488.0, 320.0, false)
     r.finish()
     assert r.redo.is_empty() && r.tracks[0].notes.len() == 2 && r.tracks[0].free.is_empty()
 }
@@ -211,8 +211,8 @@ test "what undo takes away stops sounding, and what redo brings back sounds" {
     let l = daw.song.Link.new()
     let s = daw.song.Song.new(12000, 30720)
     daw.roll.play(mut r)
-    r.press(100.0, 110.0, false)
-    r.drag(160.0, 150.0, false)
+    r.press(88.0, 110.0, false)
+    r.drag(148.0, 150.0, false)
     r.finish()
     deliver(mut r, l, mut s)
     assert !silent(mut s)
@@ -239,18 +239,18 @@ test "a box selects, and what is done to one selected note is done to all" {
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
     provide { ui.WindowHost } {
-        // Rows 80, 79 and 78 are at 196, 216 and 236. The box leaves out the last note.
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 1, 200 * 16, 180 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 1, 58 * 16, 250 * 16)
+        // Rows 80, 79 and 78 are at 210, 230 and 250. The box leaves out the last note.
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 1, 188 * 16, 194 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 1, 46 * 16, 264 * 16)
         assert r.selected() == 3
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 1, 58 * 16, 250 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 1, 46 * 16, 264 * 16)
         assert r.selected() == 3 && r.edit is .None && r.undo.len() == 1
         // Takes the middle one and moves it a sixteenth left: the first is at the edge, so none move.
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 84 * 16, 226 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 72 * 16, 226 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 72 * 16, 240 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 60 * 16, 240 * 16)
         assert r.tracks[0].notes[1] == note(480, 79)
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 96 * 16, 206 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 96 * 16, 206 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, 84 * 16, 220 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 84 * 16, 220 * 16)
         assert r.tracks[0].notes == [note(240, 81), note(720, 80), note(1200, 79), note(9600, 80)]
         // An octave down, then all of it back in two steps.
         send(mut sh, mut w, mut r, ui.engine.EV_KEY, 1, 122, 0)
@@ -287,22 +287,28 @@ test "copy, paste, repeat, nudge and delete are one step each" {
     assert r.tracks[0].notes[3] == note(4500, 79) && r.tracks[0].notes[4].len == 0
 }
 
+/// Where something of the bar is.
+priv fn seat_of(r: Roll, slot: Slot) -> ui.Rect {
+    for s in r.seats() { if s.slot == slot { return s.at } }
+    ui.Rect.new(-100.0, 0.0, 0.0, 0.0)
+}
+
 test "the tempo is dragged, spun and typed, and undo takes it back" {
     let r = plain()
     let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
-    let x = (TEMPO_X.to_i32() + 8) * 16
+    let x = (seat_of(r, .Tempo).x.to_i32() + 8) * 16
     provide { ui.WindowHost } {
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, x, 18 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, x, 16 * 16)
         send(mut sh, mut w, mut r, ui.engine.EV_SCROLL, 0, 0, 24 * 16)
         assert r.tempo == 12100
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, x, 18 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, x, 38 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, x, 38 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, x, 16 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, x, 36 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, x, 36 * 16)
         assert r.tempo == 11100 && r.typing is .None
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, x, 18 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, x, 18 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, x, 16 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, x, 16 * 16)
         assert r.typing is .Some(_)
         for ch in [57i32, 51, 44, 53, 55] { send(mut sh, mut w, mut r, ui.engine.EV_KEY, 0, ch, 0) }
         send(mut sh, mut w, mut r, ui.engine.EV_KEY, 0, 127, 0)
@@ -329,24 +335,24 @@ test "tracks are added, chosen, silenced and removed, and undo brings one back" 
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
     provide { ui.WindowHost } {
-        // The strip starts at 536; a card is 190 wide.
+        // The strip starts at 544; a card is 190 wide.
         send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 205 * 16, 560 * 16)
         send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 205 * 16, 560 * 16)
         assert r.tracks.len() == 2 && r.cur == 1
         // Its own notes, not the other track's.
-        r.press(100.0, 80.0, false)
+        r.press(88.0, 80.0, false)
         r.finish()
         assert r.tracks[1].notes.len() == 1 && r.tracks[0].notes.len() == 1
         // Solo on the first one silences the second.
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 38 * 16, 585 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 38 * 16, 585 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 30 * 16, 588 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 30 * 16, 588 * 16)
         assert r.tracks[0].solo && r.level_of(0) == 1000 && r.level_of(1) == 0
         // The cross of the second card.
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 372 * 16, 545 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 372 * 16, 545 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 371 * 16, 552 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 371 * 16, 552 * 16)
         assert !r.is_alive(1) && r.cur == 0
-        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 182 * 16, 545 * 16)
-        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 182 * 16, 545 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, 181 * 16, 552 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, 181 * 16, 552 * 16)
         assert r.is_alive(0) && !r.says.is_empty()
     }
     r.step_back(false)
@@ -361,17 +367,17 @@ test "the list of instruments asks for the one clicked" {
     let r = plain()
     r.instruments = ["/usr/lib/vst3/A.vst3", "/b/B.vst3"]
     let none = ui.Mods {}
-    // In a window of 800 by 600, whose strip of tracks starts at 536.
-    let _ = r.down(20.0, 566.0, none, false)
+    // In a window of 800 by 600, whose strip of tracks starts at 544.
+    let _ = r.down(20.0, 570.0, none, false)
     r.held = .None
     let .Some(m) = r.menu else { assert false; return }
     assert m.what == .Instrument { track: 0 } && r.lines(m.what).len() == 5
-    // Five lines of 24, up from there.
-    let _ = r.down(20.0, 536.0 - 60.0, none, false)
+    // Five lines of 20, up from there.
+    let _ = r.down(20.0, 544.0 - 50.0, none, false)
     let .Some(s) = r.swap else { assert false; return }
     assert s.path == "/b/B.vst3" && s.track == 0 && r.menu is .None && r.tracks[0].notes.is_empty()
     // Clicking away only closes it.
-    let _ = r.down(20.0, 566.0, none, false)
+    let _ = r.down(20.0, 570.0, none, false)
     r.held = .None
     let _ = r.down(400.0, 200.0, none, false)
     assert r.menu is .None && r.tracks[0].notes.is_empty() && r.held is .None

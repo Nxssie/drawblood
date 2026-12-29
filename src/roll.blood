@@ -4,12 +4,12 @@ namespace daw.roll
 
 pub const PPQ: f32 = 960.0
 pub const BAR: f32 = 3840.0
-pub const KEYS_W: f32 = 56.0
-pub const BAR_H: f32 = 36.0
+pub const KEYS_W: f32 = 44.0
+pub const BAR_H: f32 = 32.0
 /// The ruler over the notes: the grid starts at `TOP`.
 pub const TOP: f32 = 20.0
 /// The strip of tracks along the bottom.
-pub const RACK_H: f32 = 64.0
+pub const RACK_H: f32 = 56.0
 pub const PITCHES: f32 = 128.0
 
 /// What part of the roll the window shows. `x` is the tick at the left edge of the grid and `y`
@@ -83,6 +83,9 @@ pub struct Track {
     /// The name of the last preset chosen for it.
     preset: str = ""
     clips: Vec<Clip> = []
+    /// A tick of the clip the piano roll shows, and the camera it was left with: `src/title.blood`.
+    shown: u32 = 0
+    cam: Option<Camera> = .None
     /// How tall its lane is.
     lane: f32 = LANE_H
     /// The miniatures of its clips, what they were made for, and whether they are out of date.
@@ -113,6 +116,10 @@ pub struct Roll {
     tracks: Vec<Track> = [Track { name: "Track 1" }]
     cur: u64 = 0
     cam: Camera = Camera {}
+    /// It has yet to find the notes of the current track.
+    lost: bool = false
+    /// In the split layout, the piano roll shows the notes of the other tracks too.
+    others: bool = false
     /// The window's size.
     w: f32 = 800.0
     h: f32 = 600.0
@@ -147,6 +154,8 @@ pub struct Roll {
     detail: Detail = .Closed
     /// How tall the detail is in the split layout.
     detail_h: f32 = 340.0
+    /// The same when it is the instrument.
+    sound_h: f32 = SOUND_H
     /// Shows how hard the notes are played.
     velocity: bool = false
     /// The part of the window that has the mouse.
@@ -233,6 +242,7 @@ fn Roll.globals(r: Roll) -> Globals { Globals { tempo: r.tempo, loop_from: r.loo
 pub fn Roll.settle(mut r: Roll) {
     for i in 0..r.tracks.len() { r.tracks[i].cover_all() }
     r.was = r.globals()
+    r.lost = true
 }
 
 /// Moves the playhead. If it was in view it stays in view, turning the page when it leaves.
@@ -444,6 +454,7 @@ fn Roll.down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) -> Option<
     }
     let a = r.area_at(x, y)
     let p = r.place(a)
+    if a == .Bar && !right { if r.bar_msg(x - p.x, y - p.y) is .Some(m) { return .Some(m) } }
     r.held = .Some(a)
     if a != .Bar { r.browser.focus = a == .Browser }
     if a == .Song { r.on_song = true } else if a == .Notes || a == .Velocity { r.on_song = false }
@@ -493,8 +504,8 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let p = r.place(a)
                 r.area_move(a, x - p.x, y - p.y, mods)
             }
-            let over = r.held ?? r.area_at(x, y)
-            r.cursor = if r.menu is .Some(_) { .Default } else if over == .Notes { r.cursor_at(x - r.place(.Notes).x, y - r.place(.Notes).y) } else if over == .Song { r.song_cursor(x - r.place(.Song).x, y - r.place(.Song).y) } else if over == .Split { .ResizeNS } else if over == .Browser { r.browser_cursor(x, y - r.place(.Browser).y) } else { .Default }
+            let under = r.held ?? r.area_at(x, y)
+            r.cursor = if r.menu is .Some(_) { .Default } else if under == .Notes { r.cursor_at(x - r.place(.Notes).x, y - r.place(.Notes).y) } else if under == .Song { r.song_cursor(x - r.place(.Song).x, y - r.place(.Song).y) } else if under == .Split { .ResizeNS } else if under == .Browser { r.browser_cursor(x, y - r.place(.Browser).y) } else { .Default }
         }
         .Release => r.let_loose()
         .Type { ch } => r.type_in(ch)
@@ -533,6 +544,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             r.layout = if r.layout == .Full { .Split } else { .Full }
             r.view = if r.layout == .Full { .Notes } else { .Song }
             r.detail = if r.layout == .Full { .Closed } else { .Notes }
+            r.lost = true
         }
         .Quit => r.wish = .Some(.Quit)
         .Click => {

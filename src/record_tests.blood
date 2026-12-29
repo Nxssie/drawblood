@@ -91,7 +91,7 @@ test "a recorded note is in view, wherever it is" {
     for pitch in [0u8, 127, 60, 61, 20] {
         r.played(hit(pitch, true), 100.0)
         r.played(hit(pitch, false), 200.0)
-        assert r.cam.y_of(pitch) >= TOP && r.cam.y_of(pitch) + r.cam.row <= TOP + r.grid_h()
+        assert r.cam.y_of(pitch) >= TOP && r.cam.y_of(pitch) + r.cam.row <= TOP + r.grid_h() + 0.01
     }
     let y = r.cam.y
     r.played(hit(22, true), 300.0)

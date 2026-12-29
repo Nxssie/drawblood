@@ -31,6 +31,8 @@ pub enum Area {
     Mixer
     /// The line between the main part and the detail, which can be dragged.
     Split
+    /// What the piano roll shows: `src/title.blood`.
+    Title
     /// The piano roll with its ruler: `src/edit.blood` and `src/paint.blood`.
     Notes
     /// Under the notes, how hard each one is played: `src/velocity.blood`.
@@ -42,7 +44,7 @@ pub enum Area {
 }
 
 /// From top to bottom, all but the browser one under another. Never two at the same place.
-const AREAS: [Area; 9] = [.Bar, .Browser, .Song, .Mixer, .Split, .Notes, .Velocity, .Sound, .Rack]
+const AREAS: [Area; 10] = [.Bar, .Browser, .Song, .Mixer, .Split, .Title, .Notes, .Velocity, .Sound, .Rack]
 
 /// Something the window's loop has to do: `src/files.blood`.
 @derive(Copy, Eq, Show)
@@ -63,9 +65,10 @@ pub enum Wish {
     Quit
 }
 
-const SPLIT_H: f32 = 6.0
-const VELOCITY_H: f32 = 72.0
-const SOUND_H: f32 = 190.0
+const SPLIT_H: f32 = 5.0
+const VELOCITY_H: f32 = 64.0
+/// Two rows of knobs.
+const SOUND_H: f32 = 180.0
 /// No part of the split layout gets smaller than this.
 const LEAST: f32 = 150.0
 
@@ -83,7 +86,8 @@ pub fn Roll.place(r: Roll, a: Area) -> ui.Rect {
     let main: Area = if r.view == .Mixer { .Mixer } else { .Song }
     if r.layout == .Split {
         if r.detail != .Closed {
-            start = r.h - std.num.max(std.num.min(r.detail_h, r.h - BAR_H - LEAST), LEAST)
+            let tall = if r.detail == .Sound { r.sound_h } else { r.detail_h }
+            start = r.h - std.num.max(std.num.min(tall, r.h - BAR_H - LEAST), LEAST)
             end = start - SPLIT_H
         }
     } else if r.view == .Notes {
@@ -97,7 +101,9 @@ pub fn Roll.place(r: Roll, a: Area) -> ui.Rect {
     let notes = std.num.max(floor - start - sound, 0.0)
     let velocity = if r.velocity && notes > VELOCITY_H * 2.0 { VELOCITY_H } else { 0.0 }
     if a == .Velocity { return ui.Rect.new(x, floor - sound - velocity, w, velocity) }
-    if a == .Notes { return ui.Rect.new(x, start, w, notes - velocity) }
+    let header = if notes > 0.0 { HEADER_H } else { 0.0 }
+    if a == .Title { return ui.Rect.new(x, start, w, header) }
+    if a == .Notes { return ui.Rect.new(x, start + header, w, notes - velocity - header) }
     none
 }
 
@@ -108,6 +114,15 @@ pub fn Roll.area_at(r: Roll, x: f32, y: f32) -> Area {
     }
     .Bar
 }
+
+/// The pointer, from the corner of a part.
+fn Roll.pointer(r: Roll, a: Area) -> (f32, f32) {
+    let p = r.place(a)
+    (r.px - p.x, r.py - p.y)
+}
+
+/// Nothing is held or open, so what is under the pointer can light up.
+fn Roll.free(r: Roll) -> bool { r.held is .None && r.menu is .None && r.ask is .None }
 
 /// The mouse is busy with something.
 pub fn Roll.busy(r: Roll) -> bool { r.held is .Some(_) || r.edit is .Some(_) || r.grab is .Some(_) || r.hold is .Some(_) }
@@ -154,6 +169,7 @@ fn Roll.area_down(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods, right: bo
         .Song => r.song_down(x, y, mods, right)
         .Mixer => r.mixer_down(x, y, mods, right)
         .Split => {}
+        .Title => if !right { r.title_down(x, y) }
         .Notes => if right { r.erase(x, y) } else { r.notes_down(x, y, mods) }
         .Velocity => r.velocity_down(x, y, mods, right)
         .Sound => r.sound_down(x, y, mods, right)
@@ -168,10 +184,12 @@ fn Roll.area_move(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods) {
         .Song => r.song_move(x, y, mods)
         .Mixer => r.mixer_move(x, y, mods)
         .Split => {
-            r.detail_h = std.num.clamp(r.h - r.py - SPLIT_H * 0.5, LEAST, std.num.max(r.h - BAR_H - LEAST, LEAST))
+            let tall = std.num.clamp(r.h - r.py - SPLIT_H * 0.5, LEAST, std.num.max(r.h - BAR_H - LEAST, LEAST))
+            if r.detail == .Sound { r.sound_h = tall } else { r.detail_h = tall }
             let h = r.grid_h()
             r.cam.fit(h)
         }
+        .Title => {}
         .Notes => if r.knob is .Some(_) { r.turn(x, y, mods.opt) } else { r.drag(x, y, mods.opt) }
         .Velocity => r.velocity_move(x, y, mods)
         .Sound => r.sound_move(x, y, mods)
@@ -186,19 +204,24 @@ fn Roll.area_up(mut r: Roll, a: Area) {
         .Mixer => r.mixer_up()
         .Velocity => r.velocity_up()
         .Sound => r.sound_up()
-        .Bar | .Rack | .Notes => r.let_go()
-        .Split => {}
+        .Notes => {
+            // A note drawn in another clip, or outside them all, makes that one the clip shown.
+            if r.edit is .Some(e) && e.tool is .Move | .Stretch { r.tracks[r.cur].shown = r.tracks[r.cur].notes[e.slot].start }
+            r.let_go()
+        }
+        .Bar | .Rack => r.let_go()
+        .Split | .Title => {}
     }
 }
 
 fn Roll.area_wheel(mut r: Roll, a: Area, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
     match a {
-        .Bar => r.spin(x, dy, mods.opt)
+        .Bar => r.spin(x, y, dy, mods.opt)
         .Browser => r.browser_wheel(x, y, dx, dy, mods)
         .Rack => r.rack_spin(x, y, dy)
         .Song => r.song_wheel(x, y, dx, dy, mods)
         .Mixer => r.mixer_wheel(x, y, dx, dy, mods)
-        .Split => {}
+        .Split | .Title => {}
         .Notes => r.notes_wheel(x, y, dx, dy, mods)
         .Velocity => r.velocity_wheel(x, y, dx, dy, mods)
         .Sound => r.sound_wheel(x, y, dx, dy, mods)
@@ -208,11 +231,12 @@ fn Roll.area_wheel(mut r: Roll, a: Area, x: f32, y: f32, dx: f32, dy: f32, mods:
 /// `w` and `h` are the size of the part, whose corner is at 0, 0. What sticks out is cut.
 fn area_paint(r: Roll, mut v: ui.View<Msg>, a: Area, w: f32, h: f32) {
     match a {
-        .Bar => bar_paint(r, mut v, w)
+        .Bar => bar_paint(r, mut v, w, h)
         .Browser => browser_paint(r, mut v, w, h)
         .Song => song_paint(r, mut v, w, h)
         .Mixer => mixer_paint(r, mut v, w, h)
-        .Split => fill(mut v, 0.0, 0.0, w, h, rgb(if r.held == .Some(.Split) { LIT } else { 0x101114 }))
+        .Split => fill(mut v, 0.0, 0.0, w, h, rgb(if r.held == .Some(.Split) { ACCENT } else if r.free() && r.area_at(r.px, r.py) == .Split { HOT } else { LINE }))
+        .Title => title_paint(r, mut v, w, h)
         .Notes => notes_paint(r, mut v, w, h)
         .Velocity => velocity_paint(r, mut v, w, h)
         .Sound => sound_paint(r, mut v, w, h)

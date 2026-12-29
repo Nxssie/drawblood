@@ -106,7 +106,7 @@ fn Roll.look_back(mut r: Roll, looks: Vec<Look>) -> Vec<Look> {
         r.tracks[l.track].name = l.name.clone()
         r.tracks[l.track].clips = l.clips.clone()
         r.tracks[l.track].stale = true
-        if r.is_alive(l.track) { r.cur = l.track }
+        if r.is_alive(l.track) { r.go(l.track) }
     }
     std.mem.take(mut r.looks)
 }

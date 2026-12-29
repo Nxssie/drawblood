@@ -1,60 +1,62 @@
 /// The tracks side by side: volume, pan, what they send to the effects, and how loud they are.
-/// On the right, always in view, the master and the two effects.
+/// After the last one, and always in view, the master and the two effects.
 namespace daw.roll
 
-pub const STRIP_W: f32 = 88.0
-const MASTER_W: f32 = 96.0
-const EFFECTS_W: f32 = 176.0
+pub const STRIP_W: f32 = 76.0
+const MASTER_W: f32 = 76.0
+const EFFECTS_W: f32 = 152.0
 /// The button that adds a track, after the last one.
-const MORE_W: f32 = 36.0
+const MORE_W: f32 = 24.0
 /// Where the bar that scrolls is, when there is one.
 const SLIDER_H: f32 = 10.0
 const EFFECTS: [str; 6] = ["Size", "Damp", "Level", "Time", "Repeat", "Level"]
-/// The reverb and the delay each have their own, wherever they show.
-const EFFECT_COLORS: [u32; 2] = [0x7fb4f0, 0xf0a37f]
 
 /// Where everything is in a strip. What does not fit has no height.
 @derive(Copy)
-struct Strip { card: ui.Rect, sound: ui.Rect, reverb: ui.Rect, delay: ui.Rect, pan: ui.Rect, size: f32, fader: ui.Rect, says: ui.Rect, mute: ui.Rect, solo: ui.Rect }
+struct Strip { card: ui.Rect, title: ui.Rect, sound: ui.Rect, reverb: ui.Rect, delay: ui.Rect, pan: ui.Rect, size: f32, fader: ui.Rect, says: ui.Rect, mute: ui.Rect, solo: ui.Rect }
 
-/// A strip from `x`, in a mixer `h` tall.
+/// A strip from `x`, in a mixer `h` tall. Its last point is the line before the next one.
 fn Strip.at(x: f32, w: f32, h: f32) -> Strip {
-    let card = ui.Rect.new(x + 2.0, 4.0, w - 4.0, h - 4.0 - SLIDER_H)
+    let card = ui.Rect.new(x, 0.0, w - 1.0, h - SLIDER_H)
     let none = ui.Rect.new(x, 0.0, 0.0, 0.0)
-    let s = Strip { card, sound: none, reverb: none, delay: none, pan: none, size: 30.0, fader: none, says: none, mute: none, solo: none }
-    let y = card.y + 26.0
+    let s = Strip { card, title: ui.Rect.new(x, 0.0, w - 1.0, TITLE_H), sound: none, reverb: none, delay: none, pan: none, size: 26.0, fader: none, says: none, mute: none, solo: none }
+    let y = TITLE_H + 2.0
     if card.h >= 200.0 {
-        s.sound = ui.Rect.new(card.x + 4.0, y, card.w - 8.0, 18.0)
-        y += 24.0
+        s.sound = ui.Rect.new(card.x, TITLE_H, card.w, 17.0)
+        y += 18.0
     }
-    if card.h >= 420.0 {
-        let half = (card.w - 4.0) * 0.5
-        s.reverb = ui.Rect.new(card.x + 2.0, y, half, 46.0)
-        s.delay = ui.Rect.new(card.x + 2.0 + half, y, half, 46.0)
-        s.pan = ui.Rect.new(card.x + half * 0.5 + 2.0, y + 50.0, half, 46.0)
-        y += 104.0
+    if card.h >= 380.0 {
+        let half = card.w * 0.5
+        s.reverb = ui.Rect.new(card.x, y, half, 40.0)
+        s.delay = ui.Rect.new(card.x + half, y, half, 40.0)
+        s.pan = ui.Rect.new(card.x + half * 0.5, y + 42.0, half, 40.0)
+        y += 88.0
     } else if card.h >= 170.0 {
-        let third = (card.w - 2.0) / 3.0
-        s.size = 24.0
-        s.reverb = ui.Rect.new(card.x + 1.0, y, third, 38.0)
-        s.delay = ui.Rect.new(card.x + 1.0 + third, y, third, 38.0)
-        s.pan = ui.Rect.new(card.x + 1.0 + third * 2.0, y, third, 38.0)
-        y += 44.0
+        let third = card.w / 3.0
+        s.size = 22.0
+        s.reverb = ui.Rect.new(card.x, y, third, 36.0)
+        s.delay = ui.Rect.new(card.x + third, y, third, 36.0)
+        s.pan = ui.Rect.new(card.x + third * 2.0, y, third, 36.0)
+        y += 40.0
     }
-    let foot = card.bottom() - 25.0
-    let half = (card.w - 16.0) * 0.5
-    s.mute = ui.Rect.new(card.x + 6.0, foot, half, 19.0)
-    s.solo = ui.Rect.new(card.x + 10.0 + half, foot, half, 19.0)
-    s.says = ui.Rect.new(card.x + 4.0, foot - 21.0, card.w - 8.0, 17.0)
-    s.fader = ui.Rect.new(card.x, y, card.w, std.num.max(s.says.y - y - 4.0, 0.0))
+    let foot = card.bottom() - 18.0
+    let half = (card.w - 9.0) * 0.5
+    s.mute = ui.Rect.new(card.x + 4.0, foot, half, 15.0)
+    s.solo = ui.Rect.new(card.x + 5.0 + half, foot, half, 15.0)
+    s.says = ui.Rect.new(card.x + 4.0, foot - 18.0, card.w - 8.0, 15.0)
+    s.fader = ui.Rect.new(card.x, y, card.w, std.num.max(s.says.y - y - 3.0, 0.0))
     s
 }
 
 /// The way of the cap: its ends leave half a cap.
 fn Strip.way(s: Strip) -> f32 { std.num.max(s.fader.h - 16.0, 1.0) }
 
-/// How much of the mixer the tracks get. A narrow window leaves the effects out.
-fn Roll.strips_w(r: Roll) -> f32 { std.num.max(r.parts_w() - MASTER_W - if r.parts_w() >= 640.0 { EFFECTS_W } else { 0.0 }, 0.0) }
+/// How much of the mixer the tracks get: what they need, if there is room for the master and the
+/// effects too. A narrow window leaves the effects out.
+fn Roll.strips_w(r: Roll) -> f32 {
+    let w = r.place(.Mixer).w
+    std.num.clamp(w - MASTER_W - if w >= 640.0 { EFFECTS_W } else { 0.0 }, 0.0, r.strips_all())
+}
 fn Roll.strips_all(r: Roll) -> f32 { r.cards().0.to_f32() * STRIP_W + MORE_W }
 fn Roll.strips_from(r: Roll) -> f32 { std.num.clamp(r.mixer_x, 0.0, std.num.max(r.strips_all() - r.strips_w(), 0.0)) }
 
@@ -75,12 +77,12 @@ fn Roll.reveal(mut r: Roll, i: u64) {
 /// The knobs of the effects: which cell each one has.
 fn effect_cell(i: u64, x: f32, h: f32) -> ui.Rect {
     let card = effect_card(i / 3, x, h)
-    let w = (card.w - 8.0) / 3.0
-    ui.Rect.new(card.x + 4.0 + (i % 3).to_f32() * w, card.y + 22.0, w, card.h - 24.0)
+    let w = card.w / 3.0
+    ui.Rect.new(card.x + (i % 3).to_f32() * w, card.y + TITLE_H + 3.0, w, card.h - TITLE_H - 4.0)
 }
 fn effect_card(k: u64, x: f32, h: f32) -> ui.Rect {
-    let tall = std.num.clamp((h - 12.0 - SLIDER_H) * 0.5, 52.0, 92.0)
-    ui.Rect.new(x + 2.0, 4.0 + k.to_f32() * (tall + 4.0), EFFECTS_W - 6.0, tall)
+    let tall = std.num.clamp((h - SLIDER_H) * 0.5, 50.0, 62.0)
+    ui.Rect.new(x, k.to_f32() * tall, EFFECTS_W - 1.0, tall)
 }
 
 /// What is at a point of the mixer.
@@ -122,10 +124,13 @@ fn Roll.mixer_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
     if right { return }
     match r.mixer_at(x, y) {
         .Nothing => {}
-        .Strip { track } => r.focus(track)
+        .Strip { track } => {
+            r.focus(track)
+            if r.clicks == 2 { r.rename_track(track) }
+        }
         .Instrument { track } => {
             r.focus(track)
-            r.open_menu(.Instrument { track }, r.place(.Mixer).x + r.strip_x(track) + 2.0, r.place(.Mixer).y + Strip.at(0.0, STRIP_W, r.place(.Mixer).h).sound.bottom() + 2.0)
+            r.open_menu(.Instrument { track }, r.place(.Mixer).x + r.strip_x(track), r.place(.Mixer).y + Strip.at(0.0, STRIP_W, r.place(.Mixer).h).sound.bottom())
         }
         .Mute { track } => {
             r.focus(track)
@@ -185,83 +190,92 @@ fn strip_paint(r: Roll, mut v: ui.View<Msg>, mut out: Vec<Dial>, i: u64, h: f32,
     let s = Strip.at(r.strip_x(i), STRIP_W, h)
     let c = s.card
     let mine = i == r.cur
-    let heard = r.level_of(i) > 0
-    let color = if heard { COLORS[i % 8] } else { 0x565b67 }
-    round(mut v, c.x, c.y, c.w, c.h, if mine { 0x2a2d35 } else { 0x1e2025 })
-    round(mut v, c.x, c.y, c.w, 5.0, color)
-    words(mut v, r.tracks[i].name, c.x + 6.0, c.y + 7.0, c.w - 12.0, 18.0, 12.0, if mine { 0xffffff } else { INK }, .Left)
+    fill(mut v, c.x, 0.0, c.w, h, rgb(if mine { RAISED } else { PANEL }))
+    fill(mut v, c.right(), 0.0, 1.0, h, rgb(LINE))
+    track_title(r, mut v, i, s.title)
+    let free = r.free()
     if s.sound.h > 0.0 {
-        if r.held is .None && r.menu is .None && s.sound.contains(px, py) { round(mut v, s.sound.x, s.sound.y, s.sound.w, s.sound.h, 0x3a3e48) }
-        words(mut v, label(r.tracks[i].sound.path), c.x + 6.0, s.sound.y, c.w - 12.0, s.sound.h, 10.0, FAINT, .Left)
+        let hot = free && s.sound.contains(px, py)
+        if hot { fill(mut v, s.sound.x, s.sound.y, s.sound.w, s.sound.h, rgb(HOT)) }
+        words(mut v, label(r.tracks[i].sound.path), c.x + 5.0, s.sound.y, c.w - 8.0, s.sound.h, SMALL, if hot || mine { TEXT } else { FAINT }, .Left)
     }
     if s.pan.h > 0.0 {
         let (rev, del, pan): (Aim, Aim, Aim) = (.Reverb { track: i }, .Delay { track: i }, .Pan { track: i })
-        knob(r, mut v, mut out, rev, "Rev", s.reverb, s.size, EFFECT_COLORS[0], r.shows(rev, s.reverb, px, py))
-        knob(r, mut v, mut out, del, "Dly", s.delay, s.size, EFFECT_COLORS[1], r.shows(del, s.delay, px, py))
-        knob(r, mut v, mut out, pan, "Pan", s.pan, s.size, INK, r.shows(pan, s.pan, px, py))
+        knob(r, mut v, mut out, rev, "Rev", s.reverb, s.size, r.shows(rev, s.reverb, px, py))
+        knob(r, mut v, mut out, del, "Dly", s.delay, s.size, r.shows(del, s.delay, px, py))
+        knob(r, mut v, mut out, pan, "Pan", s.pan, s.size, r.shows(pan, s.pan, px, py))
+        fill(mut v, c.x, s.fader.y - 3.0, c.w, 1.0, rgb(LINE))
     }
-    level_paint(r, mut v, s, .Level { track: i }, r.meters[i], r.peaks[i], color, px, py)
-    switch(mut v, "M", s.mute, r.tracks[i].mute, 0xf08f7f)
-    switch(mut v, "S", s.solo, r.tracks[i].solo, 0xe6d06a)
+    level_paint(r, mut v, s, .Level { track: i }, r.meters[i], r.peaks[i], px, py)
+    switch(mut v, "M", s.mute, lit_if(r.tracks[i].mute, MUTE), free && s.mute.contains(px, py))
+    switch(mut v, "S", s.solo, lit_if(r.tracks[i].solo, SOLO), free && s.solo.contains(px, py))
 }
 
 /// The fader with its scale and its meter, and what it says under them.
-fn level_paint(r: Roll, mut v: ui.View<Msg>, s: Strip, a: Aim, level: f32, peak: f32, color: u32, px: f32, py: f32) {
+fn level_paint(r: Roll, mut v: ui.View<Msg>, s: Strip, a: Aim, level: f32, peak: f32, px: f32, py: f32) {
     let (x, y, h) = (s.fader.x, s.fader.y + 8.0, s.way())
     let shows = r.shows(a, s.fader, px, py) || r.shows(a, s.says, px, py)
     if s.fader.h > 30.0 {
-        scale(mut v, x + 2.0, y, s.fader.w - 10.0, h)
-        fader(mut v, x + 42.0, y, h, r.aim_at(a), color, shows)
-        meter(mut v, x + s.fader.w - 20.0, y, 10.0, h, level, peak)
+        scale(mut v, x + 2.0, y, s.fader.w - 20.0, h)
+        fader(mut v, x + 34.0, y, h, r.aim_at(a), shows)
+        meter(mut v, x + s.fader.w - 20.0, y, 12.0, h, level, peak)
     }
-    round(mut v, s.says.x, s.says.y, s.says.w, s.says.h, 0x101114)
-    words(mut v, r.aim_text(a), s.says.x, s.says.y, s.says.w, s.says.h, 11.0, if shows { 0xffffff } else { INK }, .Center)
+    fill(mut v, s.says.x, s.says.y, s.says.w, s.says.h, rgb(WELL))
+    words(mut v, r.aim_text(a), s.says.x, s.says.y, s.says.w, s.says.h, SMALL, if shows { STRONG } else { TEXT }, .Center)
 }
 
 fn strips_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, px: f32, py: f32) {
     let out: Vec<Dial> = []
+    fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
     for i in 0..r.tracks.len() {
         if !r.is_alive(i) { continue }
         let x = r.strip_x(i)
         if x + STRIP_W > 0.0 && x < w { strip_paint(r, mut v, mut out, i, h, px, py) }
     }
     let all = r.strips_all()
-    let more = Strip.at(all - r.strips_from() - MORE_W, MORE_W, h).card
-    round(mut v, more.x, more.y, more.w, more.h, if r.held is .None && more.contains(px, py) { 0x2a2d35 } else { 0x1e2025 })
-    words(mut v, "+", more.x, more.y, more.w, more.h, 18.0, FAINT, .Center)
+    let more = ui.Rect.new(all - r.strips_from() - MORE_W, 0.0, MORE_W - 1.0, h)
+    let hot = r.free() && more.contains(px, py)
+    if hot { fill(mut v, more.x, more.y, more.w, more.h, rgb(RAISED)) }
+    fill(mut v, more.right(), 0.0, 1.0, h, rgb(LINE))
+    words(mut v, "+", more.x, 0.0, more.w, TITLE_H, 14.0, if hot { STRONG } else { FAINT }, .Center)
     if all > w {
         let (from, part) = (r.strips_from() / all * w, w / all * w)
-        round(mut v, from + 2.0, h - 8.0, part - 4.0, 5.0, if r.sliding { 0x7d828e } else { 0x3a3e48 })
+        fill(mut v, 0.0, h - SLIDER_H, w, SLIDER_H, rgb(LINE))
+        fill(mut v, from, h - SLIDER_H + 1.0, part, SLIDER_H - 2.0, rgb(if r.sliding { SILENT } else { HOT }))
     }
     dials(mut v, out, w, h)
 }
 
+/// The master is one more strip, with nothing to send.
 fn master_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, px: f32, py: f32) {
     let out: Vec<Dial> = []
-    fill(mut v, 0.0, 0.0, 1.0, h, rgb(LINE))
+    fill(mut v, 0.0, 0.0, w, h, rgb(SURFACE))
     let s = Strip.at(0.0, MASTER_W, h)
-    round(mut v, s.card.x, s.card.y, s.card.w, s.card.h, 0x24262c)
-    round(mut v, s.card.x, s.card.y, s.card.w, 5.0, INK)
-    words(mut v, "Master", s.card.x + 6.0, s.card.y + 7.0, s.card.w - 12.0, 18.0, 12.0, INK, .Left)
-    level_paint(r, mut v, s, .Master, r.meters[16], r.peaks[16], INK, px, py)
+    fill(mut v, 0.0, 0.0, s.card.w, h, rgb(PANEL))
+    fill(mut v, s.card.right(), 0.0, 1.0, h, rgb(LINE))
+    title(mut v, "Master", 0.0, 0.0, s.title.w, s.title.h, FAINT)
+    if s.pan.h > 0.0 { fill(mut v, 0.0, s.fader.y - 3.0, s.card.w, 1.0, rgb(LINE)) }
+    level_paint(r, mut v, s, .Master, r.meters[daw.song.MAX_TRACKS], r.peaks[daw.song.MAX_TRACKS], px, py)
     if w > MASTER_W {
         for k in 0..2u64 {
             let c = effect_card(k, MASTER_W, h)
-            round(mut v, c.x, c.y, c.w, c.h, 0x1e2025)
-            words(mut v, if k == 0 { "Reverb" } else { "Delay" }, c.x + 8.0, c.y + 3.0, c.w - 16.0, 16.0, 11.0, EFFECT_COLORS[k], .Left)
+            fill(mut v, c.x, c.y, c.w, c.h, rgb(PANEL))
+            fill(mut v, c.x, c.y, c.w, TITLE_H, rgb(RAISED))
+            words(mut v, if k == 0 { "Reverb" } else { "Delay" }, c.x + 5.0, c.y, c.w - 10.0, TITLE_H, BIG, TEXT, .Left)
+            fill(mut v, c.x, c.bottom() - 1.0, c.w, 1.0, rgb(LINE))
+            fill(mut v, c.right(), c.y, 1.0, c.h, rgb(LINE))
         }
         for i in 0..EFFECTS.len {
             let cell = effect_cell(i, MASTER_W, h)
             let a: Aim = .Effect { index: i }
-            knob(r, mut v, mut out, a, EFFECTS[i], cell, std.num.clamp(cell.h - 15.0, 14.0, 34.0), EFFECT_COLORS[i / 3], r.shows(a, cell, px, py))
+            knob(r, mut v, mut out, a, EFFECTS[i], cell, std.num.clamp(cell.h - 13.0, 14.0, 28.0), r.shows(a, cell, px, py))
         }
     }
     dials(mut v, out, w, h)
 }
 
 fn mixer_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
-    fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
-    let (px, py) = (r.px - r.place(.Mixer).x, r.py - r.place(.Mixer).y)
+    let (px, py) = r.pointer(.Mixer)
     let left = r.strips_w()
     let cut = v.style(ui.Style { clip_children: true })
     v.row("mixer", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>

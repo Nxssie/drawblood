@@ -27,8 +27,8 @@ pub struct Scale { per_tick: f32 = 0.0, h: f32 = 0.0, dense: f32 = 0.0 }
 
 /// A clip wider than this is painted note by note.
 const WIDEST: f32 = 16384.0
-/// The dashes a whole frame can have, more or less.
-const DASHES: f32 = 4500.0
+/// The dashes a whole frame can have, more or less. A wide window gets more.
+const DASHES: f32 = 2700.0
 /// Fewer pitches than this do not fill the height.
 const RANGE: u32 = 12
 
@@ -73,8 +73,14 @@ fn dashes(m: Mini, bits: Vec<u64>, at: u64, cols: u64, gap: u64, most: u64) -> O
         while a < cols {
             let b = next_bit(bits, base, a, cols, false)
             let next = next_bit(bits, base, b, cols, true)
-            while next < cols && next - b <= gap {
-                b = next_bit(bits, base, next, cols, false)
+            let last = a
+            while next < cols {
+                let end = next_bit(bits, base, next, cols, false)
+                // A row of dots is a line at any gap: it is what drums are full of.
+                let dots = next - b <= 2 && b - last <= 3 && end - next <= 3
+                if next - b > gap && !dots { break }
+                last = next
+                b = end
                 next = next_bit(bits, base, b, cols, true)
             }
             if out.len() >= most { return .None }

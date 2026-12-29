@@ -6,9 +6,9 @@ namespace daw.roll
 @derive(Eq)
 pub struct Ask { title: str, text: str, buttons: Vec<str> }
 
-pub const ASK_W: f32 = 460.0
-pub const ASK_H: f32 = 142.0
-const ASK_BUTTON_H: f32 = 28.0
+pub const ASK_W: f32 = 420.0
+pub const ASK_H: f32 = 112.0
+const ASK_BUTTON_H: f32 = 22.0
 
 /// Puts a question. Whatever the mouse was doing ends here.
 pub fn Roll.put_ask(mut r: Roll, move a: Ask) {
@@ -28,19 +28,19 @@ fn Roll.ask_place(r: Roll) -> ui.Rect {
 /// Where button `i` is in the window: the first is the last on the right.
 pub fn Roll.ask_button(r: Roll, i: u64) -> ui.Rect {
     let p = r.ask_place()
-    let x = p.x + p.w - 16.0
+    let x = p.x + p.w - 12.0
     if r.ask is .Some(a) {
         for k in 0..=i {
             let w = button_w(a.buttons[k])
             x -= w
-            if k == i { return ui.Rect.new(x, p.y + p.h - 16.0 - ASK_BUTTON_H, w, ASK_BUTTON_H) }
-            x -= 8.0
+            if k == i { return ui.Rect.new(x, p.y + p.h - 12.0 - ASK_BUTTON_H, w, ASK_BUTTON_H) }
+            x -= 6.0
         }
     }
     p
 }
 
-priv fn button_w(s: str) -> f32 { std.num.max(s.len().to_f32() * 7.0 + 28.0, 76.0) }
+priv fn button_w(s: str) -> f32 { std.num.max(s.len().to_f32() * 6.0 + 24.0, 72.0) }
 
 priv fn inside(p: ui.Rect, x: f32, y: f32) -> bool { x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h }
 
@@ -65,15 +65,18 @@ fn Roll.ask_hear(mut r: Roll, msg: Msg) {
 }
 
 fn ask_paint(r: Roll, mut v: ui.View<Msg>, a: Ask) {
-    fill(mut v, 0.0, 0.0, r.w, r.h, ui.Color.from_rgb(0x0c0d10, 0.6))
+    fill(mut v, 0.0, 0.0, r.w, r.h, ui.Color.from_rgb(DARK, 0.5))
     let p = r.ask_place()
-    let _ = v.paint_rect(ui.PaintRect { at: p, fill: rgb(0x2a2d35), radius: 8.0, border_w: 1.0, border_color: rgb(0x4a505e) })
-    words(mut v, a.title, p.x + 20.0, p.y + 16.0, p.w - 40.0, 24.0, 16.0, 0xffffff, .Left)
-    words(mut v, a.text, p.x + 20.0, p.y + 46.0, p.w - 40.0, 20.0, 12.0, INK, .Left)
+    frame(mut v, p, rgb(PANEL), rgb(DARK))
+    fill(mut v, p.x + 1.0, p.y + 1.0, p.w - 2.0, 23.0, rgb(RAISED))
+    fill(mut v, p.x + 1.0, p.y + 24.0, p.w - 2.0, 1.0, rgb(LINE))
+    words(mut v, a.title, p.x + 12.0, p.y + 1.0, p.w - 24.0, 23.0, 12.0, STRONG, .Left)
+    words(mut v, a.text, p.x + 12.0, p.y + 38.0, p.w - 24.0, 18.0, BIG, TEXT, .Left)
     for i in 0..a.buttons.len() {
         let b = r.ask_button(i)
-        let over = inside(b, r.px, r.py)
-        round(mut v, b.x, b.y, b.w, b.h, if i == 0 { if over { 0xffc478 } else { LIT } } else if over { 0x4a505e } else { 0x3a3f4b })
-        words(mut v, a.buttons[i], b.x, b.y, b.w, b.h, 13.0, if i == 0 { PANEL } else { INK }, .Center)
+        let hot = inside(b, r.px, r.py)
+        let first = i == 0
+        let _ = v.paint_rect(ui.PaintRect { at: b, fill: if first { over(ACCENT, STRONG, if hot { 0.25 } else { 0.0 }) } else { rgb(if hot { HOT } else { SURFACE }) }, radius: RADIUS })
+        words(mut v, a.buttons[i], b.x, b.y, b.w, b.h, BIG, if first { DARK } else { TEXT }, .Center)
     }
 }

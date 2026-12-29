@@ -15,8 +15,8 @@ pub enum Menus {
 @derive(Copy)
 pub struct Menu { what: Menus, x: f32, y: f32, skip: u64 = 0 }
 
-pub const MENU_W: f32 = 240.0
-pub const ITEM_H: f32 = 24.0
+pub const MENU_W: f32 = 220.0
+pub const ITEM_H: f32 = 20.0
 
 /// The list under "File".
 const FILES: [(str, Msg); 10] = [
@@ -101,17 +101,21 @@ fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
 
 fn menu_paint(r: Roll, mut v: ui.View<Msg>, m: Menu) {
     let (p, show) = r.menu_place(m)
-    let _ = v.paint_rect(ui.PaintRect { at: p, fill: rgb(0x2a2d35), radius: 5.0, border_w: 1.0, border_color: rgb(0x4a505e) })
+    frame(mut v, ui.Rect.new(p.x - 1.0, p.y - 1.0, p.w + 2.0, p.h + 2.0), rgb(PANEL), rgb(WELL))
     let all = r.lines(m.what)
     for k in 0..show {
         let i = m.skip + k
         let y = p.y + k.to_f32() * ITEM_H
-        if r.line_at(m, r.px, r.py) == .Some(i) { round(mut v, p.x + 2.0, y + 1.0, p.w - 4.0, ITEM_H - 2.0, 0x3f4552) }
+        let hot = r.line_at(m, r.px, r.py) == .Some(i)
+        if hot { fill(mut v, p.x, y, p.w, ITEM_H, rgb(HOT)) }
         // The songs opened lately, apart from the rest.
-        if m.what is .Files && i == FILES.len { fill(mut v, p.x + 8.0, y, p.w - 16.0, 1.0, rgb(0x4a505e)) }
-        // What comes after three spaces is a key or a folder.
-        let part = std.text.split(all[i].0, "   ")
-        words(mut v, part[0], p.x + 10.0, y, p.w - if part.len() > 1 { 100.0 } else { 20.0 }, ITEM_H, 12.0, if all[i].1 { LIT } else { INK }, .Left)
-        if part.len() > 1 { words(mut v, part[1], p.x + p.w - 90.0, y, 80.0, ITEM_H, 11.0, FAINT, .Right) }
+        if m.what is .Files && i == FILES.len { fill(mut v, p.x, y, p.w, 1.0, rgb(LINE)) }
+        // What is chosen now has a mark of its own.
+        if all[i].1 { fill(mut v, p.x, y, 3.0, ITEM_H, rgb(ACCENT)) }
+        // After three spaces, the keys that do the same or the folder it is in.
+        let parts = std.text.split(all[i].0, "   ")
+        let keys = if parts.len() > 1 { 78.0f32 } else { 0.0 }
+        words(mut v, parts[0], p.x + 10.0, y, p.w - 20.0 - keys, ITEM_H, BIG, if hot || all[i].1 { STRONG } else { TEXT }, .Left)
+        if keys > 0.0 { words(mut v, parts[1], p.x + p.w - 10.0 - keys, y, keys, ITEM_H, SMALL, if hot { TEXT } else { FAINT }, .Right) }
     }
 }
