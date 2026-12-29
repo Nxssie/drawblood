@@ -1,0 +1,51 @@
+/// What a control's 0 to 1000 means, and how a musician reads it.
+namespace daw.knob
+
+/// From 0 to 1.
+@budget(max_heap_allocs: 0)
+pub fn part(v: u32) -> f32 { std.num.min(v, 1000).to_f32() / 1000.0 }
+
+/// A volume: 500 leaves the sound as it is and 1000 is 12 dB more.
+@budget(max_heap_allocs: 0)
+pub fn gain(v: u32) -> f32 { part(v) * part(v) * 4.0 }
+
+/// Semitones, 40 steps each: 500 is none.
+@budget(max_heap_allocs: 0)
+pub fn semis(v: u32) -> f32 { (part(v) * 1000.0 - 500.0) / 40.0 }
+
+/// From `low` to `high` in equal ratios.
+@budget(max_heap_allocs: 0)
+pub fn between(v: u32, low: f32, high: f32) -> f32 { low * audio.fast_exp2(std.f32.log2(high / low) * part(v)) }
+
+/// How many times longer: 500 is once, and the ends a quarter and four times.
+@budget(max_heap_allocs: 0)
+pub fn stretch(v: u32) -> f32 { between(v, 0.25, 4.0) }
+
+pub fn percent(x: f32) -> str { "${(x * 100.0 + 0.5).to_u32()}%" }
+
+pub fn gain_text(v: u32) -> str {
+    if v == 0 { return "Off" }
+    let db = audio.lin_to_db(gain(v).to_f64())
+    if db.abs() < 0.05 { "0 dB" } else { "${if db > 0.0 { "+" } else { "" }}${audio.fmt_fixed(db, 1)} dB" }
+}
+
+pub fn semis_text(v: u32) -> str {
+    let x = semis(v)
+    let whole = std.f32.floor(x + 0.5)
+    let sign = if x > 0.0 { "+" } else { "" }
+    if (x - whole).abs() < 0.01 { "$sign${whole.to_i32()} st" } else { "$sign${audio.fmt_fixed(x, 2)} st" }
+}
+
+pub fn time_text(ms: f32) -> str {
+    if ms >= 1000.0 { "${audio.fmt_fixed(ms / 1000.0, 1)} s" }
+    else if ms < 10.0 { "${audio.fmt_fixed(ms, 1)} ms" }
+    else { "${(ms + 0.5).to_u32()} ms" }
+}
+
+pub fn hz_text(hz: f32) -> str { if hz >= 1000.0 { "${audio.fmt_fixed(hz / 1000.0, 1)} kHz" } else { "${(hz + 0.5).to_u32()} Hz" } }
+
+/// Middle C, 60, is C3.
+pub fn note_text(pitch: u32) -> str {
+    let names: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    "${names[pitch.to_u64() % 12]}${pitch.to_i32() / 12 - 2}"
+}
