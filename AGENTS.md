@@ -75,7 +75,7 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 
 ## Entorno (2026-12-28)
 
-- Blood 0.0.25, Clang 23.1.7, PipeWire 1.6.12 con cabeceras de desarrollo.
+- Blood 0.0.26, Clang 23.1.7, PipeWire 1.6.12 con cabeceras de desarrollo.
 - Están las dependencias de Wayland, XCB, xkbcommon, FreeType, HarfBuzz y Fontconfig.
 - `wgpu-native` 29.0.1.1 instalado desde AUR en `/usr`. El wrapper de Clang del README de `pkg/ui` no vale para un proyecto externo.
 - Si se instala una cabecera que `pkg/ui` detecta con `__has_include`, Blood puede reutilizar el `.o` viejo: borra `k2-objects` de este proyecto en `~/.cache/blood/v1/ws/`.

@@ -1,5 +1,5 @@
 # Builds the tree it is in, be it a checkout or a release's tarball: `cd packaging && makepkg -si`.
-# Blood has no package: `blood` 0.0.25 has to be in the PATH (see README.md).
+# Blood has no package: `blood` 0.0.26 has to be in the PATH (see README.md).
 pkgname=drawblood
 pkgver=0.1.0
 pkgrel=1

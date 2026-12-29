@@ -20,7 +20,7 @@ This is version 0.1.0. It is young: keep copies of what matters to you.
 
 You need Linux on x86-64, PipeWire, a GPU with Vulkan, and:
 
-- [Blood](https://github.com/anomalyco/blood) 0.0.25 and Clang 16 or later, to build.
+- [Blood](https://github.com/anomalyco/blood) 0.0.26 and Clang 16 or later, to build.
 - `libpipewire`, `alsa-lib`, `libX11`, `libxcb`, `libxkbcommon`, `wayland`, `harfbuzz`, `fontconfig`, `freetype`
   and [`wgpu-native`](https://github.com/gfx-rs/wgpu-native) 29, with their headers.
 - `kdialog` or `zenity`, to choose files.

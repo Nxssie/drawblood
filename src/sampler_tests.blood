@@ -234,6 +234,8 @@ test "wrong files are refused with the reason, and crooked ones play" {
         assert why(short) == "the file is damaged or incomplete"
         let six = wav(48000, sine(300.0, 48000.0, 99))?
         six[22] = 6
+        // Six samples of four bytes in a frame.
+        six[32] = 24
         assert why(six) == "only mono and stereo files can be played"
         let odd = good.clone()
         odd[20] = 85
