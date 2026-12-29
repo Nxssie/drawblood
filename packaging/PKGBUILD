@@ -6,6 +6,7 @@ pkgrel=1
 pkgdesc='A small studio to write music on a piano roll'
 arch=('x86_64')
 url='https://github.com/Nxssie/drawblood'
+license=('GPL-3.0-or-later')
 # wgpu-native is in the AUR.
 depends=('alsa-lib' 'fontconfig' 'freetype2' 'glibc' 'harfbuzz' 'libpipewire' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'wgpu-native')
 makedepends=('clang')

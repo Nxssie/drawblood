@@ -14,7 +14,8 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - The tracks are played on several cores.
 - A recovery copy every minute, in case something goes wrong.
 
-This is version 0.1.0. It is young: keep copies of what matters to you.
+This is version 0.1.0, the first one. It is young: it only runs on Linux, it has to be built from
+source, and a plugin that crashes takes it down. Keep copies of what matters to you.
 
 ## Install
 
@@ -80,3 +81,20 @@ sound card asks for at a time, from 64 to 1024: raise it if the sound breaks up.
 - Only VST3 instruments. No effect plugins, no CLAP, no LV2.
 - No audio tracks and no automation.
 - A plugin with random parts may not export exactly the same twice.
+
+## Contributing
+
+Reports of what breaks are welcome, with the song if it can be shared. Code from others is not being
+taken yet: how contributions will be licensed has to be settled first.
+
+## Licence
+
+Copyright (C) 2026 Nxssie
+
+drawblood is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the License,
+or (at your option) any later version. It comes without any warranty. See [LICENSE](LICENSE).
+
+What you make with it is yours: the licence does not reach your songs or the audio you export.
+
+Blood and its packages, which end up inside the program, are under the MIT licence.
