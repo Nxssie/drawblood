@@ -39,6 +39,14 @@ chmod +x drawblood-*.AppImage
 It runs on systems from the end of 2023 on: Ubuntu 24.04, Debian 13, Fedora 39 or later. Install
 `kdialog` or `zenity` too, if neither is there: they are what asks for files.
 
+On Arch, the same program as a package for pacman, until it is in the AUR:
+
+```sh
+git clone https://github.com/Nxssie/drawblood.git
+cd drawblood/packaging/aur/drawblood-bin
+makepkg -si
+```
+
 New to it? "Open the demo song", under "File", and F1 for the keys.
 
 ### From source
