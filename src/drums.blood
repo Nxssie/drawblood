@@ -1,20 +1,704 @@
-/// The drum kit: General MIDI pitches, one shot each.
+/// The drum kit: General MIDI pitches, one shot each. Every hit is made of up to three layers: a
+/// body of two sines that fall in pitch, filtered noise, and eight detuned squares for the metal.
+/// `recipe` says how much of each, and the controls bend it when the hit starts.
 namespace daw.drums
 
-pub struct Kit { live: bool = false }
+const VOICES: u64 = 16
+/// Frames rendered at a time. Volumes slide from one stretch to the next.
+const STEP: u64 = 64
+const RATE: f32 = 48000.0
+/// About -88 dB: nobody hears a hit stop here.
+const SILENT: f32 = 0.00004
 
-pub fn params() -> Vec<daw.inst.Param> { [] }
+// The controls, in order.
+const KICK_TUNE: u64 = 0
+const KICK_LEN: u64 = 1
+const PUNCH: u64 = 2
+const CLICK: u64 = 3
+const DIRT: u64 = 4
+const SNAP: u64 = 8
+const METAL: u64 = 12
+const ROOM: u64 = 21
+const DRIVE: u64 = 22
+const CRUSH: u64 = 23
 
-pub fn Kit.new() -> Kit { Kit {} }
+// The groups the controls work on.
+const KICK: u64 = 0
+const SNARE: u64 = 1
+const HATS: u64 = 2
+const TOMS: u64 = 3
+const CYMBALS: u64 = 4
+const PERC: u64 = 5
+/// Which control has each group's tune, length and volume. Percussion only has a volume.
+const TUNES: [u64; 6] = [0, 6, 10, 14, 17, 24]
+const LENS: [u64; 6] = [1, 7, 11, 15, 18, 24]
+const VOLUMES: [u64; 6] = [5, 9, 13, 16, 19, 20]
+
+const NAMES: [str; 24] = [
+    "Kick tune", "Kick len", "Punch", "Click", "Kick dirt", "Kick vol"
+    "Snr tune", "Snr len", "Snap", "Snr vol"
+    "Hat tune", "Hat len", "Hat metal", "Hat vol"
+    "Tom tune", "Tom len", "Tom vol"
+    "Cym tune", "Cym len", "Cym vol"
+    "Perc vol", "Room", "Drive", "Crush"
+]
+const STUDIO: [u32; 24] = [500, 500, 500, 500, 300, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 250, 200, 0]
+
+pub fn params() -> Vec<daw.inst.Param> {
+    let out: Vec<daw.inst.Param> = []
+    for i in 0..24u64 { out.push(daw.inst.Param { name: NAMES[i].clone(), start: STUDIO[i] }) }
+    out
+}
+
+pub fn text_of(i: u64, value: u32) -> str {
+    for g in 0..5u64 {
+        if i == TUNES[g] { return daw.knob.semis_text(value) }
+        if i == LENS[g] { return daw.knob.percent(daw.knob.stretch(value)) }
+    }
+    for g in 0..6u64 { if i == VOLUMES[g] { return daw.knob.gain_text(value) } }
+    if i >= ROOM && value == 0 { return "Off" }
+    daw.knob.percent(daw.knob.part(value))
+}
+
+pub struct Preset { name: str, params: Vec<u32> }
+
+pub fn presets() -> Vec<Preset> {
+    [
+        Preset { name: "Studio", params: std.slice.to_vec(STUDIO) }
+        Preset { name: "808", params: [380, 860, 260, 180, 180, 500, 480, 420, 420, 480, 470, 560, 900, 470, 420, 700, 480, 430, 560, 460, 540, 60, 180, 0] }
+        Preset { name: "909", params: [540, 440, 760, 680, 520, 500, 540, 520, 640, 500, 560, 520, 760, 500, 540, 520, 500, 560, 520, 500, 480, 120, 260, 0] }
+        Preset { name: "Tight", params: [560, 300, 700, 620, 420, 510, 580, 280, 600, 500, 600, 320, 380, 470, 560, 320, 480, 580, 330, 440, 480, 60, 220, 0] }
+        Preset { name: "Big room", params: [460, 640, 600, 480, 460, 500, 440, 660, 560, 510, 480, 560, 440, 460, 440, 660, 510, 450, 640, 480, 480, 700, 200, 0] }
+        Preset { name: "Lo-fi", params: [440, 420, 380, 260, 620, 500, 400, 440, 380, 500, 380, 420, 300, 440, 420, 440, 490, 360, 420, 420, 460, 300, 420, 520] }
+    ]
+}
+
+/// The short name of a pad, or nothing if the pitch plays nothing.
+pub fn pad(pitch: u8) -> str {
+    match pitch {
+        35 => "Kick 2", 36 => "Kick", 37 => "Rim", 38 => "Snare", 39 => "Clap", 40 => "Snare 2"
+        41 => "Tom 1", 42 => "Hat", 43 => "Tom 2", 44 => "Pedal", 45 => "Tom 3", 46 => "Open hat"
+        47 => "Tom 4", 48 => "Tom 5", 49 => "Crash", 50 => "Tom 6", 51 => "Ride", 52 => "China"
+        53 => "Bell", 54 => "Tamb", 55 => "Splash", 56 => "Cowbell", 57 => "Crash 2", 59 => "Ride 2"
+        60 => "Bongo hi", 61 => "Bongo lo", 62 => "Conga mt", 63 => "Conga hi", 64 => "Conga lo"
+        69 => "Cabasa", 70 => "Shaker", 75 => "Claves", 76 => "Block hi", 77 => "Block lo"
+        _ => ""
+    }
+}
+
+/// Which hits cut which: the hats each other, and a kick the one before.
+@derive(Copy, Eq)
+enum Choke { None, Hats, Kick }
+
+/// How a pad sounds with every control in the middle. Times are how long a layer takes to fall to
+/// a third, in milliseconds.
+@derive(Copy)
+struct Recipe {
+    group: u64
+    level: f32
+    pan: f32 = 0.0
+    choke: Choke = .None
+    /// How much of it the room gets.
+    room: f32 = 0.5
+    /// The body: its pitch, how many times higher it starts, and the second sine beside it.
+    hz: f32 = 0.0
+    fall: f32 = 0.0
+    fall_ms: f32 = 10.0
+    hold_ms: f32 = 0.0
+    ms: f32 = 50.0
+    over: f32 = 0.0
+    ratio: f32 = 1.5
+    over_ms: f32 = 30.0
+    /// Softly clipped by this much.
+    dirt: f32 = 0.0
+    /// Noise: through a high pass, or around `noise_hz` as `band` gets to 1. `hit` is the part that
+    /// goes at once and leaves the rest behind.
+    noise: f32 = 0.0
+    noise_ms: f32 = 50.0
+    noise_hz: f32 = 5000.0
+    noise_q: f32 = 0.7
+    band: f32 = 0.0
+    hit: f32 = 0.4
+    /// Milliseconds it takes to come up, and how many times it starts, `gap` apart.
+    rise: f32 = 0.0
+    bursts: u32 = 1
+    gap: f32 = 10.0
+    /// Metal: how high it is and what is let through.
+    metal: f32 = 0.0
+    metal_ms: f32 = 50.0
+    metal_x: f32 = 1.0
+    metal_hz: f32 = 7000.0
+    /// How much the squares multiply each other: what turns eight lines into a cloud of them.
+    cloud: f32 = 0.0
+    /// Only the two squares of a cowbell.
+    pair: bool = false
+}
 
 @budget(max_heap_allocs: 0)
-pub fn Kit.set(mut _s: Kit, _i: u64, _value: u32) {}
+fn tom(hz: f32, pan: f32) -> Recipe {
+    Recipe { group: TOMS, level: 0.29, pan, room: 0.7, hz, fall: 0.75, fall_ms: 22.0, hold_ms: 6.0, ms: 150.0 * 110.0 / (hz + 20.0), over: 0.22, ratio: 1.58, over_ms: 40.0, dirt: 0.5, noise: 0.16, noise_ms: 9.0, noise_hz: 2600.0, band: 0.6 }
+}
 
 @budget(max_heap_allocs: 0)
-pub fn Kit.note(mut _s: Kit, _pitch: u8, _vel: f32, _on: bool) {}
+fn skin(hz: f32, ms: f32, pan: f32) -> Recipe {
+    Recipe { group: PERC, level: 0.18, pan, room: 0.6, hz, fall: 0.35, fall_ms: 6.0, ms, over: 0.35, ratio: 1.83, over_ms: ms * 0.35, dirt: 0.3, noise: 0.22, noise_ms: 4.0, noise_hz: 2200.0, band: 0.8 }
+}
+
+@budget(max_heap_allocs: 0)
+fn wood(hz: f32, ms: f32, pan: f32) -> Recipe {
+    Recipe { group: PERC, level: 0.125, pan, room: 0.8, hz, fall: 0.15, fall_ms: 2.0, ms, over: 0.45, ratio: 1.47, over_ms: ms * 0.6, noise: 0.12, noise_ms: 2.0, noise_hz: 3500.0, band: 1.0 }
+}
+
+@budget(max_heap_allocs: 0)
+fn crash(level: f32, x: f32, ms: f32, pan: f32) -> Recipe {
+    Recipe { group: CYMBALS, level, pan, room: 0.5, noise: 0.9, noise_ms: ms * 0.75, noise_hz: 3000.0, hit: 0.35, metal: 0.7, cloud: 0.85, metal_ms: ms, metal_x: x, metal_hz: 1900.0 }
+}
+
+@budget(max_heap_allocs: 0)
+fn recipe(pitch: u8) -> Option<Recipe> {
+    .Some(match pitch {
+        35 => Recipe { group: KICK, level: 0.455, choke: .Kick, room: 0.08, hz: 44.0, fall: 2.4, fall_ms: 24.0, hold_ms: 24.0, ms: 170.0, dirt: 0.8, noise: 0.16, noise_ms: 2.0, noise_hz: 2200.0, band: 0.7 }
+        36 => Recipe { group: KICK, level: 0.44, choke: .Kick, room: 0.08, hz: 50.0, fall: 3.2, fall_ms: 17.0, hold_ms: 18.0, ms: 105.0, dirt: 1.0, noise: 0.3, noise_ms: 2.2, noise_hz: 3400.0, band: 0.6 }
+        37 => Recipe { group: SNARE, level: 0.183, pan: 0.1, room: 0.7, hz: 1720.0, fall: 0.2, fall_ms: 2.0, ms: 9.0, over: 0.8, ratio: 0.47, over_ms: 14.0, dirt: 1.0, noise: 0.35, noise_ms: 3.0, noise_hz: 3800.0, band: 0.8 }
+        38 => Recipe { group: SNARE, level: 0.213, room: 0.8, hz: 186.0, fall: 0.8, fall_ms: 9.0, hold_ms: 4.0, ms: 48.0, over: 0.5, ratio: 1.78, over_ms: 30.0, dirt: 0.8, noise: 1.5, noise_ms: 95.0, noise_hz: 2300.0, noise_q: 0.6, band: 0.35, hit: 0.35 }
+        39 => Recipe { group: SNARE, level: 0.374, pan: -0.08, room: 1.0, noise: 1.5, noise_ms: 75.0, noise_hz: 1250.0, noise_q: 1.3, band: 0.8, hit: 0.75, bursts: 4, gap: 9.5 }
+        40 => Recipe { group: SNARE, level: 0.171, room: 0.7, hz: 228.0, fall: 1.3, fall_ms: 6.0, hold_ms: 2.0, ms: 34.0, over: 0.4, ratio: 1.6, over_ms: 22.0, dirt: 1.4, noise: 1.5, noise_ms: 62.0, noise_hz: 3200.0, noise_q: 0.6, band: 0.25, hit: 0.4 }
+        41 => tom(78.0, 0.45)
+        43 => tom(94.0, 0.3)
+        45 => tom(114.0, 0.12)
+        47 => tom(136.0, -0.08)
+        48 => tom(162.0, -0.25)
+        50 => tom(194.0, -0.4)
+        42 => Recipe { group: HATS, level: 0.15, pan: 0.18, choke: .Hats, room: 0.25, noise: 0.6, noise_ms: 32.0, noise_hz: 7600.0, hit: 0.45, metal: 0.8, cloud: 0.6, metal_ms: 30.0, metal_x: 1.55, metal_hz: 6600.0 }
+        44 => Recipe { group: HATS, level: 0.11, pan: 0.18, choke: .Hats, room: 0.25, noise: 0.6, noise_ms: 32.0, noise_hz: 6200.0, hit: 0.3, rise: 2.0, metal: 0.7, cloud: 0.6, metal_ms: 30.0, metal_x: 1.4, metal_hz: 5800.0 }
+        46 => Recipe { group: HATS, level: 0.109, pan: 0.18, choke: .Hats, room: 0.35, noise: 0.6, noise_ms: 170.0, noise_hz: 7600.0, hit: 0.35, metal: 0.8, cloud: 0.6, metal_ms: 210.0, metal_x: 1.55, metal_hz: 6800.0 }
+        49 => crash(0.0688, 2.3, 620.0, -0.35)
+        57 => crash(0.0517, 2.02, 720.0, 0.4)
+        55 => crash(0.0557, 3.1, 260.0, -0.2)
+        52 => crash(0.043, 1.35, 420.0, 0.5)
+        51 => Recipe { group: CYMBALS, level: 0.0448, pan: 0.35, room: 0.4, hz: 3150.0, ms: 90.0, over: 0.8, ratio: 1.43, over_ms: 60.0, noise: 0.35, noise_ms: 260.0, noise_hz: 7000.0, hit: 0.7, metal: 0.75, cloud: 0.7, metal_ms: 520.0, metal_x: 2.9, metal_hz: 5200.0 }
+        59 => Recipe { group: CYMBALS, level: 0.0432, pan: -0.3, room: 0.4, hz: 2700.0, ms: 80.0, over: 0.8, ratio: 1.51, over_ms: 60.0, noise: 0.45, noise_ms: 320.0, noise_hz: 6000.0, hit: 0.6, metal: 0.75, cloud: 0.75, metal_ms: 600.0, metal_x: 2.5, metal_hz: 4400.0 }
+        53 => Recipe { group: CYMBALS, level: 0.0737, pan: 0.35, room: 0.5, hz: 1240.0, ms: 330.0, over: 0.8, ratio: 1.62, over_ms: 240.0, noise: 0.15, noise_ms: 30.0, noise_hz: 7000.0, metal: 0.4, metal_ms: 420.0, metal_x: 2.6, metal_hz: 4500.0 }
+        54 => Recipe { group: PERC, level: 0.0702, pan: -0.3, room: 0.5, noise: 0.5, noise_ms: 45.0, noise_hz: 8500.0, hit: 0.6, bursts: 2, gap: 17.0, metal: 0.8, cloud: 0.4, metal_ms: 75.0, metal_x: 5.2, metal_hz: 7600.0 }
+        56 => Recipe { group: PERC, level: 0.139, pan: 0.2, room: 0.5, metal: 1.0, metal_ms: 85.0, metal_hz: 560.0, pair: true }
+        60 => skin(420.0, 45.0, -0.3)
+        61 => skin(315.0, 60.0, -0.2)
+        62 => skin(260.0, 26.0, 0.25)
+        63 => skin(250.0, 90.0, 0.25)
+        64 => skin(178.0, 120.0, 0.35)
+        69 => Recipe { group: PERC, level: 0.111, pan: 0.35, room: 0.4, noise: 0.9, noise_ms: 42.0, noise_hz: 7800.0, noise_q: 1.2, band: 0.5, hit: 0.2, rise: 6.0 }
+        70 => Recipe { group: PERC, level: 0.116, pan: -0.35, room: 0.4, noise: 1.0, noise_ms: 30.0, noise_hz: 6000.0, noise_q: 1.1, band: 0.75, hit: 0.0, rise: 14.0 }
+        75 => wood(2480.0, 26.0, 0.2)
+        76 => wood(1180.0, 22.0, -0.15)
+        77 => wood(860.0, 28.0, 0.15)
+        _ => return .None
+    })
+}
+
+/// A two pole filter (Andrew Simper's).
+@derive(Copy)
+struct Filter { k: f32 = 1.0, a: f32 = 0.0, b: f32 = 0.0, c: f32 = 0.0, s: f32 = 0.0, t: f32 = 0.0 }
+
+@budget(max_heap_allocs: 0)
+fn Filter.at(hz: f32, q: f32) -> Filter {
+    let x = std.num.clamp(hz, 20.0, 20000.0) / RATE / 2.0
+    let g = audio.fast_sin01(x) / audio.fast_sin01(x + 0.25)
+    let k = 1.0 / q
+    let a = 1.0 / (1.0 + g * (g + k))
+    Filter { k, a, b: g * a, c: g * g * a }
+}
+
+/// What is above it and what is around it.
+@inline
+fn Filter.next(mut f: Filter, x: f32) -> (f32, f32) {
+    let v = x - f.t
+    let around = f.a * f.s + f.b * v
+    let below = f.t + f.b * f.s + f.c * v
+    f.s = 2.0 * around - f.s
+    f.t = 2.0 * below - f.t
+    (x - f.k * around - below, f.k * around)
+}
+
+/// What is left each frame of something that falls to a third in `ms`.
+@budget(max_heap_allocs: 0)
+fn fall(ms: f32) -> f32 { audio.fast_exp(-1.0 / (std.num.max(ms, 0.1) * 48.0)) }
+
+/// The squares of a cymbal, in Hz: far from any scale, so they never sound like a note.
+const TINES: [f32; 8] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0, 1047.3, 1373.9]
+const LEFTS: [f32; 8] = [0.62, 0.3, 0.55, 0.36, 0.3, 0.6, 0.34, 0.52]
+const RIGHTS: [f32; 8] = [0.3, 0.62, 0.36, 0.55, 0.6, 0.3, 0.52, 0.34]
+/// The ones that multiply the rest.
+const MIXERS: [f32; 8] = [0.0, 0.7, 0.0, 0.55, 0.0, 0.0, 0.7, 0.45]
+const BELL: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.62, 0.62, 0.0, 0.0]
+
+@derive(Copy)
+struct Voice {
+    on: bool = false
+    pitch: u8 = 0
+    group: u64 = 0
+    choke: Choke = .None
+    age: u32 = 0
+    left: f32 = 0.0
+    right: f32 = 0.0
+    room: f32 = 0.0
+    /// Goes to 0 by `fade` every frame once something cuts it.
+    gate: f32 = 1.0
+    fade: f32 = 0.0
+    /// The last frame it gave.
+    l: f32 = 0.0
+    r: f32 = 0.0
+
+    body: f32 = 0.0
+    over: f32 = 0.0
+    turn: f32 = 0.0
+    turn2: f32 = 0.0
+    step: f32 = 0.0
+    ratio: f32 = 0.0
+    hold: u32 = 0
+    e1: f32 = 1.0
+    k1: f32 = 0.0
+    e2: f32 = 1.0
+    k2: f32 = 0.0
+    /// The two falls in pitch: the long one, and the one of the first milliseconds.
+    drop: f32 = 0.0
+    kd: f32 = 0.0
+    snap: f32 = 0.0
+    ks: f32 = 0.0
+    dirt: f32 = 0.0
+
+    noise: f32 = 0.0
+    hit: f32 = 0.0
+    nh: f32 = 1.0
+    kh: f32 = 0.0
+    nt: f32 = 1.0
+    kt: f32 = 0.0
+    up: f32 = 1.0
+    rise: f32 = 1.0
+    bursts: u32 = 0
+    gap: u32 = 0
+    wait: u32 = 0
+    seed: u32 = 1
+    filter: Filter = Filter {}
+    high: f32 = 1.0
+    band: f32 = 0.0
+
+    metal: f32 = 0.0
+    em: f32 = 1.0
+    km: f32 = 0.0
+    eh: f32 = 1.0
+    turns: simd<f32, 8>
+    steps: simd<f32, 8>
+    lefts: simd<f32, 8>
+    rights: simd<f32, 8>
+    fl: Filter = Filter {}
+    fr: Filter = Filter {}
+    around: f32 = 0.0
+    cloud: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+fn quiet() -> Voice {
+    let none = std.simd.f32x8.splat(0.0)
+    Voice { turns: none, steps: none, lefts: none, rights: none }
+}
+
+/// White noise that costs almost nothing.
+@inline
+fn next(mut seed: u32) -> f32 {
+    seed = seed ^ (seed << 13)
+    seed = seed ^ (seed >> 17)
+    seed = seed ^ (seed << 5)
+    std.f32.from_bits((seed >> 9) | 0x3f80_0000) * 2.0 - 3.0
+}
+
+/// Eight squares at `t` turns that move `d` each frame, with their corners rounded so that they do
+/// not fold back.
+@inline
+fn squares(t: simd<f32, 8>, d: simd<f32, 8>) -> simd<f32, 8> {
+    let one = std.simd.f32x8.splat(1.0)
+    let half = std.simd.f32x8.splat(0.5)
+    let u = std.simd.f32x8.select(t >= half, t - half, t + half)
+    std.simd.f32x8.select(t < half, one, -one) + corner(t, d) - corner(u, d)
+}
+
+@inline
+fn corner(t: simd<f32, 8>, d: simd<f32, 8>) -> simd<f32, 8> {
+    let one = std.simd.f32x8.splat(1.0)
+    let none = std.simd.f32x8.splat(0.0)
+    let a = one - t / d
+    let b = one - (one - t) / d
+    std.simd.f32x8.select(t < d, -(a * a), std.simd.f32x8.select(t > one - d, b * b, none))
+}
+
+/// Adds `n` frames. Its volume goes from `from` to `to` meanwhile.
+@budget(max_heap_allocs: 0)
+fn Voice.render(mut v: Voice, mut l: [f32; 64], mut r: [f32; 64], mut room: [f32; 64], n: u64, from: f32, to: f32) {
+    let x: [f32; 64] = [0.0; 64]
+    let y: [f32; 64] = [0.0; 64]
+    if v.body > 0.0 { v.sines(mut x, n) }
+    if v.noise > 0.0 { v.hiss(mut x, n) }
+    for i in 0..n { y[i] = x[i] }
+    if v.metal > 0.0 { v.ring(mut x, mut y, n) }
+    let by = (to - from) / n.to_f32()
+    for i in 0..n {
+        let g = (from + by * i.to_f32()) * v.gate
+        v.l = x[i] * g * v.left
+        v.r = y[i] * g * v.right
+        l[i] += v.l
+        r[i] += v.r
+        room[i] += (x[i] + y[i]) * g * v.room
+        v.gate = std.num.max(v.gate - v.fade, 0.0)
+    }
+    v.age += 1
+    let left = std.num.max(v.body * v.e1, v.over * v.e2) + v.noise * (v.nh * v.hit + v.nt) + v.metal * v.em
+    if v.gate == 0.0 || v.bursts == 0 && left < SILENT { v.on = false }
+}
+
+@budget(max_heap_allocs: 0)
+fn Voice.sines(mut v: Voice, mut x: [f32; 64], n: u64) {
+    let trim = 1.0 / audio.tanh7(1.0 + v.dirt)
+    for i in 0..n {
+        let d = std.num.min(v.step * (1.0 + v.drop + v.snap), 0.45)
+        v.turn = audio.wrap01(v.turn + d)
+        v.turn2 = audio.wrap01(v.turn2 + std.num.min(d * v.ratio, 0.45))
+        let s = audio.fast_sin01(v.turn) * v.body * v.e1 + audio.fast_sin01(v.turn2) * v.over * v.e2
+        x[i] = if v.dirt > 0.0 { audio.tanh7(s * (1.0 + v.dirt)) * trim } else { s }
+        if v.hold > 0 { v.hold -= 1 } else { v.e1 *= v.k1 }
+        v.e2 *= v.k2
+        v.drop *= v.kd
+        v.snap *= v.ks
+    }
+    // These two are over long before the hit is.
+    if v.drop < 0.00001 { v.drop = 0.0 }
+    if v.snap < 0.00001 { v.snap = 0.0 }
+    if v.e2 < 0.00001 { v.e2 = 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+fn Voice.hiss(mut v: Voice, mut x: [f32; 64], n: u64) {
+    if v.bursts == 0 && v.nt + v.nh < 0.00001 { return }
+    for i in 0..n {
+        if v.bursts > 0 {
+            if v.wait == 0 {
+                v.bursts -= 1
+                v.wait = v.gap
+                v.nh = 1.0
+                if v.bursts == 0 { v.nt = 1.0 }
+            }
+            v.wait -= 1
+        }
+        let (high, band) = v.filter.next(next(mut v.seed))
+        x[i] += (high * v.high + band * v.band) * v.noise * v.up * (v.hit * v.nh + (1.0 - v.hit) * v.nt)
+        v.nh *= v.kh
+        v.nt *= v.kt
+        v.up = std.num.min(v.up + v.rise, 1.0)
+    }
+    if v.nh < 0.00001 { v.nh = 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+fn Voice.ring(mut v: Voice, mut x: [f32; 64], mut y: [f32; 64], n: u64) {
+    let one = std.simd.f32x8.splat(1.0)
+    let low = std.simd.f32x8.from_array(MIXERS)
+    for i in 0..n {
+        let t = v.turns + v.steps
+        v.turns = std.simd.f32x8.select(t >= one, t - one, t)
+        let s = squares(v.turns, v.steps)
+        let (a, b) = ((s * v.lefts).reduce_add(), (s * v.rights).reduce_add())
+        if v.cloud > 0.0 {
+            let c = (s * low).reduce_add() * v.cloud
+            let (p, q) = (a * c, b * c)
+            a = a * (1.0 - v.cloud) + p
+            b = b * (1.0 - v.cloud) - q
+        }
+        let (lh, lb) = v.fl.next(a)
+        let (rh, rb) = v.fr.next(b)
+        let g = v.metal * v.em * (0.85 + 0.45 * v.eh)
+        x[i] += (lh * (1.0 - v.around) + lb * v.around) * g
+        y[i] += (rh * (1.0 - v.around) + rb * v.around) * g
+        v.em *= v.km
+        v.eh *= v.kh
+    }
+    if v.eh < 0.00001 { v.eh = 0.0 }
+}
+
+/// Lengths of the four echoes of the room, in frames. They share no factor.
+const ECHOES: [u64; 4] = [1129, 1367, 1601, 1933]
+const ECHO: u64 = 2048
+
+pub struct Kit {
+    live: bool = false
+    values: [u32; 24] = STUDIO
+    voices: Vec<Voice>
+    hits: u32 = 0
+    /// Where the hits that lost their voice were. It fades in a few milliseconds instead of clicking.
+    rest_l: f32 = 0.0
+    rest_r: f32 = 0.0
+    /// The volume of each group, sliding to what its control says.
+    now: [f32; 6] = [1.0; 6]
+    room: f32 = 0.0
+    drive: f32 = 0.0
+    echoes: Vec<f32>
+    head: u64 = 0
+    dull: [f32; 4] = [0.0; 4]
+    /// Frames the room still sounds for.
+    ringing: u64 = 0
+    /// The last frame that `Crush` let through, and how many more it stands for.
+    held_l: f32 = 0.0
+    held_r: f32 = 0.0
+    wait: f32 = 0.0
+}
+
+pub fn Kit.new() -> Kit {
+    let k = Kit { voices: Vec.filled(VOICES, quiet()), echoes: Vec.filled(ECHO * 4, 0.0) }
+    k.settle(1.0)
+    k
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Kit.set(mut s: Kit, i: u64, value: u32) {
+    if i >= 24 { return }
+    s.values[i] = std.num.min(value, 1000)
+    // With nothing to hear there is nothing to slide.
+    if !s.live { s.settle(1.0) }
+}
+
+/// Takes the volumes a part of the way to where they should be.
+@budget(max_heap_allocs: 0)
+fn Kit.settle(mut s: Kit, by: f32) {
+    for g in 0..6u64 { s.now[g] += (daw.knob.gain(s.values[VOLUMES[g]]) - s.now[g]) * by }
+    s.room += (daw.knob.part(s.values[ROOM]) - s.room) * by
+    s.drive += (daw.knob.part(s.values[DRIVE]) - s.drive) * by
+}
+
+/// A hit is never let go of: the end of the note says nothing.
+@budget(max_heap_allocs: 0)
+pub fn Kit.note(mut s: Kit, pitch: u8, vel: f32, on: bool) {
+    if !on { return }
+    let .Some(p) = recipe(pitch) else { return }
+    if p.choke != .None {
+        for i in 0..VOICES { if s.voices[i].on && s.voices[i].choke == p.choke { s.voices[i].fade = 1.0 / 240.0 } }
+    }
+    let i = s.free()
+    if s.voices[i].on {
+        s.rest_l += s.voices[i].l
+        s.rest_r += s.voices[i].r
+    }
+    s.voices[i] = s.hit(p, pitch, std.num.clamp(vel, 0.0, 1.0))
+    s.live = true
+}
+
+/// A place for a new hit: an empty one, or that of the oldest.
+@budget(max_heap_allocs: 0)
+fn Kit.free(s: Kit) -> u64 {
+    let best: u64 = 0
+    for i in 0..VOICES {
+        if !s.voices[i].on { return i }
+        if s.voices[i].age > s.voices[best].age { best = i }
+    }
+    best
+}
+
+@budget(max_heap_allocs: 0)
+fn Kit.knob(s: Kit, i: u64) -> f32 { daw.knob.part(s.values[i]) }
+
+@budget(max_heap_allocs: 0)
+fn Kit.hit(mut s: Kit, p: Recipe, pitch: u8, vel: f32) -> Voice {
+    s.hits = s.hits.wrapping_add(1)
+    let seed = s.hits.wrapping_mul(0x9E37_79B9) | 1
+    // No two hits in a row are the same, but they are close.
+    let luck = next(mut seed)
+    let tuned = p.group != PERC
+    let tune = audio.fast_exp2((if tuned { daw.knob.semis(s.values[TUNES[p.group]]) } else { 0.0 }) / 12.0 + luck * 0.003)
+    let long = if tuned { daw.knob.stretch(s.values[LENS[p.group]]) } else { 1.0 }
+    // A velocity of 100 is how the recipe was written.
+    let loud = std.f32.pow(vel / 0.7874, 1.4)
+    let hard = std.num.min(vel / 0.7874, 1.27)
+    let g = p.level * loud
+    let angle = (p.pan + 1.0) * 0.125
+    let v = quiet()
+    v.on = true
+    v.pitch = pitch
+    v.group = p.group
+    v.choke = p.choke
+    v.seed = seed
+    v.left = g * audio.fast_sin01(angle + 0.25) * 1.4142
+    v.right = g * audio.fast_sin01(angle) * 1.4142
+    v.room = g * p.room
+
+    let drum = p.group == SNARE && p.hz > 0.0 && p.noise > 0.5
+    let kick = p.group == KICK
+    if p.hz > 0.0 {
+        v.body = if drum { 1.1 - 0.5 * s.knob(SNAP) } else { 1.0 }
+        v.over = p.over
+        v.ratio = p.ratio
+        v.step = p.hz * tune / RATE
+        v.hold = (p.hold_ms * 48.0 * std.num.min(long, 1.5)).to_u32()
+        v.k1 = fall(p.ms * long)
+        v.k2 = fall(p.over_ms * long)
+        v.drop = p.fall * hard
+        v.kd = fall(p.fall_ms)
+        v.dirt = p.dirt
+        if kick {
+            let punch = s.knob(PUNCH)
+            v.drop = v.drop * (0.4 + 1.2 * punch)
+            v.snap = 26.0 * punch * hard
+            v.ks = fall(2.2)
+            v.dirt = 0.15 + 5.0 * s.knob(DIRT) * s.knob(DIRT)
+        }
+    }
+    if p.noise > 0.0 {
+        let hats = p.group == HATS
+        let much = if kick { s.knob(CLICK) * 2.0 * hard } else if drum { s.knob(SNAP) * 2.0 } else if hats { std.num.min(2.0 - 2.0 * s.knob(METAL), 1.5) } else { 1.0 }
+        v.noise = p.noise * much
+        v.hit = p.hit
+        v.kh = fall(std.num.clamp(p.noise_ms * 0.12, 1.2, 9.0))
+        v.kt = fall(p.noise_ms * (if kick { 1.0 } else { long }))
+        v.filter = Filter.at(p.noise_hz * (if kick { 1.0 } else { tune }) * (0.75 + 0.25 * hard), p.noise_q)
+        v.high = 1.0 - p.band
+        v.band = p.band * 2.0
+        if p.rise > 0.0 {
+            v.up = 0.0
+            v.rise = 1.0 / (p.rise * 48.0)
+        }
+        if p.bursts > 1 {
+            v.bursts = p.bursts
+            v.gap = (p.gap * 48.0 * (1.0 + luck * 0.06)).to_u32()
+            v.nt = 0.0
+        }
+    }
+    if p.metal > 0.0 {
+        v.metal = p.metal * (if p.group == HATS { std.num.min(s.knob(METAL) * 2.0, 1.5) } else { 1.0 })
+        v.km = fall(p.metal_ms * long)
+        if p.noise == 0.0 { v.kh = fall(10.0) }
+        let turns: [f32; 8] = [0.0; 8]
+        let steps: [f32; 8] = [0.0; 8]
+        for i in 0..8u64 {
+            turns[i] = (next(mut v.seed) + 1.0) * 0.4999
+            steps[i] = std.num.min(TINES[i] * p.metal_x * tune / RATE, 0.24)
+        }
+        v.turns = std.simd.f32x8.from_array(turns)
+        v.steps = std.simd.f32x8.from_array(steps)
+        v.lefts = std.simd.f32x8.from_array(if p.pair { BELL } else { LEFTS })
+        v.rights = std.simd.f32x8.from_array(if p.pair { BELL } else { RIGHTS })
+        v.fl = Filter.at(p.metal_hz * tune, if p.pair { 1.1 } else { 0.9 })
+        v.fr = v.fl
+        v.cloud = p.cloud
+        v.around = if p.pair { 0.8 } else { 0.0 }
+    }
+    v
+}
 
 @budget(max_heap_allocs: 0)
 pub fn Kit.active(s: Kit) -> bool { s.live }
 
+/// Adds `frames` interleaved stereo frames to `mix`.
 @budget(max_heap_allocs: 0)
-pub fn Kit.render(mut _s: Kit, mut _mix: [f32], _frames: u64) {}
+pub fn Kit.render(mut s: Kit, mut mix: [f32], frames: u64) {
+    let at: u64 = 0
+    while at < frames && s.live {
+        let n = std.num.min(frames - at, STEP)
+        s.stretch(mut mix[at * 2..(at + n) * 2], n)
+        at += n
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn Kit.stretch(mut s: Kit, mut mix: [f32], n: u64) {
+    let l: [f32; 64] = [0.0; 64]
+    let r: [f32; 64] = [0.0; 64]
+    let room: [f32; 64] = [0.0; 64]
+    let was = s.now
+    let drive = s.drive
+    s.settle(0.25)
+    let busy = false
+    for i in 0..VOICES {
+        if !s.voices[i].on { continue }
+        let g = s.voices[i].group
+        s.voices[i].render(mut l, mut r, mut room, n, was[g], s.now[g])
+        busy = true
+    }
+    if s.rest_l.abs() + s.rest_r.abs() > 0.000001 {
+        for i in 0..n {
+            l[i] += s.rest_l
+            r[i] += s.rest_r
+            s.rest_l *= 0.985
+            s.rest_r *= 0.985
+        }
+    }
+    if s.room > 0.001 {
+        if busy { s.ringing = 38400 }
+        if s.ringing > 0 { s.reflect(room, mut l, mut r, n) }
+    } else { s.ringing = 0 }
+    if s.drive > 0.001 { push(mut l, mut r, n, drive, (s.drive - drive) / n.to_f32()) }
+    if s.values[CRUSH] > 0 { s.crush(mut l, mut r, n) }
+    for i in 0..n {
+        mix[i * 2] += l[i]
+        mix[i * 2 + 1] += r[i]
+    }
+    if !busy && s.ringing == 0 { s.rest() }
+}
+
+/// Everything has sounded: the next hit finds an empty room.
+@budget(max_heap_allocs: 0)
+fn Kit.rest(mut s: Kit) {
+    s.live = false
+    s.dull = [0.0; 4]
+    s.rest_l = 0.0
+    s.rest_r = 0.0
+    s.held_l = 0.0
+    s.held_r = 0.0
+    for i in 0..ECHO * 4 { s.echoes[i] = 0.0 }
+    s.settle(1.0)
+}
+
+/// A small room: four echoes that feed each other and lose their highs on the way.
+@budget(max_heap_allocs: 0)
+fn Kit.reflect(mut s: Kit, x: [f32; 64], mut l: [f32; 64], mut r: [f32; 64], n: u64) {
+    let wet = s.room * 1.1
+    for i in 0..n {
+        let d: [f32; 4] = [0.0; 4]
+        let sum: f32 = 0.0
+        for k in 0..4u64 {
+            s.dull[k] += (s.echoes[k * ECHO + (s.head + ECHO - ECHOES[k]) % ECHO] - s.dull[k]) * 0.55
+            d[k] = s.dull[k]
+            sum += d[k]
+        }
+        for k in 0..4u64 { s.echoes[k * ECHO + s.head] = (d[k] - sum * 0.5) * 0.66 + x[i] * 0.5 }
+        s.head = (s.head + 1) % ECHO
+        l[i] += (d[0] - d[2]) * wet
+        r[i] += (d[1] - d[3]) * wet
+    }
+    s.ringing -= std.num.min(s.ringing, n)
+}
+
+/// Overall drive: thicker, but not much louder.
+@budget(max_heap_allocs: 0)
+fn push(mut l: [f32; 64], mut r: [f32; 64], n: u64, from: f32, by: f32) {
+    for i in 0..n {
+        let x = from + by * i.to_f32()
+        let much = 1.0 + x * x * 9.0
+        let wet = std.num.min(x * 5.0, 1.0)
+        let trim = 1.0 / (1.0 + x * x * 4.0)
+        l[i] += (audio.tanh7(l[i] * much) * trim - l[i]) * wet
+        r[i] += (audio.tanh7(r[i] * much) * trim - r[i]) * wet
+    }
+}
+
+/// An old sampler: fewer frames per second and fewer bits.
+@budget(max_heap_allocs: 0)
+fn Kit.crush(mut s: Kit, mut l: [f32; 64], mut r: [f32; 64], n: u64) {
+    let x = s.knob(CRUSH)
+    let every = 1.0 + x * x * 11.0
+    let steps = daw.knob.between(1000 - s.values[CRUSH], 24.0, 32768.0)
+    for i in 0..n {
+        s.wait -= 1.0
+        if s.wait <= 0.0 {
+            s.wait += every
+            s.held_l = std.f32.floor(l[i] * steps + 0.5) / steps
+            s.held_r = std.f32.floor(r[i] * steps + 0.5) / steps
+        }
+        l[i] = s.held_l
+        r[i] = s.held_r
+    }
+}

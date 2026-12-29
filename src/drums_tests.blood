@@ -1,0 +1,120 @@
+/// The drum kit, by its numbers: nobody can listen to a test.
+namespace daw.drums
+
+priv const HARD: f32 = 0.7874
+
+priv fn kit(p: Vec<u32>) -> Kit {
+    let k = Kit.new()
+    for i in 0..p.len() { k.set(i, p[i]) }
+    k
+}
+
+/// Renders without allocating, and answers with the loudest sample.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn run(mut k: Kit, mut out: [f32], block: u64) -> f32 {
+    let peak: f32 = 0.0
+    let at: u64 = 0
+    while at < out.len() / 2 {
+        let n = std.num.min(block, out.len() / 2 - at)
+        k.render(mut out[at * 2..(at + n) * 2], n)
+        at += n
+    }
+    for x in out {
+        assert std.f32.is_finite(x)
+        peak = std.num.max(peak, x.abs())
+    }
+    peak
+}
+
+priv fn silence(ms: u64) -> Vec<f32> { Vec.filled(ms * 96, 0.0) }
+
+priv fn sounding(k: Kit, pitch: u8) -> u64 {
+    let n: u64 = 0
+    for v in k.voices { if v.on && v.pitch == pitch { n += 1 } }
+    n
+}
+
+test "every pad with a name sounds at a sensible volume, ends by itself, and the others say nothing" {
+    for p in 0..128u64 {
+        let pitch = p.to_u8()
+        let k = kit([])
+        k.note(pitch, HARD, true)
+        assert k.active() == !pad(pitch).is_empty()
+        assert pad(pitch).len() <= 9
+        if !k.active() { continue }
+        // The end of the note says nothing.
+        k.note(pitch, 0.0, false)
+        let out = silence(500)
+        let peak = run(mut k, mut out, 128)
+        assert peak > 0.08 && peak < 0.6
+        let rest = silence(9000)
+        let _ = run(mut k, mut rest, 128)
+        assert !k.active()
+        for i in rest.len() - 96..rest.len() { assert rest[i] == 0.0 }
+    }
+}
+
+test "closed and pedal hats cut the open one, and nothing else" {
+    for cut in [42u8, 44] {
+        let k = kit([])
+        let out = silence(20)
+        k.note(46, HARD, true)
+        k.note(49, HARD, true)
+        let _ = run(mut k, mut out, 128)
+        assert sounding(k, 46) == 1
+        k.note(cut, HARD, true)
+        let after = silence(8)
+        let _ = run(mut k, mut after, 128)
+        assert sounding(k, 46) == 0 && sounding(k, 49) == 1 && sounding(k, cut) == 1
+    }
+}
+
+test "every kit plays a full beat without getting near the top" {
+    for q in presets() {
+        assert q.params.len() == params().len()
+        let k = kit(q.params)
+        let top: f32 = 0.0
+        for s in 0..32u64 {
+            let i = s % 16
+            if i % 4 == 0 { k.note(36, HARD, true) }
+            if i % 8 == 4 { k.note(38, HARD, true) }
+            if i % 2 == 0 { k.note(if i == 14 { 46 } else { 42 }, HARD, true) }
+            if i % 4 == 0 { k.note(51, HARD, true) }
+            if s == 0 { k.note(49, HARD, true) }
+            k.note(70, HARD, true)
+            let out = silence(125)
+            top = std.num.max(top, run(mut k, mut out, 128))
+        }
+        assert top > 0.3 && top < 0.85
+    }
+}
+
+test "more hits than voices, at any volume and any setting, stay in order" {
+    for v in [0u32, 1000] {
+        let k = kit(Vec.filled(24, v))
+        for i in 0..200u64 {
+            k.note((35 + i * 7 % 43).to_u8(), 1.0, true)
+            let out = silence(5)
+            assert run(mut k, mut out, 128) < 12.0
+        }
+        assert k.active()
+    }
+}
+
+test "the size of the block does not change the sound" {
+    let outs: Vec<Vec<f32>> = []
+    for block in [128u64, 100, 1024] {
+        let k = kit([])
+        for p in [36u8, 39, 46, 49] { k.note(p, HARD, true) }
+        let out = silence(400)
+        let _ = run(mut k, mut out, block)
+        outs.push(move out)
+    }
+    for i in 0..outs[0].len() { assert (outs[0][i] - outs[1][i]).abs() < 0.001 && (outs[0][i] - outs[2][i]).abs() < 0.001 }
+}
+
+test "every control has a short name and says what it does" {
+    assert params().len() == daw.inst.PARAMS
+    for i in 0..24u64 { assert params()[i].name.len() <= 9 && !text_of(i, 0).is_empty() && !text_of(i, 1000).is_empty() }
+    assert text_of(KICK_TUNE, 380) == "-3 st" && text_of(KICK_LEN, 500) == "100%" && text_of(5, 500) == "0 dB" && text_of(CRUSH, 0) == "Off"
+}

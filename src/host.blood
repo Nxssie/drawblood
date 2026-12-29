@@ -30,7 +30,7 @@ pub enum Told {
 struct Guest { plugin: daw.vst3.Plugin, editor: Option<daw.editor.Editor> = .None, edits: u64 = 0 }
 
 /// The plugins' thread, until it is asked to quit.
-pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe } {
+pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
     let guests: Vec<Guest> = []
     let fds = daw.vst3.Sys.calloc(64 * daw.editor.MOST, 8)
     loop {
@@ -85,7 +85,7 @@ fn Guest.leave(g: Guest) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe } {
     g.plugin.close()
 }
 
-fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe } {
+fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
     match move ask {
         .Load { track, ticket, path, state, show } => {
             if !daw.inst.is_plugin(path) {

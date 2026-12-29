@@ -94,6 +94,7 @@ pub fn Inst.render(mut s: Inst, mut mix: [f32], frames: u64) {
     match s.kind {
         .Synth => s.synth.render(mut mix, frames)
         .Drums => s.drums.render(mut mix, frames)
-        .Sampler => s.sampler.render(mut mix, frames)
+        // Its sound is in memory that only `daw.out.Voice.host` may read, so it goes with the plugins.
+        .Sampler => {}
     }
 }

@@ -1,32 +1,551 @@
-/// Plays a WAV file across the keyboard.
+/// Plays a WAV file across the keyboard. `open` leaves the sound in memory with smaller copies of
+/// itself for the high notes; the realtime thread only reads it.
 namespace daw.sampler
 
-pub struct Sampler { live: bool = false }
+const VOICES: u64 = 16
+/// Frames rendered at a time.
+const STEP: u64 = 64
+/// The longest sound, ten minutes, and the longest one that gets the smaller copies.
+const LONGEST: u64 = 28_800_000
+const COPIED: u64 = 5_760_000
+/// Silence around every copy, so that reading near an end needs no care.
+const PAD: u64 = 32
+/// Each copy has half the frames of the one before.
+const COPIES: u64 = 6
 
-pub fn params() -> Vec<daw.inst.Param> { [] }
+// Sixteen frames make one: a table with their weights for 128 places between two frames, in five
+// versions that let less and less treble through. Every weight is there twice, left and right.
+const PLACES: u64 = 128
+const CUTS: u64 = 5
+const TABLE: u64 = 20640
 
-pub fn Sampler.new() -> Sampler { Sampler {} }
+/// Loops shorter than this are a wave, and their seam is part of the tone.
+const WAVE: f64 = 960.0
+
+const ROOT: u64 = 0
+const TUNE: u64 = 1
+const START: u64 = 2
+const END: u64 = 3
+const LOOP: u64 = 4
+const ONE_SHOT: u64 = 5
+const ATTACK: u64 = 6
+const DECAY: u64 = 7
+const SUSTAIN: u64 = 8
+const RELEASE: u64 = 9
+const CUTOFF: u64 = 10
+const VELOCITY: u64 = 11
+const LEVEL: u64 = 12
+const CONTROLS: u64 = 13
+const NAMES: [str; 13] = ["Root", "Tune", "Start", "End", "Loop", "One shot", "Attack", "Decay", "Sustain", "Release", "Cutoff", "Velocity", "Level"]
+/// Middle C plays the file as it is, 6 dB down to leave room for chords.
+const STARTS: [u32; 13] = [472, 500, 0, 1000, 0, 0, 0, 500, 1000, 370, 1000, 700, 354]
+
+pub fn params() -> Vec<daw.inst.Param> {
+    let out: Vec<daw.inst.Param> = []
+    for i in 0..CONTROLS { out.push(daw.inst.Param { name: NAMES[i].clone(), start: STARTS[i] }) }
+    out
+}
+
+pub fn text_of(i: u64, value: u32) -> str {
+    match i {
+        0 => daw.knob.note_text(root(value))
+        1 => daw.knob.semis_text(value)
+        2 | 3 => if value % 10 == 0 { "${value / 10}%" } else { "${value / 10}.${value % 10}%" }
+        4 | 5 => if value >= 500 { "On" } else { "Off" }
+        6 => daw.knob.time_text(attack(value))
+        7 => daw.knob.time_text(decay(value))
+        9 => daw.knob.time_text(release(value))
+        10 => if value >= 1000 { "Off" } else { daw.knob.hz_text(daw.knob.between(value, 30.0, 20000.0)) }
+        12 => daw.knob.gain_text(value)
+        _ => daw.knob.percent(daw.knob.part(value))
+    }
+}
 
 @budget(max_heap_allocs: 0)
-pub fn Sampler.set(mut _s: Sampler, _i: u64, _value: u32) {}
+fn root(v: u32) -> u32 { (std.num.min(v, 1000) * 127 + 500) / 1000 }
+@budget(max_heap_allocs: 0)
+fn attack(v: u32) -> f32 { if v == 0 { 0.0 } else { daw.knob.between(v, 0.5, 5000.0) } }
+@budget(max_heap_allocs: 0)
+fn decay(v: u32) -> f32 { daw.knob.between(v, 5.0, 10000.0) }
+@budget(max_heap_allocs: 0)
+fn release(v: u32) -> f32 { daw.knob.between(v, 3.0, 10000.0) }
+
+@derive(Eq, Show)
+pub struct Error { why: str }
+
+priv fn no(why: str) -> Error { Error { why: why.clone() } }
+
+/// How many copies a sound has, and where in the block each one starts, in `f32`s.
+@budget(max_heap_allocs: 0)
+fn copies(frames: u64) -> u64 { if frames <= COPIED { COPIES } else { 1 } }
+@budget(max_heap_allocs: 0)
+fn halved(frames: u64, k: u64) -> u64 { (frames + (1 << k) - 1) >> k }
+@budget(max_heap_allocs: 0)
+fn place(frames: u64, k: u64) -> u64 {
+    let at = TABLE + PAD * 2
+    for j in 0..k { at += (halved(frames, j) + PAD * 2) * 2 }
+    at
+}
+
+/// Reads a WAV file for the realtime thread. Runs on the plugins' thread.
+///
+/// `Sample.at` is not the sound itself but a word with its address, 0 once it is closed. That word
+/// is never freed, and it is 8 past what `calloc` gave, which no other id can be: `calloc` gives
+/// multiples of 16. So `close` knows what is ours without looking, and may be told twice.
+pub fn open(path: str) -> daw.inst.Sample needs { daw.vst3.Sys, std.Unsafe, std.sys.Fs } fails { Error } {
+    let clip = decode(path)?
+    let frames = audio.resampled_frames(clip.frames(), clip.sample_rate, daw.out.RATE)
+    if frames == 0 { fail no("there is no sound in it") }
+    if frames > LONGEST { fail no("it is longer than 10 minutes") }
+    let n = copies(frames)
+    let block = daw.vst3.Sys.calloc(place(frames, n), 4)
+    let word = if block == 0 { 0u64 } else { daw.vst3.Sys.calloc(2, 8) }
+    if word == 0 {
+        daw.vst3.Sys.free(block)
+        fail no("there is not enough memory for it")
+    }
+    weigh(block)
+    let to = std.ffi.MutPtr.from_raw<f32>(block + place(frames, 0) * 4)
+    let f = audio.PolyphaseResampler.new(clip.sample_rate, daw.out.RATE)
+    for i in 0..frames {
+        let (l, r) = f.sample_stereo(clip.samples, 0, clip.frames(), i)
+        to.write_at(i * 2, l)
+        to.write_at(i * 2 + 1, r)
+    }
+    for k in 1..n { halve(block + place(frames, k - 1) * 4, block + place(frames, k) * 4, halved(frames, k)) }
+    std.ffi.MutPtr.from_raw<u64>(word + 8).write(block)
+    daw.inst.Sample { at: word + 8, frames }
+}
+
+/// Frees the memory of the sound at `id`, if it is one of them.
+pub fn close(id: u64) needs { daw.vst3.Sys, std.Unsafe } {
+    if id % 16 != 8 { return }
+    let word = std.ffi.MutPtr.from_raw<u64>(id)
+    // Freeing 0 does nothing.
+    daw.vst3.Sys.free(word.read())
+    word.write(0)
+}
+
+priv fn decode(path: str) -> audio.Buffer needs { std.sys.Fs } fails { Error } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail no("its file is missing or cannot be read") }
+    mend(mut bytes)
+    try { audio.decode_wav(bytes)? } catch {
+        audio.Error { detail } => fail no(
+            if detail.contains("header") && !detail.contains("chunk") { "it is not a WAV file" }
+            else if detail.contains("mono or stereo") { "only mono and stereo files can be played" }
+            else if detail.contains("unsupported") { "its format is not supported, only PCM and 32 bit float" }
+            else { "the file is damaged or incomplete" }
+        )
+    }
+}
+
+/// Many programs count one byte too many or too few in the header, and everybody plays their files.
+priv fn mend(mut b: Vec<u8>) {
+    if b.len() < 12 { return }
+    if b.len() % 2 == 1 { b.push(0) }
+    let said = std.bytes.load_u32_le(b, 4).to_u64()
+    let size = std.num.min(said + said % 2, b.len() - 8)
+    for i in 0..4u64 { b[4 + i] = (size >> (i * 8) & 0xff).to_u8() }
+}
+
+/// Writes the table of weights at `block`.
+priv fn weigh(block: u64) needs { std.Unsafe } {
+    let to = std.ffi.MutPtr.from_raw<f32>(block)
+    for c in 0..CUTS {
+        let cut = 1.0 / (1.0 + c.to_f64() * 0.25)
+        for p in 0..=PLACES {
+            let w: [f64; 16] = [0.0; 16]
+            let sum: f64 = 0.0
+            for j in 0..16u64 {
+                w[j] = lobe(j.to_f64() - 7.0 - p.to_f64() / PLACES.to_f64(), 8.0, cut)
+                sum += w[j]
+            }
+            for j in 0..16u64 {
+                let at = (c * (PLACES + 1) + p) * 32 + j * 2
+                to.write_at(at, (w[j] / sum).to_f32())
+                to.write_at(at + 1, (w[j] / sum).to_f32())
+            }
+        }
+    }
+}
+
+/// A sinc that lets `cut` of the band through, and fades out `reach` frames away.
+priv fn lobe(x: f64, reach: f64, cut: f64) -> f64 {
+    if x.abs() >= reach { return 0.0 }
+    // Exactly none of the neighbours when it falls on a frame: the file comes out as it went in.
+    if cut == 1.0 && x == std.f64.floor(x) { return if x == 0.0 { 1.0 } else { 0.0 } }
+    let a = std.f64.PI * x * cut
+    let t = std.f64.PI * x / reach
+    (if a.abs() < 1.0e-9 { 1.0 } else { std.f64.sin(a) / a }) * (0.42 + 0.5 * std.f64.cos(t) + 0.08 * std.f64.cos(2.0 * t))
+}
+
+/// Writes at `to` the `frames` that are every other one of those at `from`, without the treble that
+/// no longer fits.
+priv fn halve(from: u64, to: u64, frames: u64) needs { std.Unsafe } {
+    let w: [f32; 63] = [0.0; 63]
+    let sum: f64 = 0.0
+    for j in 0..63u64 { sum += lobe(j.to_f64() - 31.0, 32.0, 0.5) }
+    for j in 0..63u64 { w[j] = (lobe(j.to_f64() - 31.0, 32.0, 0.5) / sum).to_f32() }
+    let x = std.ffi.MutPtr.from_raw<f32>(from - 31 * 8)
+    let y = std.ffi.MutPtr.from_raw<f32>(to)
+    for i in 0..frames {
+        let (l, r): (f32, f32) = (0.0, 0.0)
+        for j in 0..63u64 {
+            l += x.read_at((i * 2 + j) * 2) * w[j]
+            r += x.read_at((i * 2 + j) * 2 + 1) * w[j]
+        }
+        y.write_at(i * 2, l)
+        y.write_at(i * 2 + 1, r)
+    }
+}
+
+@derive(Copy, Eq)
+enum Stage { Off, Attack, Hold, Release }
+
+@derive(Copy)
+struct Voice {
+    stage: Stage = .Off
+    pitch: u8 = 0
+    age: u64 = 0
+    /// Where it is in the sound, and how far it goes each frame.
+    pos: f64 = 0.0
+    step: f64 = 1.0
+    from: f64 = 0.0
+    to: f64 = 0.0
+    gain: f32 = 0.0
+    env: f32 = 0.0
+    /// It has jumped to a new place: whatever step that makes is smoothed over.
+    fresh: bool = true
+    /// The last frame it gave.
+    l: f32 = 0.0
+    r: f32 = 0.0
+}
+
+/// Everything the voices share during one stretch.
+@derive(Copy)
+struct Setup { block: u64, frames: u64, turns: bool, up: f32, hold: f32, fall: f32, out: f32 }
+
+pub struct Sampler {
+    live: bool = false
+    values: [u32; 13] = STARTS
+    sample: daw.inst.Sample = daw.inst.Sample {}
+    voices: Vec<Voice>
+    starts: u64 = 0
+    /// What is left of the last jumps. It fades in a few milliseconds, so nothing ever clicks.
+    rest_l: f32 = 0.0
+    rest_r: f32 = 0.0
+    level: f32 = 0.5
+    /// The filter: how much of it is heard, where it is, and its memory.
+    wet: f32 = 0.0
+    cutoff: f32 = 1.0
+    sl: f32 = 0.0
+    tl: f32 = 0.0
+    sr: f32 = 0.0
+    tr: f32 = 0.0
+}
+
+pub fn Sampler.new() -> Sampler {
+    let s = Sampler { voices: Vec.filled(VOICES, Voice {}) }
+    s.settle(1.0)
+    s
+}
 
 @budget(max_heap_allocs: 0)
-pub fn Sampler.note(mut _s: Sampler, _pitch: u8, _vel: f32, _on: bool) {}
+pub fn Sampler.set(mut s: Sampler, i: u64, value: u32) {
+    if i >= CONTROLS { return }
+    s.values[i] = std.num.min(value, 1000)
+    if !s.live { s.settle(1.0) }
+}
+
+@budget(max_heap_allocs: 0)
+fn Sampler.settle(mut s: Sampler, by: f32) {
+    s.level += (daw.knob.gain(s.values[LEVEL]) - s.level) * by
+    s.cutoff += (daw.knob.part(s.values[CUTOFF]) - s.cutoff) * by
+    s.wet += ((if s.values[CUTOFF] < 1000 { 1.0 } else { 0.0 }) - s.wet) * by
+    if s.wet < 0.001 { s.wet = 0.0 }
+}
 
 @budget(max_heap_allocs: 0)
 pub fn Sampler.active(s: Sampler) -> bool { s.live }
 
-@budget(max_heap_allocs: 0)
-pub fn Sampler.render(mut _s: Sampler, mut _mix: [f32], _frames: u64) {}
-
-pub struct Error { why: str }
-
-/// Reads a WAV file for the realtime thread. Runs on the plugins' thread.
-pub fn open(_path: str) -> daw.inst.Sample needs { daw.vst3.Sys, std.Unsafe } fails { Error } { fail Error { why: "not yet" } }
-
-/// Frees the memory of the sound at `id`, if it is one of them.
-pub fn close(_id: u64) needs { daw.vst3.Sys, std.Unsafe } {}
-
 /// What it plays from now on. The old sound is not touched again after this returns.
 @budget(max_heap_allocs: 0)
-pub fn Sampler.load(mut _s: Sampler, _sample: daw.inst.Sample) {}
+pub fn Sampler.load(mut s: Sampler, sample: daw.inst.Sample) {
+    for i in 0..VOICES { s.cut(i) }
+    s.sample = sample
+}
+
+/// Stops a voice at once. What it was at fades out on its own.
+@budget(max_heap_allocs: 0)
+fn Sampler.cut(mut s: Sampler, i: u64) {
+    if s.voices[i].stage == .Off { return }
+    s.rest_l += s.voices[i].l
+    s.rest_r += s.voices[i].r
+    s.voices[i].stage = .Off
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Sampler.note(mut s: Sampler, pitch: u8, vel: f32, on: bool) {
+    if !on {
+        if s.values[ONE_SHOT] >= 500 { return }
+        for i in 0..VOICES { if s.voices[i].pitch == pitch && s.voices[i].stage != .Off { s.voices[i].stage = .Release } }
+        return
+    }
+    if s.sample.frames == 0 { return }
+    let i = s.free()
+    s.cut(i)
+    let frames = s.sample.frames.to_f64()
+    // Never less than a few frames, whatever the two controls say.
+    let least = std.num.min(32.0, frames)
+    let to = std.num.max(std.f64.floor(frames * s.values[END].to_f64() / 1000.0), least)
+    let from = std.num.min(std.f64.floor(frames * s.values[START].to_f64() / 1000.0), to - least)
+    let semis = pitch.to_f32() - root(s.values[ROOT]).to_f32() + daw.knob.semis(s.values[TUNE])
+    let much = daw.knob.part(s.values[VELOCITY])
+    let loud = std.f32.pow(std.num.clamp(vel, 0.0, 1.0), 1.5)
+    s.starts += 1
+    s.voices[i] = Voice {
+        stage: .Attack, pitch, age: s.starts, pos: from, from, to
+        step: if semis == 0.0 { 1.0 } else { std.f64.exp2(semis.to_f64() / 12.0) }
+        gain: 1.0 - much + much * loud
+    }
+    s.live = true
+}
+
+/// A voice for a new note: a silent one, or else the quietest of those let go, or the oldest.
+@budget(max_heap_allocs: 0)
+fn Sampler.free(s: Sampler) -> u64 {
+    let best: u64 = 0
+    for i in 0..VOICES {
+        let (v, b) = (s.voices[i], s.voices[best])
+        if v.stage == .Off { return i }
+        if v.stage == .Release { if b.stage != .Release || v.env < b.env { best = i } }
+        else if b.stage != .Release && v.age < b.age { best = i }
+    }
+    best
+}
+
+/// One whole cycle, with each of the first `n` notes on its frame.
+@budget(max_heap_allocs: 0)
+pub fn Sampler.play(mut s: Sampler, notes: [daw.vst3.Note], n: u64, mut one: [f32], frames: u64) needs { std.Unsafe } {
+    let at: u64 = 0
+    for i in 0..n {
+        let to = std.num.clamp(notes[i].at.to_u64(), at, frames)
+        s.render(mut one[at * 2..to * 2], to - at)
+        s.note(notes[i].pitch, notes[i].vel, notes[i].on)
+        at = to
+    }
+    s.render(mut one[at * 2..frames * 2], frames - at)
+}
+
+/// Adds `frames` interleaved stereo frames to `mix`.
+@budget(max_heap_allocs: 0)
+pub fn Sampler.render(mut s: Sampler, mut mix: [f32], frames: u64) needs { std.Unsafe } {
+    let at: u64 = 0
+    while at < frames && s.live {
+        let n = std.num.min(frames - at, STEP)
+        s.stretch(mut mix[at * 2..(at + n) * 2], n)
+        at += n
+    }
+}
+
+/// How much is left each frame of what falls to a third in `ms`.
+@budget(max_heap_allocs: 0)
+fn left(ms: f32) -> f32 { audio.fast_exp(-1.0 / (ms * 48.0)) }
+
+@budget(max_heap_allocs: 0)
+fn Sampler.stretch(mut s: Sampler, mut mix: [f32], n: u64) needs { std.Unsafe } {
+    let l: [f32; 64] = [0.0; 64]
+    let r: [f32; 64] = [0.0; 64]
+    let was = s.level
+    s.settle(0.25)
+    let block: u64 = if s.sample.at == 0 { 0 } else { std.ffi.Ptr.from_raw<u64>(s.sample.at).read() }
+    let ms = attack(s.values[ATTACK])
+    let k = Setup {
+        block, frames: s.sample.frames
+        turns: s.values[LOOP] >= 500 && s.values[ONE_SHOT] < 500
+        up: if ms == 0.0 { 1.0 } else { 1.0 / (ms * 48.0) }
+        hold: daw.knob.part(s.values[SUSTAIN]), fall: 1.0 - left(decay(s.values[DECAY])), out: left(release(s.values[RELEASE]))
+    }
+    let busy = false
+    for i in 0..VOICES {
+        if s.voices[i].stage == .Off { continue }
+        let (a, b) = s.voices[i].render(k, mut l, mut r, n)
+        s.rest_l += a
+        s.rest_r += b
+        busy = true
+    }
+    for i in 0..n {
+        l[i] += s.rest_l
+        r[i] += s.rest_r
+        s.rest_l *= 0.985
+        s.rest_r *= 0.985
+    }
+    if s.rest_l.abs() + s.rest_r.abs() < 0.000001 {
+        s.rest_l = 0.0
+        s.rest_r = 0.0
+    } else { busy = true }
+    if s.wet > 0.0 && s.filter(mut l, mut r, n) { busy = true }
+    let by = (s.level - was) / n.to_f32()
+    for i in 0..n {
+        let g = was + by * i.to_f32()
+        mix[i * 2] += l[i] * g
+        mix[i * 2 + 1] += r[i] * g
+    }
+    if !busy {
+        s.live = false
+        s.settle(1.0)
+    }
+}
+
+/// Two poles that take the treble off. Says whether it still has something to give.
+@budget(max_heap_allocs: 0)
+fn Sampler.filter(mut s: Sampler, mut l: [f32; 64], mut r: [f32; 64], n: u64) -> bool {
+    let x = daw.knob.between((s.cutoff * 1000.0).to_u32(), 30.0, 20000.0) / 96000.0
+    let g = audio.fast_sin01(x) / audio.fast_sin01(x + 0.25)
+    let a = 1.0 / (1.0 + g * (g + 1.4142))
+    let (b, c) = (g * a, g * g * a)
+    for i in 0..n {
+        let v = l[i] - s.tl
+        let w = r[i] - s.tr
+        let (p, q) = (a * s.sl + b * v, a * s.sr + b * w)
+        let (y, z) = (s.tl + b * s.sl + c * v, s.tr + b * s.sr + c * w)
+        s.sl = 2.0 * p - s.sl
+        s.tl = 2.0 * y - s.tl
+        s.sr = 2.0 * q - s.sr
+        s.tr = 2.0 * z - s.tr
+        l[i] += (y - l[i]) * s.wet
+        r[i] += (z - r[i]) * s.wet
+    }
+    if s.sl.abs() + s.tl.abs() + s.sr.abs() + s.tr.abs() > 0.000001 { return true }
+    s.sl = 0.0
+    s.tl = 0.0
+    s.sr = 0.0
+    s.tr = 0.0
+    false
+}
+
+/// Which copy of the sound to read, and how.
+@derive(Copy)
+struct Reader { sound: u64, weights: u64, scale: f64, whole: bool }
+
+@budget(max_heap_allocs: 0)
+fn Reader.at(k: Setup, step: f64, wave: bool) -> Reader {
+    let copy: u64 = 0
+    let scale: f64 = 1.0
+    // A wave has to be read from the first one, the only one where its length is exact.
+    while !wave && step * scale >= 2.0 && copy + 1 < copies(k.frames) {
+        copy += 1
+        scale *= 0.5
+    }
+    let cut = std.num.min(std.f64.ceil(std.num.max(step * scale - 1.0, 0.0) * 4.0).to_u64(), CUTS - 1)
+    Reader { sound: k.block + place(k.frames, copy) * 4, weights: k.block + cut * (PLACES + 1) * 128, scale, whole: cut == 0 }
+}
+
+@inline
+fn eight(at: u64) -> simd<f32, 8> needs { std.Unsafe } { std.simd.f32x8.from_array(std.ffi.Ptr.from_raw<[f32; 8]>(at).read()) }
+
+/// The sound at `pos`, which is inside it.
+@inline
+fn Reader.read(d: Reader, pos: f64) -> (f32, f32) needs { std.Unsafe } {
+    let x = pos * d.scale
+    let i = x.to_u64()
+    let f = (x - i.to_f64()).to_f32() * 128.0
+    let at = d.sound + i * 8
+    if f == 0.0 && d.whole { return (std.ffi.Ptr.from_raw<f32>(at).read(), std.ffi.Ptr.from_raw<f32>(at + 4).read()) }
+    let p = std.num.min(f.to_u64(), PLACES - 1)
+    let t = std.simd.f32x8.splat(f - p.to_f32())
+    let w = d.weights + p * 128
+    let sum = std.simd.f32x8.splat(0.0)
+    for q in 0..4u64 {
+        let a = eight(w + q * 32)
+        sum += (a + (eight(w + 128 + q * 32) - a) * t) * eight(at - 56 + q * 32)
+    }
+    let s = sum.to_array()
+    (s[0] + s[2] + s[4] + s[6], s[1] + s[3] + s[5] + s[7])
+}
+
+/// The same for a loop so short that it is a wave: past its end comes its start.
+@budget(max_heap_allocs: 0)
+fn Reader.wave(d: Reader, pos: f64, from: u64, len: u64) -> (f32, f32) needs { std.Unsafe } {
+    let i = pos.to_u64()
+    let f = (pos - i.to_f64()).to_f32() * 128.0
+    let p = std.num.min(f.to_u64(), PLACES - 1)
+    let w = std.ffi.Ptr.from_raw<f32>(d.weights + p * 128)
+    let x = std.ffi.Ptr.from_raw<f32>(d.sound)
+    let (l, r): (f32, f32) = (0.0, 0.0)
+    for j in 0..16u64 {
+        let g = w.read_at(j * 2) + (w.read_at(32 + j * 2) - w.read_at(j * 2)) * (f - p.to_f32())
+        // `len` is at least 8, so this never goes below 0.
+        let at = (from + (i - from + len * 2 + j - 7) % len) * 2
+        l += x.read_at(at) * g
+        r += x.read_at(at + 1) * g
+    }
+    (l, r)
+}
+
+/// Adds `n` frames. Returns the steps it made on the way, for the caller to smooth.
+@budget(max_heap_allocs: 0)
+fn Voice.render(mut v: Voice, k: Setup, mut l: [f32; 64], mut r: [f32; 64], n: u64) -> (f32, f32) needs { std.Unsafe } {
+    let (rest_l, rest_r): (f32, f32) = (0.0, 0.0)
+    let len = v.to - v.from
+    let turns = k.turns && len >= 32.0
+    let wave = turns && len < WAVE
+    let d = Reader.at(k, v.step, wave)
+    // Where the end starts to turn into what comes before the start.
+    let blend = std.num.clamp(v.from, 144.0, 480.0)
+    let last = 96.0 * std.num.max(v.step, 0.25)
+    for i in 0..n {
+        if v.pos >= v.to {
+            if !turns {
+                rest_l += v.l
+                rest_r += v.r
+                v.stage = .Off
+                break
+            }
+            v.pos = v.from + std.f64.rem_euclid(v.pos - v.from, len)
+            // With nothing before the start to come from, it is a jump.
+            if !wave && v.from < blend { v.fresh = true }
+        }
+        // Only near its ends does a wave need the other one.
+        let (a, b) = if wave && (v.pos < v.from + 8.0 || v.pos + 9.0 > v.to) { d.wave(v.pos, v.from.to_u64(), len.to_u64()) } else { d.read(v.pos) }
+        if !wave {
+            let near = v.to - v.pos
+            if turns && near < blend {
+                let t = (1.0 - near / blend).to_f32()
+                let (p, q) = if v.pos >= len { d.read(v.pos - len) } else { (0.0f32, 0.0f32) }
+                a += (p - a) * t
+                b += (q - b) * t
+            } else if !turns && near < last {
+                let t = (near / last).to_f32()
+                a *= t
+                b *= t
+            }
+        }
+        match v.stage {
+            .Attack => {
+                v.env += k.up
+                if v.env >= 1.0 {
+                    v.env = 1.0
+                    v.stage = .Hold
+                }
+            }
+            .Hold => v.env += (k.hold - v.env) * k.fall
+            _ => v.env *= k.out
+        }
+        let g = v.env * v.gain
+        a *= g
+        b *= g
+        if v.fresh {
+            v.fresh = false
+            rest_l += v.l - a
+            rest_r += v.r - b
+        }
+        l[i] += a
+        r[i] += b
+        v.l = a
+        v.r = b
+        v.pos += v.step
+    }
+    if v.env < 0.0001 && (v.stage == .Release || v.stage == .Hold && k.hold == 0.0) { v.stage = .Off }
+    (rest_l, rest_r)
+}
