@@ -242,7 +242,7 @@ fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
                 words(mut v, place_text(r.head), at.x, at.y, at.w - 8.0, at.h, BIG, STRONG, .Right)
             }
             .Play => {
-                switch(mut v, "", at, lit_if(r.playing, ACCENT), hot)
+                switch(mut v, "", at, lit_if(r.playing, PLAY), hot)
                 marks.push(mark_in(at, .Play, if r.playing { DARK } else { TEXT }))
             }
             .Stop => {

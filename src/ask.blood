@@ -76,7 +76,7 @@ fn ask_paint(r: Roll, mut v: ui.View<Msg>, a: Ask) {
         let b = r.ask_button(i)
         let hot = inside(b, r.px, r.py)
         let first = i == 0
-        let _ = v.paint_rect(ui.PaintRect { at: b, fill: if first { over(ACCENT, STRONG, if hot { 0.25 } else { 0.0 }) } else { rgb(if hot { HOT } else { SURFACE }) }, radius: RADIUS })
+        let _ = v.paint_rect(ui.PaintRect { at: b, fill: if first { over(ACCENT, STRONG, if hot { 0.25 } else { 0.0 }) } else { rgb(if hot { HOT } else { BUTTON }) }, radius: RADIUS })
         words(mut v, a.buttons[i], b.x, b.y, b.w, b.h, BIG, if first { DARK } else { TEXT }, .Center)
     }
 }

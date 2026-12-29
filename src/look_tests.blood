@@ -137,3 +137,10 @@ test "the camera stays still while the mouse is at work, and finds the notes aft
     let _ = r.song_ready(0)
     assert r.cur == 1 && r.cam.x != was.x && r.clip_shown() is .Some(i) && r.cam.x_of(r.tracks[1].clips[i].start.to_f32()) >= KEYS_W
 }
+
+test "everything that has to be read can be" {
+    for back in [WELL, SURFACE, PANEL, RAISED, BUTTON, HOT] { assert ui.tokens.meets_aa(TEXT, back) }
+    for back in [WELL, SURFACE, PANEL, RAISED, BUTTON] { assert ui.tokens.meets_aa(FAINT, back) }
+    for back in [ACCENT, PLAY, DANGER, MUTE, SOLO, CHOSEN, STRONG] { assert ui.tokens.meets_aa(DARK, back) }
+    for back in COLORS { assert ui.tokens.meets_aa(DARK, back) }
+}

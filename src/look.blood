@@ -3,53 +3,63 @@
 /// clips and what is on.
 namespace daw.roll
 
-/// Sunk into the rest: numbers that can be changed, meters, grooves.
-pub const WELL: u32 = 0x1c1c1c
-/// Between two parts.
-pub const LINE: u32 = 0x222222
-/// Where the work is: lanes, the grid, the space nothing takes. And a button, on what is lighter.
-pub const SURFACE: u32 = 0x303030
-/// What holds controls.
-pub const PANEL: u32 = 0x3b3b3b
-/// The title of something, and the chosen track.
-pub const RAISED: u32 = 0x4b4b4b
-/// A button under the pointer.
-pub const HOT: u32 = 0x5c5c5c
+/// The colours are the ones of Blood's own kit, `ui.tokens`: its dark surfaces, its inks and its accent.
+/// What it does not have is worked out from them, and says so.
+const TONES: [ui.tokens.ToneRow; 5] = ui.tokens.DARK_TONES
+const INKS: [ui.tokens.InkRow; 8] = ui.tokens.DARK_INKS
 
-/// To be read on any of those greys, and on all but the last two.
-pub const TEXT: u32 = 0xdedede
-pub const FAINT: u32 = 0xacacac
+/// Sunk into the rest: numbers that can be changed, meters, grooves. `Sunken`.
+pub const WELL: u32 = TONES[0].rgb
+/// Between two parts.
+pub const LINE: u32 = TONES[0].rgb
+/// Where the work is: lanes, the grid, the space nothing takes. `Base`.
+pub const SURFACE: u32 = TONES[1].rgb
+/// What holds controls. `Raised`.
+pub const PANEL: u32 = TONES[2].rgb
+/// The title of something, and the chosen track. `Overlay`.
+pub const RAISED: u32 = TONES[3].rgb
+/// A button. `Selected`.
+pub const BUTTON: u32 = TONES[4].rgb
+/// A button under the pointer: a step further on.
+pub const HOT: u32 = 0x323941
+
+/// To be read on any of those greys.
+pub const TEXT: u32 = INKS[0].rgb
+pub const FAINT: u32 = INKS[1].rgb
 /// What is chosen or being changed.
 pub const STRONG: u32 = 0xffffff
 /// On a colour.
-pub const DARK: u32 = 0x161616
+pub const DARK: u32 = TONES[0].rgb
 
 /// What is on: the playhead, a control being used, the place typed into.
-pub const ACCENT: u32 = 0xffb454
-pub const RECORD: u32 = 0xf0554a
-pub const DANGER: u32 = 0xf0766a
-pub const MUTE: u32 = ACCENT
-pub const SOLO: u32 = 0x74b8f5
+pub const ACCENT: u32 = INKS[3].rgb
+pub const RECORD: u32 = INKS[3].rgb
+pub const PLAY: u32 = INKS[5].rgb
+pub const DANGER: u32 = INKS[7].rgb
+pub const MUTE: u32 = INKS[6].rgb
+pub const SOLO: u32 = INKS[4].rgb
 /// The meters: up to 6 dB from the end, from there, and what stays of the loudest.
-pub const LOUD: u32 = 0x7cc492
-pub const LOUDER: u32 = 0xe6cf6a
-pub const PEAK: u32 = 0xb4dcc0
+pub const LOUD: u32 = INKS[5].rgb
+pub const LOUDER: u32 = INKS[6].rgb
+pub const PEAK: u32 = INKS[0].rgb
 
-/// A colour for each track, repeated after eight. All of them take dark text, and none is the accent.
-pub const COLORS: [u32; 8] = [0x7cc99a, 0x7db2ea, 0xec917a, 0xb99be3, 0xc6cf74, 0xe78fac, 0x6fc7cd, 0xcbb08a]
+/// A colour for each track, repeated after eight. As light as the kit's inks (OKLCH 0.78, chroma
+/// 0.105), at hues 150, 255, 50, 305, 110, 350, 200 and 80: all take dark text, and none is the accent.
+pub const COLORS: [u32; 8] = [0x85cb94, 0x89bafa, 0xeea37a, 0xc7a6ee, 0xbbbd6c, 0xeb9bc1, 0x56ccd2, 0xdbb066]
 /// A track that is not heard.
-pub const SILENT: u32 = 0x858585
+pub const SILENT: u32 = INKS[2].rgb
 
-/// The rows of black keys, and the lines of time: sixteenths, beats and bars.
-pub const ROW_BLACK: u32 = 0x2a2a2a
-pub const GRID: u32 = 0x292929
-pub const GRID_BEAT: u32 = 0x232323
-pub const GRID_BAR: u32 = 0x161616
-pub const KEY_WHITE: u32 = 0xc9c9c9
-pub const KEY_BLACK: u32 = 0x2b2b2b
+/// The rows of black keys, and the lines of time: sixteenths, beats and bars. The last one is as
+/// far from `Selected` as that is from `Raised`.
+pub const ROW_BLACK: u32 = TONES[0].rgb
+pub const GRID: u32 = TONES[2].rgb
+pub const GRID_BEAT: u32 = TONES[4].rgb
+pub const GRID_BAR: u32 = 0x3a424c
+pub const KEY_WHITE: u32 = INKS[1].rgb
+pub const KEY_BLACK: u32 = TONES[2].rgb
 
 /// The button of what is showing.
-pub const CHOSEN: u32 = 0xb8b8b8
+pub const CHOSEN: u32 = INKS[1].rgb
 
 /// The strip with the name of a device, a track or a clip.
 pub const TITLE_H: f32 = 16.0
@@ -58,7 +68,7 @@ pub const BIG: f32 = 11.0
 pub const SMALL: f32 = 10.0
 pub const TINY: f32 = 9.0
 /// Of buttons and fields. The rest is square.
-const RADIUS: f32 = 1.5
+const RADIUS: f32 = ui.tokens.RADIUS_SM
 
 @inline
 @budget(max_heap_allocs: 0)
@@ -126,7 +136,7 @@ fn lit_if(on: bool, c: u32) -> Option<u32> { if on { .Some(c) } else { .None } }
 
 /// A button that says something, `lit` if it is on. `hot` is under the pointer.
 fn switch(mut v: ui.View<Msg>, s: str, at: ui.Rect, lit: Option<u32>, hot: bool) {
-    round(mut v, at.x, at.y, at.w, at.h, lit ?? if hot { HOT } else { SURFACE })
+    round(mut v, at.x, at.y, at.w, at.h, lit ?? if hot { HOT } else { BUTTON })
     words(mut v, s, at.x, at.y, at.w, at.h, SMALL, if lit is .Some(_) { DARK } else { TEXT }, .Center)
 }
 

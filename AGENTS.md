@@ -60,7 +60,7 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 
 ## La 0.1.0 (2026-12-29)
 
-- Dos disposiciones, Ctrl+L: `Layout.Split` (tipo Ableton, por defecto) y `Layout.Full` (tipo FL). `Roll.place(Area)` dice dónde va cada parte; el ancho de una parte es `r.parts_w()`, nunca `r.w`. Paleta y medidas en `src/look.blood`.
+- Dos disposiciones, Ctrl+L: `Layout.Split` (tipo Ableton, por defecto) y `Layout.Full` (tipo FL). `Roll.place(Area)` dice dónde va cada parte; el ancho de una parte es `r.parts_w()`, nunca `r.w`. Paleta y medidas en `src/look.blood`, que toma los colores de `ui.tokens` (el kit de Blood): no escribas colores sueltos.
 - Los clips (`src/clips.blood`) son regiones que poseen notas en posición absoluta; el motor solo ve notas. Toda canción que entre por otra vía que `vein.read` o `Files.adopt` tiene que llamar a `Roll.settle`, o sus notas se quedan sin clip.
 - Qué suena en una pista lo dice `sound.path`: vacío (nuestro sinte), `builtin:drums`, `*.wav` o `*.vst3`. Instrumentos, mandos y presets en `src/inst.blood`. Para cambiarlo, `Roll.play_on`.
 - `src/crew.blood`: reparte las pistas entre hilos con prioridad de tiempo real. `Voice.perform` usa el reparto, `Voice.cycle` un solo hilo; suenan igual, bit a bit (sin probar con plugins). `DRAWBLOOD_THREADS=0` lo apaga. Exportar usa hilos de prioridad normal.
