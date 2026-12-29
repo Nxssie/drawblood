@@ -11,7 +11,9 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 ![The arrangement and the piano roll](docs/drawblood.png)
 
 - Up to 16 tracks, each on a built-in synth, drums, a WAV file or a VST3 instrument.
-- A mixer with volume, pan, reverb and delay.
+- Scales: new and moved notes land on the one you choose, and one click can draw a whole chord.
+- Swing, and a key that makes notes a little less exact.
+- A mixer with volume, pan, reverb, delay, distortion, and tracks that give way to the kick.
 - Songs are `.vein` files: plain text that you can read and compare.
 - A browser with instruments, presets, plugins and samples to drag onto a track.
 - MIDI keyboards, or the computer's own, to play and to record. Metronome and quantise.
@@ -76,8 +78,16 @@ drawblood song.vein --vst Synth.vst3       # put the first track on a plugin
 
 VST3 plugins are looked for in `~/.vst3`, `/usr/lib/vst3` and `/usr/local/lib/vst3`.
 
+Windows instruments work through [yabridge](https://github.com/robbert-vdh/yabridge) and Wine: after
+`yabridgectl add FOLDER` and `yabridgectl sync` they are in the list with the others. Tried with Dexed,
+and only its sound, not its window.
+
 On the piano roll, click to draw a note, drag it to move it, drag its end to stretch it and right
 click to erase it.
+
+The key, the scale, the chords and the swing are over the piano roll. What is already written never
+moves by itself: "Move the notes to it", in the list of scales, does that. Turn up "Duck" in the mixer
+and the track gives way each time the kick plays; right click on it to choose another track.
 
 | Keys | |
 |---|---|
@@ -87,10 +97,11 @@ click to erase it.
 | Ctrl+B | Repeat the selection after itself |
 | Arrows, Shift+Up or Down | Move the selection, by an octave |
 | Ctrl+E, F2 | Split a clip, name it or its track |
-| R, Q | Record, move to the grid |
+| R | Record |
+| Q, H | Move to the grid, make it less exact |
 | Ctrl+K | Play with the letters: A to P are notes, Z and X change the octave, C and V how hard |
 | Ctrl+Alt+B, Ctrl+F | Show the browser, search in it |
-| Alt | Ignore the grid while dragging |
+| Alt | Ignore the grid and the scale |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+wheel | Zoom |
 | E | The instrument's window or controls |

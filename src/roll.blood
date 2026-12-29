@@ -109,7 +109,7 @@ pub fn Track.hear(mut t: Track, state: str) -> bool {
 @derive(Copy, Eq)
 pub struct Globals { tempo: u32 = 12000, loop_from: f32 = 0.0, loop_ticks: f32 = 30720.0, alive: u32 = 1, tune: Tune = Tune {}, swing: daw.song.Swing = daw.song.Swing {} }
 
-pub struct Step { notes: Vec<Before>, globals: Globals, looks: Vec<Look> = [] }
+pub struct Step { notes: Vec<Before>, globals: Globals, looks: Vec<Look> = [], mixes: Vec<Mixed> = [], by_program: bool = false }
 
 /// Another instrument for a track, which the window's loop has to fetch.
 pub struct Swap { track: u64, path: str }
@@ -242,6 +242,8 @@ pub struct Roll {
     mark: f32 = 0.0
     /// How the tracks were whose name or clips the stroke in progress changed.
     looks: Vec<Look> = []
+    /// How those were mixed that a program changed: `src/remix.blood`.
+    mixes: Vec<Mixed> = []
     /// Clips and not notes get the keys, because that was the last part clicked.
     on_song: bool = true
     browser: Browser = Browser {}

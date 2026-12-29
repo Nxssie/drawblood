@@ -1,0 +1,52 @@
+/// How a track is mixed and what it plays on, for undo to put back. The user's own turns of a knob are
+/// not steps of undo; what a program does to the song through `src/tools.blood` is, all of it.
+namespace daw.roll
+
+pub struct Mixed { track: u64, level: u32, pan: u32, reverb: u32, delay: u32, drive: u32, duck: u32, mute: bool, solo: bool, path: str, wait: Option<u64>, params: Vec<u32>, preset: str }
+
+fn Roll.mixed(r: Roll, i: u64) -> Mixed {
+    let t: view Track = r.tracks[i]
+    let params: Vec<u32> = []
+    let (path, wait): (str, Option<u64>) = (t.sound.path.clone(), .None)
+    // One that is still loading counts as if it were there, with the preset it will have.
+    for c in r.coming {
+        if c.track == i {
+            path = c.path.clone()
+            wait = c.preset
+        }
+    }
+    if path == t.sound.path && !daw.inst.is_plugin(path) { for k in 0..daw.inst.params(daw.inst.Kind.of(t.sound.path)).len() { params.push(r.param(i, k)) } }
+    Mixed { track: i, level: t.level, pan: t.pan, reverb: t.reverb, delay: t.delay, drive: t.drive, duck: t.duck, mute: t.mute, solo: t.solo, path, wait, params, preset: t.preset.clone() }
+}
+
+/// To be called before the mix of a track changes.
+fn Roll.touch_mix(mut r: Roll, track: u64) {
+    for m in r.mixes { if m.track == track { return } }
+    let now = r.mixed(track)
+    r.mixes.push(move now)
+}
+
+/// Puts the mix of a step back, and returns what there was.
+fn Roll.mix_back(mut r: Roll, all: Vec<Mixed>) -> Vec<Mixed> {
+    let was: Vec<Mixed> = []
+    for m in all {
+        let i = m.track
+        let now = r.mixed(i)
+        let other = now.path != m.path
+        was.push(move now)
+        r.set_level(i, m.level.to_f32())
+        r.set_pan(i, m.pan)
+        r.set_send(i, false, m.reverb)
+        r.set_send(i, true, m.delay)
+        r.set_drive(i, m.drive)
+        r.set_duck(i, m.duck)
+        r.tracks[i].mute = m.mute
+        r.tracks[i].solo = m.solo
+        // Another instrument comes back as it was left.
+        if other { r.play_on(i, m.path, m.wait) }
+        else { for k in 0..m.params.len() { r.set_param(i, k, m.params[k]) } }
+        r.tracks[i].preset = m.preset.clone()
+    }
+    if !all.is_empty() { r.push_levels() }
+    was
+}

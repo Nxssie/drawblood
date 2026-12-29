@@ -1,0 +1,121 @@
+/// What a program can do with the song, and that all of it can be undone.
+namespace daw.tools
+
+priv fn song() -> daw.roll.Roll {
+    let r = daw.roll.Roll { w: 1280.0, h: 800.0, instruments: [daw.inst.DRUMS.clone()] }
+    r.settle()
+    r
+}
+
+priv fn good(mut r: daw.roll.Roll, name: str, args: str) -> str {
+    let (ok, said) = run(mut r, name, args)
+    if !ok { return "REFUSED: $said" }
+    said
+}
+
+test "notes are written, read, replaced and erased, each in one step of undo" {
+    let r = song()
+    let _ = good(mut r, "write_notes", r#"{"track":1,"notes":[{"start":1,"length":0.5,"pitch":60},{"start":0,"length":1,"pitch":64,"velocity":90}]}"#)
+    let both = "[[0.0,1.0,64,90],[1.0,0.5,60,100]]"
+    assert good(mut r, "get_notes", r#"{"track":1}"#) == both
+    assert r.undo.len() == 1 && r.dirty
+    let _ = good(mut r, "write_notes", r#"{"track":1,"replace":true,"from":1,"to":2,"notes":[{"start":1.5,"length":0.25,"pitch":67}]}"#)
+    assert good(mut r, "get_notes", r#"{"track":1}"#) == "[[0.0,1.0,64,90],[1.5,0.25,67,100]]"
+    let _ = good(mut r, "undo", "{}")
+    assert good(mut r, "get_notes", r#"{"track":1}"#) == both
+    assert good(mut r, "erase_notes", r#"{"track":1,"from":0,"to":8,"pitch":60}"#).starts_with("1 note erased")
+    assert good(mut r, "get_notes", r#"{"track":1}"#) == "[[0.0,1.0,64,90]]"
+    let _ = good(mut r, "undo", "{}")
+    let _ = good(mut r, "undo", "{}")
+    assert good(mut r, "get_notes", r#"{"track":1}"#) == "[]"
+}
+
+test "what is wrong changes nothing at all" {
+    let r = song()
+    let bad = [
+        ("write_notes", r#"{"track":1,"notes":[{"start":0,"length":1,"pitch":60},{"start":0,"length":1,"pitch":128}]}"#)
+        ("write_notes", r#"{"track":2,"notes":[{"start":0,"length":1,"pitch":60}]}"#)
+        ("write_notes", r#"{"track":0,"notes":[{"start":0,"length":1,"pitch":60}]}"#)
+        ("write_notes", r#"{"track":1,"notes":[{"start":-1,"length":1,"pitch":60}]}"#)
+        ("write_notes", r#"{"track":1,"notes":[{"start":0,"length":0,"pitch":60}]}"#)
+        ("write_notes", r#"{"track":1,"notes":[{"start":1e300,"length":1,"pitch":60}]}"#)
+        ("write_notes", r#"{"track":1,"replace":true,"notes":[{"start":0,"length":1,"pitch":60}]}"#)
+        ("write_notes", r#"{"track":1,"notes":[]}"#)
+        ("set_track", r#"{"track":1,"name":"Bass","volume_db":12}"#)
+        ("set_track", r#"{"track":1,"instrument":"/etc/passwd"}"#)
+        ("set_track", r#"{"track":1,"mute":true,"preset":"no such"}"#)
+        ("set_track", r#"{"track":1,"nmae":"x"}"#)
+        ("set_song", r#"{"tempo":140,"scale":"H Major"}"#)
+        ("set_song", r#"{"tempo":140,"swing":90}"#)
+        ("add_track", r#"{"name":""}"#)
+        ("undo", "{}"), ("format_disk", "{}"), ("get_notes", "["), ("get_notes", "")
+    ]
+    for b in bad {
+        let (ok, said) = run(mut r, b.0, b.1)
+        assert !ok && !said.is_empty()
+    }
+    assert r.undo.is_empty() && !r.dirty && r.tempo == daw.roll.Roll {}.tempo && r.tracks.len() == 1 && !r.tracks[0].mute
+}
+
+/// What the plugins' thread does with what was asked for.
+priv fn arrive(mut r: daw.roll.Roll) {
+    let .Some(s) = std.mem.replace(mut r.swap, .None) else { return }
+    provide { std.sys.Stdio.Null } {
+        let k = daw.host.Desk.new()
+        k.hear(mut r, .Loaded { track: s.track, ticket: 0, path: s.path, plugin: .None, sample: daw.inst.Sample {}, heard: "" })
+    }
+}
+
+test "the mix, the instrument and the name go back in one step" {
+    let r = song()
+    let was = daw.vein.write(r)
+    let _ = good(mut r, "set_track", r#"{"track":1,"name":"Drums","instrument":"drum kit","volume_db":-6,"pan":-0.5,"drive":0.3,"duck":1,"mute":true}"#)
+    assert r.tracks[0].name == "Drums" && r.tracks[0].level == 501 && r.tracks[0].pan == 500 && r.tracks[0].drive == 300 && r.tracks[0].mute
+    // It is loaded by the plugins' thread; mixing meanwhile does not call it off.
+    assert r.coming.len() == 1 && r.swap is .Some(_)
+    let _ = good(mut r, "set_track", r#"{"track":1,"preset":"808"}"#)
+    let _ = good(mut r, "set_track", r#"{"track":1,"reverb":0.2}"#)
+    assert r.coming.len() == 1
+    let _ = good(mut r, "undo", "{}")
+    let _ = good(mut r, "undo", "{}")
+    arrive(mut r)
+    assert r.tracks[0].sound.path == daw.inst.DRUMS
+    let now = daw.vein.write(r)
+    assert r.undo.len() == 1
+    r.step_back(false)
+    arrive(mut r)
+    assert daw.vein.write(r) == was
+    r.step_back(true)
+    arrive(mut r)
+    assert daw.vein.write(r) == now
+}
+
+test "what the person did is theirs to undo" {
+    let r = song()
+    let _ = good(mut r, "set_song", r#"{"tempo":128}"#)
+    r.set_tempo(9000)
+    r.finish()
+    assert !run(mut r, "undo", "{}").0 && r.tempo == 9000
+    r.step_back(false)
+    let _ = good(mut r, "undo", "{}")
+    assert r.tempo == 12000
+}
+
+test "a track is added and the song is set" {
+    let r = song()
+    assert good(mut r, "add_track", r#"{"name":"Lead"}"#) == "Lead added: it is track 2"
+    let _ = good(mut r, "set_song", r#"{"tempo":128.5,"scale":"c# minor","swing":58,"loop_start":4,"loop_beats":8}"#)
+    assert r.tempo == 12850 && r.tune == daw.roll.Tune { root: 1, kind: 2 } && r.swing.part == 58 && r.loop_from == 3840.0 && r.loop_ticks == 7680.0
+    let seen = good(mut r, "get_song", "{}")
+    assert seen.contains("\"scale\":\"C# Minor\"") && seen.contains("\"name\":\"Lead\"") && !seen.contains("builtin")
+    r.step_back(false)
+    r.step_back(false)
+    assert r.lanes().len() == 1 && r.tune.kind == 0 && r.swing.part == 50
+}
+
+test "the schemas are JSON" {
+    for t in list() { let _ = std.json.decode<Loose>(t.schema)? }
+}
+
+@derive(std.Json)
+struct Loose { required: Vec<str> }

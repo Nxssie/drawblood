@@ -1,0 +1,343 @@
+/// What another program can do with the song that is open, through `drawblood mcp`: look at it and
+/// change it. Each change is one step of undo, checked whole before any of it is done. Nothing here
+/// reads or writes a file, and no path is ever told.
+///
+/// Times are in beats from the start of the song, tracks are numbered from 1 as they are seen, and
+/// pitches are MIDI numbers.
+namespace daw.tools
+
+pub struct Tool { name: str, about: str, schema: str }
+
+const TRACK: str = r#""track":{"type":"integer","minimum":1,"description":"Number of the track, from 1, as get_song lists them"}"#
+const FROM_TO: str = r#""from":{"type":"number","minimum":0,"description":"First beat"},"to":{"type":"number","minimum":0,"description":"Beat where it ends, not included"}"#
+const NOTES: str = r#""notes":{"type":"array","minItems":1,"items":{"type":"object","properties":{"start":{"type":"number","minimum":0,"description":"In beats from the start of the song"},"length":{"type":"number","exclusiveMinimum":0,"description":"In beats"},"pitch":{"type":"integer","minimum":0,"maximum":127},"velocity":{"type":"integer","minimum":1,"maximum":127,"description":"100 if left out"}},"required":["start","length","pitch"],"additionalProperties":false}}"#
+const PART: str = r#"{"type":"number","minimum":0,"maximum":1}"#
+
+fn schema(fields: str, needed: str) -> str { "{\"type\":\"object\",\"properties\":{$fields},\"required\":[$needed],\"additionalProperties\":false}" }
+
+pub fn list() -> Vec<Tool> {
+    [
+        Tool { name: "get_song", about: "The song that is open in drawblood: tempo, loop, scale, swing, its tracks with how they are mixed, and the instruments there are. Look at it before changing anything.", schema: schema("", "") }
+        Tool { name: "get_notes", about: "The notes of a track, in order, each as [start, length, pitch, velocity]. Give from and to for only those that start in between.", schema: schema("$TRACK,$FROM_TO", "\"track\"") }
+        Tool { name: "write_notes", about: "Adds notes to a track. With replace, it first erases the notes of the track that start between from and to, which are then needed. One step of undo.", schema: schema("$TRACK,$NOTES,\"replace\":{\"type\":\"boolean\"},$FROM_TO", "\"track\",\"notes\"") }
+        Tool { name: "erase_notes", about: "Erases the notes of a track that start between from and to, or only those at one pitch. One step of undo.", schema: schema("$TRACK,$FROM_TO,\"pitch\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":127}", "\"track\",\"from\",\"to\"") }
+        Tool { name: "add_track", about: "Adds a track at the end, and says its number. One step of undo.", schema: schema("\"name\":{\"type\":\"string\"},\"instrument\":{\"type\":\"string\",\"description\":\"One of those in get_song\"},\"preset\":{\"type\":\"string\"}", "") }
+        Tool { name: "set_track", about: "Changes what is given of a track and leaves the rest: its name, its instrument and preset, and how it is mixed. duck is how much it gives way each time the kick plays. One step of undo.", schema: schema("$TRACK,\"name\":{\"type\":\"string\"},\"instrument\":{\"type\":\"string\",\"description\":\"One of those in get_song\"},\"preset\":{\"type\":\"string\"},\"volume_db\":{\"type\":\"number\",\"maximum\":1.9},\"pan\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"reverb\":$PART,\"delay\":$PART,\"drive\":$PART,\"duck\":$PART,\"mute\":{\"type\":\"boolean\"},\"solo\":{\"type\":\"boolean\"}", "\"track\"") }
+        Tool { name: "set_song", about: "Changes what is given of the song and leaves the rest. scale is a root and a name, such as \"C# Minor\", or \"none\"; it changes no note that is already there. swing goes from 50, none, to 75; 67 is a triplet. One step of undo.", schema: schema("\"tempo\":{\"type\":\"number\",\"minimum\":20,\"maximum\":999},\"loop_start\":{\"type\":\"number\",\"minimum\":0},\"loop_beats\":{\"type\":\"number\",\"minimum\":0.25},\"scale\":{\"type\":\"string\"},\"swing\":{\"type\":\"integer\",\"minimum\":50,\"maximum\":75},\"swing_of\":{\"type\":\"string\",\"enum\":[\"1/16\",\"1/8\"]}", "") }
+        Tool { name: "play", about: "Plays or stops the song, for the person at the computer to hear. You cannot hear it.", schema: schema("\"playing\":{\"type\":\"boolean\"},\"from\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Beat to go to first\"}", "\"playing\"") }
+        Tool { name: "undo", about: "Takes back your last change. Not possible once the person has changed something after it.", schema: schema("", "") }
+    ]
+}
+
+/// Why something was not done.
+@derive(Show)
+struct Bad { why: str }
+
+@derive(std.Json)
+struct SeenTrack { track: u64, name: str, instrument: str, preset: Option<str>, notes: u64, clips: Vec<Vec<f64>>, volume_db: str, pan: f64, reverb: f64, delay: f64, drive: f64, duck: f64, mute: bool, solo: bool }
+
+@derive(std.Json)
+struct SeenInstrument { name: str, presets: Vec<str> }
+
+@derive(std.Json)
+struct Seen {
+    tempo: f64, beats_in_a_bar: u64 = 4, loop_start: f64, loop_beats: f64, scale: str, swing: u32, swing_of: str
+    playing: bool, playhead: f64, selected_track: u64, gives_way_to_track: Option<u64>
+    tracks: Vec<SeenTrack>, instruments: Vec<SeenInstrument>, scales: Vec<str>, drum_kit: str
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct Nothing {}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct Which { track: u64, from: f64 = 0.0, to: f64 = 1.0e9 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct Written { start: f64, length: f64, pitch: u64, velocity: u64 = 100 }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct Write { track: u64, notes: Vec<Written>, replace: bool = false, from: Option<f64>, to: Option<f64> }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct Erase { track: u64, from: f64, to: f64, pitch: Option<u64> }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct Added { name: Option<str>, instrument: Option<str>, preset: Option<str> }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct Changed {
+    track: u64, name: Option<str>, instrument: Option<str>, preset: Option<str>, volume_db: Option<f64>, pan: Option<f64>
+    reverb: Option<f64>, delay: Option<f64>, drive: Option<f64>, duck: Option<f64>, mute: Option<bool>, solo: Option<bool>
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct SongChanged { tempo: Option<f64>, loop_start: Option<f64>, loop_beats: Option<f64>, scale: Option<str>, swing: Option<u32>, swing_of: Option<str> }
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct Playing { playing: bool, from: Option<f64> }
+
+const BEAT: f64 = 960.0
+/// The last beat a note can start on.
+const LAST: f64 = 1_000_000.0
+
+fn beats(tick: f64) -> f64 { std.f64.floor(tick / BEAT * 1000.0 + 0.5) / 1000.0 }
+fn part(v: u32) -> f64 { v.to_f64() / 1000.0 }
+
+fn ticks(what: str, beat: f64) -> u32 fails { Bad } {
+    if !(beat >= 0.0 && beat <= LAST) { fail Bad { why: "$what is not between 0 and 1000000 beats" } }
+    std.f64.floor(beat * BEAT + 0.5).to_u32()
+}
+
+/// A track by the number it is seen with.
+fn seen(r: daw.roll.Roll, track: u64) -> u64 fails { Bad } {
+    let all = r.lanes()
+    if track == 0 || track > all.len() { fail Bad { why: "there is no track $track: they go from 1 to ${all.len()}" } }
+    all[track - 1]
+}
+
+fn number_of(r: daw.roll.Roll, i: u64) -> u64 { daw.roll.index_of(r.lanes(), i).to_u64() + 1 }
+
+fn presets_of(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !daw.inst.is_plugin(path) { for p in daw.inst.presets(daw.inst.Kind.of(path)) { out.push(p.name.clone()) } }
+    out
+}
+
+fn scale_text(t: daw.roll.Tune) -> str { if t.kind == 0 { "none" } else { "${daw.roll.ROOTS[t.root.to_u64()]} ${daw.roll.scale_names()[t.kind.to_u64()]}" } }
+
+fn scale_of(s: str) -> daw.roll.Tune fails { Bad } {
+    if s == "none" { return daw.roll.Tune {} }
+    let names = daw.roll.scale_names()
+    for root in 0..daw.roll.ROOTS.len {
+        for kind in 1..names.len() {
+            if std.text.ascii_lower_str(s) == std.text.ascii_lower_str("${daw.roll.ROOTS[root]} ${names[kind]}") { return daw.roll.Tune { root: root.to_u32(), kind: kind.to_u32() } }
+        }
+    }
+    fail Bad { why: "\"$s\" is not a scale. Write a root (C, C#, D...) and one of: ${std.text.join(names[1..names.len()].to_vec(), ", ")}. Or none" }
+}
+
+fn look(r: daw.roll.Roll) -> str {
+    let tracks: Vec<SeenTrack> = []
+    for i in r.lanes() {
+        let t: view daw.roll.Track = r.tracks[i]
+        let (n, clips) = (0u64, Vec.new<Vec<f64>>())
+        for one in t.notes { if one.len > 0 { n += 1 } }
+        for c in t.clips { clips.push([beats(c.start.to_f64()), beats(c.end().to_f64())]) }
+        let preset: Option<str> = if r.preset_of(i) is .Some(p) { .Some(presets_of(t.sound.path)[p.0].clone()) } else { .None }
+        tracks.push(SeenTrack {
+            track: tracks.len() + 1, name: t.name.clone(), instrument: daw.roll.label(t.sound.path), preset, notes: n, clips
+            volume_db: daw.roll.db(t.level), pan: part(t.pan) - 1.0, reverb: part(t.reverb), delay: part(t.delay), drive: part(t.drive), duck: part(t.duck), mute: t.mute, solo: t.solo
+        })
+    }
+    let instruments: Vec<SeenInstrument> = [SeenInstrument { name: "Synth", presets: presets_of("") }]
+    for path in r.instruments { instruments.push(SeenInstrument { name: daw.roll.label(path), presets: presets_of(path) }) }
+    let kit: Vec<str> = []
+    for p in 0..128u64 {
+        let name = daw.drums.pad(p.to_u8())
+        if !name.is_empty() { kit.push("$p $name") }
+    }
+    std.json.encode(Seen {
+        tempo: r.tempo.to_f64() / 100.0, loop_start: beats(r.loop_from.to_f64()), loop_beats: beats(r.loop_ticks.to_f64()), scale: scale_text(r.tune)
+        swing: r.swing.part, swing_of: if r.swing.eighths { "1/8" } else { "1/16" }, playing: r.playing, playhead: beats(r.head.to_f64()), selected_track: number_of(r, r.cur)
+        gives_way_to_track: if r.key_track() is .Some(k) { .Some(number_of(r, k)) } else { .None }
+        tracks, instruments, scales: daw.roll.scale_names(), drum_kit: std.text.join(kit, ", ")
+    })
+}
+
+fn read_notes(r: daw.roll.Roll, a: Which) -> str fails { Bad } {
+    let i = seen(r, a.track)?
+    let all: Vec<daw.song.Note> = []
+    for n in r.tracks[i].notes { if n.len > 0 && n.start.to_f64() >= a.from * BEAT && n.start.to_f64() < a.to * BEAT { all.push(n) } }
+    all.sort_by { x, y => if x.start != y.start { x.start.cmp(y.start) } else { x.pitch.cmp(y.pitch) } }
+    let out: Vec<str> = []
+    for n in all { out.push("[${beats(n.start.to_f64())},${beats(n.len.to_f64())},${n.pitch},${n.vel}]") }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// What to say of `n` notes.
+fn count(n: u64) -> str { if n == 1 { "1 note" } else { "$n notes" } }
+
+/// Erases the notes of track `i` that start in ticks `[from, to)`, and says how many.
+fn wipe(mut r: daw.roll.Roll, i: u64, from: u32, to: u32, pitch: Option<u64>) -> u64 {
+    let n: u64 = 0
+    for k in 0..r.tracks[i].notes.len() {
+        let one = r.tracks[i].notes[k]
+        if one.len == 0 || one.start < from || one.start >= to || pitch is .Some(p) && one.pitch.to_u64() != p { continue }
+        r.set(i, k, daw.roll.NOTHING)
+        n += 1
+    }
+    n
+}
+
+fn write(mut r: daw.roll.Roll, a: Write) -> str fails { Bad } {
+    let i = seen(r, a.track)?
+    let notes: Vec<daw.song.Note> = []
+    for n in a.notes {
+        if n.pitch > 127 { fail Bad { why: "pitch ${n.pitch} is not between 0 and 127" } }
+        if n.velocity == 0 || n.velocity > 127 { fail Bad { why: "velocity ${n.velocity} is not between 1 and 127" } }
+        if !(n.length > 0.0) { fail Bad { why: "a length has to be more than 0" } }
+        notes.push(daw.song.Note { start: ticks("start", n.start)?, len: std.num.max(ticks("length", n.length)?, 1), pitch: n.pitch.to_u8(), vel: n.velocity.to_u8() })
+    }
+    if notes.is_empty() { fail Bad { why: "there are no notes to write" } }
+    let (from, to) = (0u32, 0u32)
+    if a.replace {
+        let .Some(first) = a.from else { fail Bad { why: "replace needs from and to" } }
+        let .Some(end) = a.to else { fail Bad { why: "replace needs from and to" } }
+        from = ticks("from", first)?
+        to = ticks("to", end)?
+    } else if a.from is .Some(_) || a.to is .Some(_) { fail Bad { why: "from and to are only for replace" } }
+    let (held, gone) = (0u64, 0u64)
+    for n in r.tracks[i].notes {
+        if n.len == 0 { continue }
+        held += 1
+        if n.start >= from && n.start < to { gone += 1 }
+    }
+    if held - gone + notes.len() > daw.song.MAX_NOTES { fail Bad { why: "a track holds ${daw.song.MAX_NOTES} notes, and this one has $held" } }
+    let _ = wipe(mut r, i, from, to, .None)
+    for n in notes { let _ = r.add_to(i, n) }
+    let out = "${count(notes.len())} written to ${r.tracks[i].name}"
+    if gone > 0 { out.push(" in place of $gone") }
+    out
+}
+
+/// The path of an instrument by its name, and which of its presets is asked for.
+fn instrument(r: daw.roll.Roll, now: str, name: Option<str>, preset: Option<str>) -> (str, Option<u64>) fails { Bad } {
+    let path = now.clone()
+    if name is .Some(n) {
+        let all: Vec<str> = [""]
+        for p in r.instruments { all.push(p.clone()) }
+        let .Some(k) = all.find_index({ p => std.text.ascii_lower_str(daw.roll.label(p)) == std.text.ascii_lower_str(n) }) else { fail Bad { why: "there is no instrument \"$n\": see get_song" } }
+        path = all[k].clone()
+    }
+    let .Some(p) = preset else { return (path, .None) }
+    let all = presets_of(path)
+    let .Some(k) = all.find_index({ x => std.text.ascii_lower_str(x) == std.text.ascii_lower_str(p) }) else { fail Bad { why: "${daw.roll.label(path)} has no preset \"$p\"${if all.is_empty() { "" } else { ", only: ${std.text.join(all, ", ")}" }}" } }
+    (path, .Some(k))
+}
+
+fn clean(name: str) -> str fails { Bad } {
+    let s = std.text.trim(name)
+    if s.is_empty() || s.len() > 60 || s.contains("\n") { fail Bad { why: "a name has to be one line, from 1 to 60 letters" } }
+    s
+}
+
+fn portion(what: str, v: f64) -> u32 fails { Bad } {
+    if !(v >= 0.0 && v <= 1.0) { fail Bad { why: "$what is not between 0 and 1" } }
+    (v * 1000.0 + 0.5).to_u32()
+}
+
+fn change(mut r: daw.roll.Roll, a: Changed) -> str fails { Bad } {
+    let i = seen(r, a.track)?
+    let name = if a.name is .Some(n) { clean(n)? } else { r.tracks[i].name.clone() }
+    let m = r.mixed(i)
+    let had = m.path.clone()
+    let (path, preset) = instrument(r, had, a.instrument, a.preset)?
+    if a.volume_db is .Some(v) {
+        if !(v <= 1.94) { fail Bad { why: "volume_db goes up to 1.9" } }
+        m.level = if v < -90.0 { 0 } else { std.num.min((1000.0 * std.f64.exp(v * 0.1151292546) + 0.5).to_u32(), daw.roll.LOUDEST.to_u32()) }
+    }
+    if a.pan is .Some(v) {
+        if !(v >= -1.0 && v <= 1.0) { fail Bad { why: "pan is not between -1 and 1" } }
+        m.pan = ((v + 1.0) * 1000.0 + 0.5).to_u32()
+    }
+    if a.reverb is .Some(v) { m.reverb = portion("reverb", v)? }
+    if a.delay is .Some(v) { m.delay = portion("delay", v)? }
+    if a.drive is .Some(v) { m.drive = portion("drive", v)? }
+    if a.duck is .Some(v) { m.duck = portion("duck", v)? }
+    if a.mute is .Some(v) { m.mute = v }
+    if a.solo is .Some(v) { m.solo = v }
+    r.touch_mix(i)
+    let _ = r.mix_back([m])
+    if path != had || preset is .Some(_) { r.play_on(i, path, preset) }
+    if name != r.tracks[i].name {
+        r.touch(i)
+        r.tracks[i].name = name
+    }
+    r.dirty = true
+    "${r.tracks[i].name} changed"
+}
+
+fn add(mut r: daw.roll.Roll, a: Added) -> str fails { Bad } {
+    let (path, preset) = instrument(r, "", a.instrument, a.preset)?
+    let name = if a.name is .Some(n) { clean(n)? } else { "" }
+    if r.tracks.len() >= daw.song.MAX_TRACKS { fail Bad { why: "there are ${daw.song.MAX_TRACKS} tracks at most, removed ones too until the song is opened again" } }
+    let i = r.new_track()
+    if !name.is_empty() { r.tracks[i].name = name }
+    if !path.is_empty() || preset is .Some(_) { r.play_on(i, path, preset) }
+    "${r.tracks[i].name} added: it is track ${number_of(r, i)}"
+}
+
+fn change_song(mut r: daw.roll.Roll, a: SongChanged) -> str fails { Bad } {
+    let (tempo, tune, swing) = (r.tempo, r.tune, r.swing)
+    let (from, long) = (r.loop_from, r.loop_ticks)
+    if a.tempo is .Some(t) {
+        if !(t >= 20.0 && t <= 999.0) { fail Bad { why: "tempo is not between 20 and 999" } }
+        tempo = (t * 100.0 + 0.5).to_u32()
+    }
+    if a.scale is .Some(s) { tune = scale_of(s)? }
+    if a.swing is .Some(s) {
+        if s < 50 || s > 75 { fail Bad { why: "swing is not between 50 and 75" } }
+        swing.part = s
+    }
+    if a.swing_of is .Some(s) {
+        if s != "1/8" && s != "1/16" { fail Bad { why: "swing_of is 1/16 or 1/8" } }
+        swing.eighths = s == "1/8"
+    }
+    if a.loop_start is .Some(b) { from = ticks("loop_start", b)?.to_f32() }
+    if a.loop_beats is .Some(b) {
+        long = ticks("loop_beats", b)?.to_f32()
+        if long < 240.0 { fail Bad { why: "a loop takes at least 0.25 beats" } }
+    }
+    r.set_tempo(tempo)
+    r.set_loop(from, long)
+    r.set_tune(tune)
+    r.set_swing(swing)
+    "The song is at ${daw.roll.decimal(r.tempo)} bpm, scale ${scale_text(r.tune)}, swing ${r.swing.part} %, and loops ${beats(r.loop_ticks.to_f64())} beats from beat ${beats(r.loop_from.to_f64())}"
+}
+
+fn transport(mut r: daw.roll.Roll, a: Playing) -> str fails { Bad } {
+    if a.from is .Some(b) { r.seek(ticks("from", b)?.to_f32()) }
+    if a.playing != r.playing { daw.roll.play(mut r) }
+    if r.playing { "It plays" } else { "It is stopped" }
+}
+
+/// Does what a tool says. Returns whether it did, and what to answer.
+pub fn run(mut r: daw.roll.Roll, name: str, args: str) -> (bool, str) {
+    // What is being recorded is a step of its own.
+    r.cut_tape()
+    let changes = name == "write_notes" || name == "erase_notes" || name == "add_track" || name == "set_track" || name == "set_song"
+    try {
+        let said = if name == "get_song" {
+            let _ = std.json.decode<Nothing>(args)?
+            look(r)
+        } else if name == "get_notes" { read_notes(r, std.json.decode<Which>(args)?)? }
+        else if name == "write_notes" { write(mut r, std.json.decode<Write>(args)?)? }
+        else if name == "erase_notes" {
+            let a = std.json.decode<Erase>(args)?
+            let i = seen(r, a.track)?
+            let (from, to) = (ticks("from", a.from)?, ticks("to", a.to)?)
+            "${count(wipe(mut r, i, from, to, a.pitch))} erased from ${r.tracks[i].name}"
+        } else if name == "add_track" { add(mut r, std.json.decode<Added>(args)?)? }
+        else if name == "set_track" { change(mut r, std.json.decode<Changed>(args)?)? }
+        else if name == "set_song" { change_song(mut r, std.json.decode<SongChanged>(args)?)? }
+        else if name == "play" { transport(mut r, std.json.decode<Playing>(args)?)? }
+        else if name == "undo" {
+            let _ = std.json.decode<Nothing>(args)?
+            if r.undo.is_empty() || !r.undo[r.undo.len() - 1].by_program { fail Bad { why: "the last change is not yours" } }
+            r.step_back(false)
+            "The last step was taken back"
+        } else { fail Bad { why: "there is no tool $name" } }
+        if changes {
+            // Slots used again must not come out selected.
+            r.sel = []
+            let before = r.strokes
+            r.finish()
+            if r.strokes != before { r.undo[r.undo.len() - 1].by_program = true }
+            r.says = "AI: $said. Ctrl+Z takes it back"
+        } else if name == "undo" { r.says = "AI: the last step was taken back. Ctrl+Y puts it again" }
+        (true, said)
+    } catch {
+        Bad { why } => (false, why)
+        e => (false, e.format())
+    }
+}

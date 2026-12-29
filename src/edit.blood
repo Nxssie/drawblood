@@ -81,8 +81,9 @@ fn Roll.set(mut r: Roll, track: u64, slot: u64, n: daw.song.Note) {
 }
 
 /// Puts a new note in the current track and says where, unless it is full.
-fn Roll.add(mut r: Roll, n: daw.song.Note) -> Option<u64> {
-    let t = r.cur
+fn Roll.add(mut r: Roll, n: daw.song.Note) -> Option<u64> { r.add_to(r.cur, n) }
+
+fn Roll.add_to(mut r: Roll, t: u64, n: daw.song.Note) -> Option<u64> {
     let slot = r.tracks[t].notes.len()
     if !r.tracks[t].free.is_empty() { slot = r.tracks[t].free[r.tracks[t].free.len() - 1] }
     else if slot >= daw.song.MAX_NOTES {
@@ -110,8 +111,8 @@ pub fn Roll.finish(mut r: Roll) {
     r.group = []
     r.cover_stroke()
     let now = r.globals()
-    if r.stroke.is_empty() && r.looks.is_empty() && now == r.was { return }
-    r.undo.push(Step { notes: std.mem.take(mut r.stroke), globals: r.was, looks: std.mem.take(mut r.looks) })
+    if r.stroke.is_empty() && r.looks.is_empty() && r.mixes.is_empty() && now == r.was { return }
+    r.undo.push(Step { notes: std.mem.take(mut r.stroke), globals: r.was, looks: std.mem.take(mut r.looks), mixes: std.mem.take(mut r.mixes) })
     r.was = now
     r.strokes += 1
     r.redo = []
@@ -134,6 +135,7 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
     }
     r.go(to)
     let looks = r.look_back(step.looks)
+    let mixes = r.mix_back(step.mixes)
     r.set_tempo(step.globals.tempo)
     r.set_loop(step.globals.loop_from, step.globals.loop_ticks)
     r.set_tune(step.globals.tune)
@@ -146,7 +148,7 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
     r.was = r.globals()
     r.strokes += 1
     r.dirty = true
-    let other = Step { notes: std.mem.take(mut r.stroke), globals: now, looks }
+    let other = Step { notes: std.mem.take(mut r.stroke), globals: now, looks, mixes }
     if again { r.undo.push(move other) } else { r.redo.push(move other) }
 }
 

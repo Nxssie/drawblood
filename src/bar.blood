@@ -215,12 +215,18 @@ pub fn Roll.add_track(mut r: Roll) {
         r.says = "${daw.song.MAX_TRACKS} tracks at most, removed ones too until you reopen the song"
         return
     }
+    let _ = r.new_track()
+    r.finish()
+}
+
+/// There has to be room for it.
+fn Roll.new_track(mut r: Roll) -> u64 {
     let i = r.tracks.len()
     r.tracks.push(Track { name: "Track ${i + 1}" })
     r.alive = r.alive | 1u32 << i.to_u32()
     r.push_levels()
     r.focus(i)
-    r.finish()
+    i
 }
 
 /// Undo brings it back.
