@@ -3,7 +3,7 @@
 A small native studio for Linux: an arrangement with clips, a piano roll and a mixer. It is written in
 [Blood](https://github.com/anomalyco/blood), draws with the GPU and plays through PipeWire.
 
-![drawblood](docs/drawblood.png)
+![The arrangement and the piano roll](docs/drawblood.png)
 
 - Up to 16 tracks, each on a built-in synth, drums, a WAV file or a VST3 instrument.
 - A mixer with volume, pan, reverb and delay.
@@ -16,6 +16,10 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 
 This is version 0.1.0, the first one. It is young: it only runs on Linux, it has to be built from
 source, and a plugin that crashes takes it down. Keep copies of what matters to you.
+
+![Copying clips, mixing and choosing an instrument](docs/drawblood.webp)
+
+The song in the pictures is "Olympus", by Nxssie.
 
 ## Install
 
