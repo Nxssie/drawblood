@@ -239,7 +239,7 @@ fn notes_paint(r: Roll, mut v: ui.View<Msg>, w: f32, floor: f32) {
     if r.edit is .Some(e) {
         if e.tool is .Box {
             let (x0, y0) = (c.x_of(e.tick), TOP + (e.row - c.y) * c.row)
-            let (px, py) = (std.num.clamp(r.px, KEYS_W, w), std.num.clamp(r.py - r.place(.Notes).y, TOP, floor))
+            let (px, py) = (std.num.clamp(r.px - r.place(.Notes).x, KEYS_W, w), std.num.clamp(r.py - r.place(.Notes).y, TOP, floor))
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(std.num.min(x0, px), std.num.min(y0, py), (px - x0).abs(), (py - y0).abs())
                 fill: ui.Color.from_rgb(0xffffff, 0.02), border_w: 1.0, border_color: ui.Color.from_rgb(0xffffff, 0.5)
@@ -255,6 +255,12 @@ fn notes_paint(r: Roll, mut v: ui.View<Msg>, w: f32, floor: f32) {
     if seen { fill(mut v, head - 4.0, TOP - 7.0, 8.0, 7.0, rgb(LIT)) }
 }
 
+/// One part of the window, cut at its edges.
+fn part(r: Roll, mut v: ui.View<Msg>, a: Area, bg: ui.StyleId) {
+    let p = r.place(a)
+    if p.h > 0.0 { v.stack("$a", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: bg }) { mut v => area_paint(r, mut v, a, p.w, p.h) } }
+}
+
 pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     // Not `v.vp()`: that one does not repaint when the window changes size.
     let size = ui.Size { w: v.width(), h: v.height() }
@@ -262,16 +268,22 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     let over = v.style(ui.Style { overlay: true })
     v.stack("window", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v =>
         v.col("parts", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
-            for i in 0..AREAS.len {
-                let p = r.place(AREAS[i])
-                if p.h > 0.0 { v.stack("$i", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: bg }) { mut v => area_paint(r, mut v, AREAS[i], p.w, p.h) } }
+            part(r, mut v, .Bar, bg)
+            v.row("under", ui.Box { w: .Fixed(size.w), h: .Fixed(std.num.max(size.h - BAR_H, 0.0)) }) { mut v =>
+                part(r, mut v, .Browser, bg)
+                v.col("main", ui.Box { w: .Fixed(r.parts_w()), h: .Fixed(std.num.max(size.h - BAR_H, 0.0)) }) { mut v => for a in AREAS { if a != .Bar && a != .Browser { part(r, mut v, a, bg) } } }
             }
         }
+        if r.browser.carry is .Some(c) && c.moved { v.stack("carry", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: over }) { mut v => carry_paint(r, mut v, c) } }
         if r.menu is .Some(m) { v.stack("menu", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: over }) { mut v => menu_paint(r, mut v, m) } }
     }
     if r.naming() {
         v.on_input() { move e => name_input(e) }
         name_keys(mut v)
+        if r.typing is .Some(t) && t.field == .Search {
+            v.key(ui.KeyIn.Up, ui.Mods {}, .Nudge { ticks: 0, pitch: 1 })
+            v.key(ui.KeyIn.Down, ui.Mods {}, .Nudge { ticks: 0, pitch: -1 })
+        }
         return
     }
     v.on_input() { move e => input(e) }
@@ -303,6 +315,8 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'b' }, ctrl, .Again)
     v.key(ui.KeyIn.Char { ch: 'd' }, ctrl, .Again)
     v.key(ui.KeyIn.Char { ch: 'e' }, ctrl, .Split)
+    v.key(ui.KeyIn.Char { ch: 'f' }, ctrl, .Find)
+    v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, .Browse)
     v.key(ui.KeyIn.F { n: 2 }, none, .Rename)
     v.key(ui.KeyIn.Char { ch: 'e' }, none, .Editor)
     v.key(ui.KeyIn.Char { ch: 's' }, ctrl, .Save)

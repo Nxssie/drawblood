@@ -209,6 +209,9 @@ pub struct Roll {
     looks: Vec<Look> = []
     /// Clips and not notes get the keys, because that was the last part clicked.
     on_song: bool = true
+    browser: Browser = Browser {}
+    /// Instruments chosen that are still being loaded.
+    coming: Vec<Coming> = []
 }
 
 pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.place(.Notes).h - TOP, 1.0) }
@@ -369,6 +372,10 @@ pub enum Msg {
     Click
     Record
     Do { wish: Wish }
+    /// Shows the browser or hides it.
+    Browse
+    /// Goes to its search.
+    Find
 }
 
 /// Turns a mouse event over the window into a message.
@@ -417,26 +424,27 @@ fn Roll.down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) -> Option<
         if !right { if r.line_at(m, x, y) is .Some(i) { return r.menu_pick(m.what, i) } }
         return .None
     }
-    let a = r.area_at(y)
+    let a = r.area_at(x, y)
     let p = r.place(a)
     r.held = .Some(a)
+    if a != .Bar { r.browser.focus = a == .Browser }
     if a == .Song { r.on_song = true } else if a == .Notes || a == .Velocity { r.on_song = false }
     r.area_down(a, x - p.x, y - p.y, mods, right)
     .None
 }
 
 pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if r.song_key(msg) { return }
+    if r.browser_key(msg) || r.song_key(msg) { return }
     match msg {
         .Wheel { x, y, dx, dy, mods } => {
             if r.menu is .Some(m) { r.menu_wheel(m, dy) } else {
-                let a = r.area_at(y)
+                let a = r.area_at(x, y)
                 let p = r.place(a)
                 r.area_wheel(a, x - p.x, y - p.y, dx, dy, mods)
             }
         }
-        .Grab { x, y } => if r.held is .None && (r.area_at(y) == .Notes || r.area_at(y) == .Song) {
-            r.on_song = r.area_at(y) == .Song
+        .Grab { x, y } => if r.held is .None && (r.area_at(x, y) == .Notes || r.area_at(x, y) == .Song) {
+            r.on_song = r.area_at(x, y) == .Song
             r.grab = .Some((x, y))
         }
         .Press { x, y, mods, clicks } => {
@@ -455,8 +463,8 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let p = r.place(a)
                 r.area_move(a, x - p.x, y - p.y, mods)
             }
-            let over = r.held ?? r.area_at(y)
-            r.cursor = if r.menu is .Some(_) { .Default } else if over == .Notes { r.cursor_at(x, y - r.place(.Notes).y) } else if over == .Song { r.song_cursor(x, y - r.place(.Song).y) } else if over == .Split { .ResizeNS } else { .Default }
+            let over = r.held ?? r.area_at(x, y)
+            r.cursor = if r.menu is .Some(_) { .Default } else if over == .Notes { r.cursor_at(x - r.place(.Notes).x, y - r.place(.Notes).y) } else if over == .Song { r.song_cursor(x - r.place(.Song).x, y - r.place(.Song).y) } else if over == .Split { .ResizeNS } else if over == .Browser { r.browser_cursor(x, y - r.place(.Browser).y) } else { .Default }
         }
         .Release => {
             r.grab = .None
@@ -507,6 +515,8 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             r.outbox.push(.Click { on: r.click })
         }
         .Record => r.record = !r.record
+        .Browse => r.show_browser(r.browser_w() == 0.0)
+        .Find => r.find()
         .Do { wish } => r.wish = .Some(wish)
     }
 }

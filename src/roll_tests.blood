@@ -386,7 +386,7 @@ test "the parts fill the window in every layout without covering each other" {
                         let p = r.place(a)
                         if p.h == 0.0 { continue }
                         assert near(p.y, y, 0.01) && p.h > 0.0
-                        assert r.area_at(p.y + p.h * 0.5) == a
+                        assert r.area_at(p.x + p.w * 0.5, p.y + p.h * 0.5) == a
                         y = p.y + p.h
                     }
                     assert near(y, h, 0.01)

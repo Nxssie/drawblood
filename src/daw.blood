@@ -117,6 +117,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
         r.layout = .Split
         r.view = .Song
         r.detail = .Notes
+        r.browser.split = true
+        r.browse(std.sys.Env.var("HOME") ?? "", if d.path.is_empty() { "" } else { try { std.sys.Fs.resolve(if daw.vein.folder(d.path).is_empty() { "." } else { daw.vein.folder(d.path) })? } catch { std.sys.IoError { .. } => "" } })
     }
     r.velocity = true
     r.instruments = [daw.inst.DRUMS.clone()]

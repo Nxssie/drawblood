@@ -54,7 +54,7 @@ fn Strip.at(x: f32, w: f32, h: f32) -> Strip {
 fn Strip.way(s: Strip) -> f32 { std.num.max(s.fader.h - 16.0, 1.0) }
 
 /// How much of the mixer the tracks get. A narrow window leaves the effects out.
-fn Roll.strips_w(r: Roll) -> f32 { std.num.max(r.w - MASTER_W - if r.w >= 640.0 { EFFECTS_W } else { 0.0 }, 0.0) }
+fn Roll.strips_w(r: Roll) -> f32 { std.num.max(r.parts_w() - MASTER_W - if r.parts_w() >= 640.0 { EFFECTS_W } else { 0.0 }, 0.0) }
 fn Roll.strips_all(r: Roll) -> f32 { r.cards().0.to_f32() * STRIP_W + MORE_W }
 fn Roll.strips_from(r: Roll) -> f32 { std.num.clamp(r.mixer_x, 0.0, std.num.max(r.strips_all() - r.strips_w(), 0.0)) }
 
@@ -125,7 +125,7 @@ fn Roll.mixer_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
         .Strip { track } => r.focus(track)
         .Instrument { track } => {
             r.focus(track)
-            r.open_menu(.Instrument { track }, r.strip_x(track) + 2.0, r.place(.Mixer).y + Strip.at(0.0, STRIP_W, r.place(.Mixer).h).sound.bottom() + 2.0)
+            r.open_menu(.Instrument { track }, r.place(.Mixer).x + r.strip_x(track) + 2.0, r.place(.Mixer).y + Strip.at(0.0, STRIP_W, r.place(.Mixer).h).sound.bottom() + 2.0)
         }
         .Mute { track } => {
             r.focus(track)
@@ -261,11 +261,11 @@ fn master_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, px: f32, py: f32) 
 
 fn mixer_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
-    let (px, py) = (r.px, r.py - r.place(.Mixer).y)
+    let (px, py) = (r.px - r.place(.Mixer).x, r.py - r.place(.Mixer).y)
     let left = r.strips_w()
     let cut = v.style(ui.Style { clip_children: true })
     v.row("mixer", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        v.stack("strips", ui.Box { w: .Fixed(left), h: .Fixed(h), style: cut }) { mut v => strips_paint(r, mut v, left, h, if px < left { px } else { -1.0 }, py) }
+        v.stack("strips", ui.Box { w: .Fixed(left), h: .Fixed(h), style: cut }) { mut v => strips_paint(r, mut v, left, h, if px >= 0.0 && px < left { px } else { -1.0 }, py) }
         v.stack("master", ui.Box { w: .Fixed(w - left), h: .Fixed(h), style: cut }) { mut v => master_paint(r, mut v, w - left, h, px - left, py) }
     }
 }

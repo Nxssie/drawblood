@@ -54,6 +54,7 @@ pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.s
     scene.reserve_paint(4096)
     r.w = w
     r.h = h
+    let _ = r.browser_ready()
     // As if the window had been clicked, or letters would not reach it.
     let _ = scene.step_host_with(r, mut sh, daw.roll.draw)
     for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
@@ -130,6 +131,13 @@ pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.s
             let _ = sh.present(mut scene, kind, true)
             if !sh.screenshot(o[1]) { std.sys.Stdio.eprintln("could not take ${o[1]}") }
         }
+        // What the plugins' thread would do.
+        if std.mem.replace(mut r.swap, .None) is .Some(s) {
+            r.tracks[s.track].sound = daw.vein.Sound { path: s.path.clone() }
+            r.arrived(s.track)
+        }
+        for f in std.mem.take(mut r.browser.asks) { r.browser_hear(f.node, f.path, daw.roll.read_folder(f.path)) }
+        let _ = r.browser_ready()
         r.outbox = []
     }
     0

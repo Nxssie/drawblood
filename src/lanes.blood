@@ -33,8 +33,8 @@ fn song_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
 
 /// What the pointer is over, if nothing is being dragged.
 fn Roll.pointed(r: Roll) -> Place {
-    let y = r.py - r.place(.Song).y
-    if r.busy() || r.menu is .Some(_) || y < 0.0 || r.area_at(r.py) != .Song { .Corner } else { r.song_at(r.px, y) }
+    let p = r.place(.Song)
+    if r.busy() || r.menu is .Some(_) || r.py < p.y || r.area_at(r.px, r.py) != .Song { .Corner } else { r.song_at(r.px - p.x, r.py - p.y) }
 }
 
 /// "1/16", "1/4", "1 bar"...
@@ -83,7 +83,7 @@ fn song_ruler(r: Roll, mut v: ui.View<Msg>, sw: f32, w: f32, at: Place) {
 
 /// A thin line over the part that gets the keys, when both can.
 fn keys_here(r: Roll, mut v: ui.View<Msg>, w: f32, mine: bool) {
-    if mine && r.place(.Song).h > 0.0 && r.place(.Notes).h > 0.0 { fill(mut v, 0.0, 0.0, w, 1.5, ui.Color.from_rgb(LIT, 0.75)) }
+    if mine && !r.browser.focus && r.place(.Song).h > 0.0 && r.place(.Notes).h > 0.0 { fill(mut v, 0.0, 0.0, w, 1.5, ui.Color.from_rgb(LIT, 0.75)) }
 }
 
 /// The colours of a track's clips.
@@ -230,7 +230,7 @@ fn over_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32) {
             }
         } else if b.grip == .Box {
             let (x0, y0) = (c.x_of(b.tick), b.from - c.y - SONG_TOP)
-            let (x1, y1) = (std.num.clamp(r.px, 0.0, sw), std.num.clamp(r.py - r.place(.Song).y - SONG_TOP, 0.0, h))
+            let (x1, y1) = (std.num.clamp(r.px - r.place(.Song).x, 0.0, sw), std.num.clamp(r.py - r.place(.Song).y - SONG_TOP, 0.0, h))
             let _ = v.paint_rect(ui.PaintRect {
                 at: ui.Rect.new(std.num.min(x0, x1), std.num.min(y0, y1), (x1 - x0).abs(), (y1 - y0).abs())
                 fill: ui.Color.from_rgb(0xffffff, 0.05), border_w: 1.0, border_color: ui.Color.from_rgb(0xffffff, 0.55)

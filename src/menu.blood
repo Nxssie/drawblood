@@ -79,7 +79,7 @@ fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
             if i == n + 1 { return .Some(.Do { wish: .Sample { track } }) }
             if i > n { return .Some(.Editor) }
             let path = if i == 0 { "" } else { r.instruments[i - 1].clone() }
-            if path != r.tracks[track].sound.path { r.swap = .Some(Swap { track, path }) }
+            r.play_on(track, path, .None)
         }
         .Preset { track } => r.set_preset(track, i)
     }
