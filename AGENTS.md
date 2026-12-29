@@ -34,12 +34,11 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - Audio por `pw_stream` sin C propio (`src/pipewire.blood`, `src/output.blood`). `pw_filter` funciona, pero WirePlumber no lo enlaza solo.
 - El estado del callback vive en una caja compartida de `std.hot`; solo la toma el hilo de audio. Con la interfaz se comparten atómicos.
 - Solo `daw.main` puede abrir `std.Unsafe`: los programas de prueba son subcomandos.
-- `AnalogPolySynth` con 8 notas gasta de media unos 0,5 ms (`mono`) o 1,1 ms (`strings`) de los 2,7 ms del ciclo. Ni `--opt 3`, ni LTO, ni `BLOOD_CPU=native` lo bajan.
 
 - 10 minutos a 128 samples por la salida de la placa, con el parche `strings`: 0 ciclos tarde, perdidos o con huecos (`drawblood probe`).
 - El reloj de animación de `pkg/ui` en Linux va a 120 Hz. `src/window.blood` tiene un bucle propio que no lo usa: 143 fps en el monitor de 144 Hz.
 - Las notas se pintan con `v.paint_rect` en un solo nodo. `drawblood bench SEGUNDOS NOTAS`: preparar un frame cuesta unos 0,4 ms con 2.000 notas y 1,7 ms con 10.000.
-- `src/song.blood`: secuenciador del hilo de audio (con su propia copia de las notas), cola sin bloqueos de la interfaz al audio y reloj del audio a la interfaz. Hasta 16 pistas (`Part`), cada una con nuestro sinte o un plugin. El tempo va en centésimas de bpm y las notas en ticks; `Song.next` es el primer tick pendiente, para que cambiar el tempo no salte ni repita notas.
+- `src/song.blood`: secuenciador del hilo de audio (con su propia copia de las notas), cola sin bloqueos de la interfaz al audio y reloj del audio a la interfaz. Hasta 16 pistas (`Part`). El tempo va en centésimas de bpm y las notas en ticks; `Song.next` es el primer tick pendiente, para que cambiar el tempo no salte ni repita notas.
 - `drawblood bench SEGUNDOS NOTAS SINK` mide dibujo y audio a la vez: 143 fps y 0 xruns en 20 s, y el bucle repite con 0 ms de desfase.
 - Prueba final (2026-12-28), 10 minutos con 2.000 notas a la vista, bucle sonando y edición automática por la salida de la placa: 143 fps, 4 frames lentos de 86.383 (el peor, 83 ms, sin explicar) y 0 xruns en 225.398 ciclos.
 - Para medir sin ruido usa ganancia 0 (`drawblood bench SEGUNDOS NOTAS SINK 0`). No silencies el stream con `pactl`: WirePlumber lo recuerda y la app se queda muda la próxima vez.
@@ -47,18 +46,32 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - `src/edit.blood`: edición con el ratón, selección (Ctrl), copiar, pegar y repetir (Ctrl+B). Las notas se cambian solo con `Roll.set`, que también avisa al audio. Una nota conserva su hueco (`slot`); borrar deja `len` a 0 y el hueco se reutiliza. Alt ignora la rejilla.
 - `src/bar.blood`: barra (tempo y bucle: arrastrar, rueda o clic y escribir), regla y tarjetas de pistas. `src/paint.blood` lo dibuja todo en un nodo; el texto siempre queda encima de los rectángulos, así que no se puede tapar.
 - Deshacer (`Roll.step_back`) va por gestos: todo lo que cambia entre pulsar y soltar el botón es un paso. Incluye tempo, bucle y añadir o quitar pistas (`Globals`); no volumen, M, S ni instrumento. Una pista quitada sigue en memoria hasta cerrar, y cuenta para las 16. En Wayland, una letra con Shift llega en mayúscula.
-- `src/vein.blood`: archivos `.vein`, de texto y con versión. `drawblood cancion` abre o empieza `cancion.vein`; Ctrl+S guarda. Al cerrar con cambios se escribe `cancion.vein.recovered`; al abrir esa copia se sigue trabajando en `cancion.vein`, y al guardar se borra la copia. La versión 2 guarda pistas; la 1 se sigue abriendo.
+- `src/vein.blood`: archivos `.vein`, de texto y con versión. `drawblood cancion` abre o empieza `cancion.vein`; Ctrl+S guarda. Cada minuto con cambios, y si algo la cierra de golpe, se escribe `cancion.vein.recovered`; al abrir esa copia se sigue trabajando en `cancion.vein`, y al guardar se borra la copia. La versión 3 guarda mezcla, clips, mandos y efectos; la 1 y la 2 se siguen abriendo.
 - `src/vst3.blood`: carga un instrumento VST3 y lo toca dentro del proceso (si el plugin se cae, la app también). Las llamadas a C++ van por puntero con `@indirect`; los tamaños de las estructuras se compararon con los de Clang. Los cambios de mandos solo se cuentan: a plugins de una pieza, como Vital, les llegan solos, pero a los demás habría que mandárselos a su procesador. El `.vein` guarda la ruta del plugin y su estado en base64 (unos 230 KB con Vital); si el plugin falta, la canción se abre con nuestro sinte y conserva los dos. Vital escribe un estado algo distinto cada vez que lo restaura (desplaza su muestra de ruido): por eso `Track.hear` compara con lo que dijo al abrir, no con el archivo. También guarda en él el tempo de la canción, así que esa referencia se toma 200 ms después de empezar a sonar.
 - `drawblood CANCION --vst RUTA.vst3` suena con el plugin; `drawblood vst RUTA.vst3` lo prueba sin ventana ni sonido. Con Vital 1.x y 2.000 notas: 0,1 ms de media por ciclo, máximo 1,3 ms, 0 xruns y 143 fps en 18 s.
 - `src/host.blood`: el hilo de los plugins. Carga, ventanas y estado van todos en él; la ventana le manda `Ask` y recoge `Told` sin esperar (`Desk`). El audio recibe el plugin por `Link.hosts` y `Cmd.Host`, solo con la cola vacía; el viejo se cierra cuando el audio ya lo ha soltado.
 - Cambiar 10 presets de Vital con 2.000 notas: el peor frame es de 10 ms (antes, con todo en un hilo, 300). El audio sí llega tarde 2 ciclos: Vital frena su propio sonido al cargar.
 - `src/editor.blood`: ventana del plugin, en X11 (XWayland) y aparte de la nuestra. El plugin pide avisos por `IRunLoop` y `serve` los atiende. Un clic en el piano de Vital se ve en unos 12 ms. Su ventana va al ritmo de su monitor (144 o 60 fps), igual que Vital suelto.
-- Carga del audio con acordes de 4 notas por pista: 8 Vital, 0,3 ms de media y sin cortes; con nuestro sinte, 4 pistas bien y 8 ya cortan.
 - La lista de instrumentos sale de `~/.vst3`, `/usr/lib/vst3` y `/usr/local/lib/vst3`, más los de la canción y `--vst`.
 - `ui.SurfaceMode.Headless` con `sh.screenshot(ruta)` guarda un PNG de la interfaz sin abrir ventana; con ventana normal no funciona. Úsalo en vez de capturar la pantalla del usuario.
 - Vital está en `vst/` (fuera de git). Necesita `libcurl-gnutls`, ya instalada con pacman.
 - `drawblood sync` abre una nota por negra para juzgar la sincronía y `drawblood empty` abre vacío.
 - En `pkg/ui`, lee el tamaño de la ventana con `v.width()` y `v.height()`. Con `v.vp()` no se repinta al redimensionar.
+
+## La 0.1.0 (2026-12-29)
+
+- Dos disposiciones, Ctrl+L: `Layout.Split` (tipo Ableton, por defecto) y `Layout.Full` (tipo FL). `Roll.place(Area)` dice dónde va cada parte; el ancho de una parte es `r.parts_w()`, nunca `r.w`. Paleta y medidas en `src/look.blood`.
+- Los clips (`src/clips.blood`) son regiones que poseen notas en posición absoluta; el motor solo ve notas. Toda canción que entre por otra vía que `vein.read` o `Files.adopt` tiene que llamar a `Roll.settle`, o sus notas se quedan sin clip.
+- Qué suena en una pista lo dice `sound.path`: vacío (nuestro sinte), `builtin:drums`, `*.wav` o `*.vst3`. Instrumentos, mandos y presets en `src/inst.blood`. Para cambiarlo, `Roll.play_on`.
+- `src/crew.blood`: reparte las pistas entre hilos con prioridad de tiempo real. `Voice.perform` usa el reparto, `Voice.cycle` un solo hilo; suenan igual, bit a bit (sin probar con plugins). `DRAWBLOOD_THREADS=0` lo apaga. Exportar usa hilos de prioridad normal.
+- Medido con `drawblood load 16 4 5` (acordes de 4 notas, 128 samples): 16 pistas de nuestro sinte, 65 us de media y 114 de máximo (un hilo: 197 y 279). 8 Vital: unos 140 us de media y 0,7 ms de máximo (un hilo: 510 us y 1,8 ms).
+- Los números pequeños casi inaudibles frenan la CPU: cada hilo de audio los trata como 0 (`flush_denormals`).
+- `src/files.blood`: abrir, guardar, copia de recuperación y navegador, en un hilo propio. Cambiar de canción manda al audio un `Song` entero (`Cmd.Load`) y espera a que suelte el anterior.
+- `src/midi.blood`: hilo de ALSA que manda las teclas directas al audio. `src/wl.blood`: `pkg/ui` no avisa en Linux de cuándo se suelta una tecla, así que se redefine `wl_display_connect` para oír el teclado por nuestra cuenta. Revisar al actualizar Blood.
+- `pkg/ui` descarta sin avisar los atajos (`v.key`) que pasan de un límite: al añadir uno, probar los últimos.
+- `drawblood drive GUION [CANCION]` maneja la app sin ventana y saca capturas (órdenes en `src/drive.blood`). Quita `DISPLAY` y `WAYLAND_DISPLAY`, o los diálogos de archivo se abren en la pantalla del usuario.
+- En reposo: menos del 1 % de CPU y unos 116 MB.
+- `demo/make.py` genera `demo/demo.vein`.
 
 ## Entorno (2026-12-28)
 
