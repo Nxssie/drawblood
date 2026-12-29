@@ -5,6 +5,7 @@
 ///     loop 30720
 ///     from 3840
 ///     master 700
+///     effects 500 400 700 4 450 700
 ///     track NAME
 ///     level 1000
 ///     pan 1000
@@ -21,6 +22,7 @@
 /// thousandths. `mute` and `solo` are only there if it has them, and `plugin` and `state`, what
 /// that needs to sound the same, if it plays on one. `plugin` may also be one of our own
 /// instruments (`daw.inst`), and `params` its controls in order. `from` is where the loop starts.
+/// `effects` has the controls of the reverb and the delay, in the order of `daw.mix.Effects`.
 /// What is at its usual value is left out. Version 1 had one track and no `track` line.
 namespace daw.vein
 
@@ -40,6 +42,11 @@ pub fn write(r: daw.roll.Roll) -> str {
     let lines: Vec<str> = ["vein $VERSION", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
     if r.loop_from > 0.0 { lines.push("from ${r.loop_from.to_u32()}") }
     lines.push("master ${r.master}")
+    if r.effects != daw.mix.usual() {
+        let l = "effects"
+        for v in r.effects { l.push(" $v") }
+        lines.push(l)
+    }
     for i in 0..r.tracks.len() {
         if !r.is_alive(i) { continue }
         lines.push("track ${r.tracks[i].name}")
@@ -101,6 +108,8 @@ pub fn read(text: str) -> daw.roll.Roll fails { Bad } {
             r.loop_from = number(w[1], 0, 10_000_000, line)?.to_f32()
         } else if w[0] == "master" && w.len() == 2 {
             r.master = number(w[1], 0, daw.roll.LOUDEST.to_u32(), line)?
+        } else if w[0] == "effects" && w.len() == daw.mix.EFFECTS + 1 {
+            for k in 0..daw.mix.EFFECTS { r.effects[k] = number(w[k + 1], 0, daw.mix.most(k), line)? }
         } else if w[0] == "pan" && w.len() == 2 {
             r.tracks[t].pan = number(w[1], 0, 2000, line)?
         } else if w[0] == "reverb" && w.len() == 2 {

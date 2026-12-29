@@ -1,0 +1,87 @@
+/// The last thing before the sound card: it turns the sound down just before a peak that would not
+/// fit, and lets it back up slowly. While everything fits it changes nothing, it only delays.
+namespace daw.limiter
+
+/// How far ahead it looks, which is also how late the sound comes out, in frames.
+pub const AHEAD: u64 = 64
+/// No sample goes past this: -0.3 dB.
+pub const CEILING: f32 = 0.966
+/// Frames it stays down after a peak, longer than half a turn of a low note so as not to follow its
+/// wave, and what it gets back of the way up on each one after that.
+const HOLD: u64 = 576
+const RISE: f32 = 0.00017
+/// The gain is averaged twice over this many frames: together, all of `AHEAD`.
+const SMOOTH: u64 = 33
+/// A gain of 1. Whole numbers, so that the sums never drift.
+const ONE: u64 = 1 << 30
+const ROW: u64 = SMOOTH * ONE
+const FULL: u64 = SMOOTH * ROW
+
+pub struct Limiter {
+    /// The last `AHEAD` frames of before, and then the ones of this cycle.
+    late: Vec<f32>
+    n: u64 = 0
+    /// The least gain needed in the last `AHEAD` frames comes first, then the least after it, ...
+    least: [f32; 128] = [1.0f32; 128]
+    when: [u64; 128] = [0u64; 128]
+    first: u64 = 0
+    last: u64 = 0
+    gain: f32 = 1.0
+    hold: u64 = 0
+    /// The gains being averaged, and their sums.
+    once: [u64; 33] = [ONE; 33]
+    twice: [u64; 33] = [ROW; 33]
+    sum: u64 = ROW
+    total: u64 = FULL
+}
+
+pub fn Limiter.new() -> Limiter { Limiter { late: Vec.filled((AHEAD + daw.out.MAX_FRAMES) * 2, 0.0) } }
+
+/// Limits `mix`, whose loudest sample is `peak`.
+@budget(max_heap_allocs: 0)
+pub fn Limiter.render(mut l: Limiter, mut mix: [f32], frames: u64, peak: f32) {
+    for i in 0..frames * 2 { l.late[AHEAD * 2 + i] = mix[i] }
+    for i in 0..frames * 2 { mix[i] = l.late[i] }
+    // Nothing to do, and nothing left to undo.
+    if peak > CEILING || l.gain < 1.0 || l.total < FULL { l.press(mut mix, frames) } else { l.n += frames }
+    for i in 0..AHEAD * 2 { l.late[i] = l.late[frames * 2 + i] }
+}
+
+/// The gain that `x`, the peak of a frame, needs, held and let go.
+@inline(always) @overflow(wrap)
+fn Limiter.follow(mut l: Limiter, x: f32) {
+    let need = if x > CEILING { CEILING / x } else { 1.0 }
+    while l.last > l.first && l.least[(l.last - 1) & 127] >= need { l.last -= 1 }
+    l.least[l.last & 127] = need
+    l.when[l.last & 127] = l.n
+    l.last += 1
+    while l.when[l.first & 127] + AHEAD < l.n { l.first += 1 }
+    let least = l.least[l.first & 127]
+    if least <= l.gain {
+        l.gain = least
+        l.hold = HOLD
+    } else if l.hold > 0 { l.hold -= 1 }
+    else {
+        // The little extra gets it all the way there: near the end the rest is too small to add.
+        l.gain = std.num.min(least, l.gain + (least - l.gain) * RISE + 0.0000002)
+    }
+}
+
+@budget(max_heap_allocs: 0) @overflow(wrap)
+fn Limiter.press(mut l: Limiter, mut mix: [f32], frames: u64) {
+    for i in 0..frames {
+        let ahead = (AHEAD + i) * 2
+        l.follow(std.num.max(l.late[ahead].abs(), l.late[ahead + 1].abs()))
+        let k = l.n % SMOOTH
+        let g = (l.gain * 1073741824.0).to_u64()
+        l.sum += g - l.once[k]
+        l.once[k] = g
+        l.total += l.sum - l.twice[k]
+        l.twice[k] = l.sum
+        l.n += 1
+        if l.total == FULL { continue }
+        let gain = (l.total.to_f64() / FULL.to_f64()).to_f32()
+        mix[i * 2] = std.num.clamp(mix[i * 2] * gain, -CEILING, CEILING)
+        mix[i * 2 + 1] = std.num.clamp(mix[i * 2 + 1] * gain, -CEILING, CEILING)
+    }
+}

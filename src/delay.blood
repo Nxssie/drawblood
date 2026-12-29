@@ -1,0 +1,114 @@
+/// The delay the tracks share: echoes in time with the song that jump from side to side, each one
+/// a little duller than the last.
+namespace daw.delay
+
+/// How long an echo can take: 5.4 seconds.
+const SPAN: u64 = 262144
+/// Frames it takes to go over to another time. It fades instead of sliding, which would howl.
+const FADE: u64 = 2400
+const TINY: f32 = 1.0e-18
+
+/// The times to choose from, in ticks.
+const TICKS: [u64; 8] = [240, 320, 480, 640, 720, 960, 1440, 1920]
+pub fn times() -> Vec<str> { ["1/16", "1/8 T", "1/8", "1/4 T", "1/8 D", "1/4", "1/4 D", "1/2"] }
+pub const TIMES: u64 = 8
+
+pub struct Delay {
+    /// What each side has to say, in stereo frames.
+    ring: Vec<f32>
+    head: u64 = 0
+    /// Frames written since it last forgot. Anything older is not there any more.
+    age: u64 = 0
+    /// Frames an echo takes, and the time it is going over to, with the frames left until it is there.
+    long: u64
+    next: u64
+    fade: u64 = 0
+    /// How much of an echo comes back.
+    back: f32 = 0.0
+    /// The filters in the way back: highs and lows for each side.
+    high: [f32; 2] = [0.0f32; 2]
+    low: [f32; 2] = [0.0f32; 2]
+    still: u64 = SPAN
+}
+
+pub fn Delay.new() -> Delay { Delay { ring: Vec.filled(SPAN * 2, 0.0), long: 18000, next: 18000 } }
+
+/// Frames in time number `i`. At slow tempos a long one is halved until it fits.
+@budget(max_heap_allocs: 0)
+fn frames_in(i: u64, tempo: u64) -> u64 {
+    let n = daw.song.frames_of(TICKS[std.num.min(i, TIMES - 1)], std.num.max(tempo, daw.song.MIN_TEMPO))
+    while n >= SPAN { n /= 2 }
+    std.num.max(n, 1)
+}
+
+/// Forgets every echo.
+@budget(max_heap_allocs: 0)
+pub fn Delay.clear(mut d: Delay) {
+    d.age = 0
+    d.fade = 0
+    d.long = d.next
+    d.high = [0.0f32; 2]
+    d.low = [0.0f32; 2]
+    d.still = SPAN
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Delay.asleep(d: Delay) -> bool { d.still >= SPAN }
+
+/// Turns what was sent, in `mix`, into its echoes of time `time`. `back` is how much of each one
+/// comes back, and `fed` whether anything was sent.
+@budget(max_heap_allocs: 0) @overflow(wrap)
+pub fn Delay.render(mut d: Delay, mut mix: [f32], frames: u64, time: u64, tempo: u64, back: f32, fed: bool) {
+    let want = frames_in(time, tempo)
+    // Nothing is sounding, so there is nothing to fade.
+    if d.age == 0 {
+        d.long = want
+        d.next = want
+        d.back = back
+    }
+    let more = (back - d.back) / frames.to_f32()
+    let peak: f32 = 0.0
+    let (head, age, fade) = (d.head, d.age, d.fade)
+    let (high, low) = (d.high, d.low)
+    for i in 0..frames {
+        if fade == 0 && want != d.long {
+            d.next = want
+            fade = FADE
+        }
+        let at = ((head - d.long) & (SPAN - 1)) * 2
+        let heard = d.long <= age
+        let l = if heard { d.ring[at] } else { 0.0 }
+        let r = if heard { d.ring[at + 1] } else { 0.0 }
+        if fade > 0 {
+            fade -= 1
+            let to = ((head - d.next) & (SPAN - 1)) * 2
+            let there = d.next <= age
+            let left = fade.to_f32() / FADE.to_f32()
+            l = l * left + (if there { d.ring[to] } else { 0.0 }) * (1.0 - left)
+            r = r * left + (if there { d.ring[to + 1] } else { 0.0 }) * (1.0 - left)
+            if fade == 0 { d.long = d.next }
+        }
+        // Near 5 kHz and 120 Hz.
+        high[0] += (l - high[0]) * 0.48 + TINY
+        high[1] += (r - high[1]) * 0.48 + TINY
+        low[0] += (high[0] - low[0]) * 0.0156
+        low[1] += (high[1] - low[1]) * 0.0156
+        let gain = d.back + more * i.to_f32()
+        let w = (head & (SPAN - 1)) * 2
+        d.ring[w] = (mix[i * 2] + mix[i * 2 + 1]) * 0.5 + (high[1] - low[1]) * gain
+        d.ring[w + 1] = (high[0] - low[0]) * gain
+        mix[i * 2] = l
+        mix[i * 2 + 1] = r
+        peak = std.num.max(peak, std.num.max(l.abs(), r.abs()))
+        head += 1
+        age += 1
+    }
+    d.head = head
+    d.age = age
+    d.fade = fade
+    d.high = high
+    d.low = low
+    d.back = back
+    if fed || peak > daw.reverb.QUIET { d.still = 0 } else { d.still += frames }
+    if d.still > std.num.max(d.long, d.next) + FADE { d.clear() }
+}

@@ -107,3 +107,19 @@ test "songs of the first version still open" {
     assert r.tracks.len() == 1 && r.tracks[0].name == "Track 1" && r.tracks[0].level == 1000
     assert r.tracks[0].sound.path == "/a b.vst3" && r.tracks[0].notes.len() == 1
 }
+
+test "the effects are only written when they were changed" {
+    let r = daw.roll.Roll {}
+    assert !write(r).contains("effects")
+    r.set_effect(3, 9999)
+    r.set_effect(4, 1000)
+    r.set_effect(6, 1)
+    assert r.dirty && r.outbox == [daw.song.Cmd.Effect { index: 3, value: 7 }, .Effect { index: 4, value: 1000 }]
+    assert write(r).contains("\neffects 500 400 700 7 1000 700\n")
+    let back = read(write(r))?
+    assert back.effects == r.effects && !back.dirty
+    let s = daw.song.Song.new(12000, 960)
+    back.give(mut s)
+    assert s.bus.effects.list() == r.effects
+    assert why("vein 3\neffects 1 2 3 8 5 6\n") == "2: 8 is not between 0 and 7"
+}
