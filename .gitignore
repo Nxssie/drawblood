@@ -3,3 +3,4 @@
 *.vein
 *.vein.recovered
 /vst/
+!/demo/demo.vein
