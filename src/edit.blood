@@ -75,6 +75,7 @@ fn Roll.set(mut r: Roll, track: u64, slot: u64, n: daw.song.Note) {
         }
     }
     r.tracks[track].notes[slot] = n
+    r.tracks[track].stale = true
     r.dirty = true
     r.outbox.push(.Set { track: track.to_u8(), slot: slot.to_u32(), note: n })
 }
@@ -107,9 +108,10 @@ fn Roll.erase_at(mut r: Roll, x: f32, y: f32) {
 pub fn Roll.finish(mut r: Roll) {
     r.edit = .None
     r.group = []
+    r.cover_stroke()
     let now = r.globals()
-    if r.stroke.is_empty() && now == r.was { return }
-    r.undo.push(Step { notes: std.mem.take(mut r.stroke), globals: r.was })
+    if r.stroke.is_empty() && r.looks.is_empty() && now == r.was { return }
+    r.undo.push(Step { notes: std.mem.take(mut r.stroke), globals: r.was, looks: std.mem.take(mut r.looks) })
     r.was = now
     r.strokes += 1
     r.redo = []
@@ -118,7 +120,7 @@ pub fn Roll.finish(mut r: Roll) {
 
 /// Takes back the last stroke, or with `again` the last one taken back.
 pub fn Roll.step_back(mut r: Roll, again: bool) {
-    if r.edit is .Some(_) || r.knob is .Some(_) { return }
+    if r.edit is .Some(_) || r.knob is .Some(_) || r.hold is .Some(_) { return }
     let step = if again { r.redo.pop() ?? return } else { r.undo.pop() ?? return }
     let now = r.globals()
     r.sel = []
@@ -128,6 +130,7 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
         // Shows what changed.
         if r.is_alive(b.track) { r.cur = b.track }
     }
+    let looks = r.look_back(step.looks)
     r.set_tempo(step.globals.tempo)
     r.set_loop(step.globals.loop_from, step.globals.loop_ticks)
     if step.globals.alive != r.alive {
@@ -138,7 +141,7 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
     r.was = r.globals()
     r.strokes += 1
     r.dirty = true
-    let other = Step { notes: std.mem.take(mut r.stroke), globals: now }
+    let other = Step { notes: std.mem.take(mut r.stroke), globals: now, looks }
     if again { r.undo.push(move other) } else { r.redo.push(move other) }
 }
 

@@ -1,0 +1,310 @@
+/// The arrangement through the mouse and the keyboard, and what clips do to notes.
+namespace daw.roll
+
+/// Two tracks in a window of 1280 by 800 with nothing under the arrangement. A bar is 48 points,
+/// the first starts at 10, and the lanes are at 68 and 132.
+priv fn stage() -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Closed }
+    r.tracks.push(Track { name: "Two" })
+    r.alive = 3
+    for n in [at(0, 60), at(1920, 64), at(3840, 67), at(15360, 50)] { r.tracks[0].notes.push(n) }
+    r.settle()
+    r
+}
+
+priv fn at(start: u32, pitch: u8) -> daw.song.Note { daw.song.Note { start, len: 480, pitch } }
+
+priv fn tell(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+priv fn drag_to(mut r: Roll, x0: f32, y0: f32, x1: f32, y1: f32, mods: ui.Mods) {
+    tell(mut r, .Press { x: x0, y: y0, mods })
+    tell(mut r, .Point { x: (x0 + x1) * 0.5, y: (y0 + y1) * 0.5, mods })
+    tell(mut r, .Point { x: x1, y: y1, mods })
+    tell(mut r, .Release)
+}
+
+priv fn click(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
+    tell(mut r, .Press { x, y, mods })
+    tell(mut r, .Release)
+}
+
+/// "start+len" of each clip.
+priv fn spans(r: Roll, t: u64) -> str {
+    let out: Vec<str> = []
+    for c in r.tracks[t].clips { out.push("${c.start}+${c.len}") }
+    std.text.join(out, " ")
+}
+
+/// The starts of the notes, in order.
+priv fn starts(r: Roll, t: u64) -> str {
+    let all: Vec<u32> = []
+    for n in r.tracks[t].notes { if n.len > 0 { all.push(n.start) } }
+    all.sort()
+    let out: Vec<str> = []
+    for a in all { out.push("$a") }
+    std.text.join(out, " ")
+}
+
+/// The clips are in order and apart, every note is in one, and the realtime thread was told all.
+priv fn sound(r: Roll) -> bool {
+    for t in r.tracks {
+        for i in 1..std.num.max(t.clips.len(), 1) { if t.clips[i - 1].end() > t.clips[i].start { return false } }
+        for n in t.notes { if n.len > 0 && clip_in(t.clips, n.start) is .None { return false } }
+    }
+    true
+}
+
+const NONE: ui.Mods = ui.Mods {}
+const CTRL: ui.Mods = ui.Mods { cmd: true }
+
+test "old songs get their clips on bars, and drawing outside one makes or grows it" {
+    let r = stage()
+    assert spans(r, 0) == "0+7680 15360+3840" && !r.dirty
+    r.finish()
+    assert r.undo.is_empty()
+    // Next to the first clip, then far from any.
+    let _ = r.add(at(7700, 60))
+    r.finish()
+    assert spans(r, 0) == "0+11520 15360+3840"
+    let _ = r.add(daw.song.Note { start: 30800, len: 4000, pitch: 60 })
+    r.finish()
+    assert spans(r, 0) == "0+11520 15360+3840 30720+7680" && sound(r)
+    r.step_back(false)
+    r.step_back(false)
+    assert spans(r, 0) == "0+7680 15360+3840"
+    r.step_back(true)
+    assert spans(r, 0) == "0+11520 15360+3840" && starts(r, 0) == "0 1920 3840 7700 15360"
+}
+
+test "a clip is dragged with its notes to another track, in one step of undo" {
+    let r = stage()
+    let song = daw.song.Song.new(12000, 30720)
+    r.give(mut song)
+    drag_to(mut r, 40.0, 100.0, 40.0 + 96.0, 160.0, NONE)
+    assert spans(r, 0) == "15360+3840" && spans(r, 1) == "7680+7680"
+    assert starts(r, 1) == "7680 9600 11520" && r.cur == 1 && r.undo.len() == 1 && sound(r)
+    // Only what changed was sent, once.
+    let sets: u64 = 0
+    for c in r.outbox { if c is .Set { .. } { sets += 1 } }
+    assert sets == 6
+    for c in r.outbox { song.apply(c) }
+    for t in 0..2u64 { for i in 0..r.tracks[t].notes.len() { assert song.parts[t].notes[i] == r.tracks[t].notes[i] } }
+    tell(mut r, .Undo)
+    assert spans(r, 0) == "0+7680 15360+3840" && starts(r, 0) == "0 1920 3840 15360" && spans(r, 1) == ""
+    tell(mut r, .Redo)
+    assert spans(r, 1) == "7680+7680" && starts(r, 1) == "7680 9600 11520"
+}
+
+test "what a clip lands on is replaced, and a longer one becomes two" {
+    let r = stage()
+    // A copy of the last clip over the first bar and a half, half a bar in.
+    drag_to(mut r, 220.0, 100.0, 220.0 - 192.0 + 24.0, 100.0, CTRL)
+    assert spans(r, 0) == "0+1920 1920+3840 5760+1920 15360+3840"
+    assert starts(r, 0) == "0 1920 15360" && r.tracks[0].notes[1].pitch == 50 && sound(r)
+    assert r.clips_picked() == 1 && r.undo.len() == 1
+    // Escape leaves everything where it was.
+    tell(mut r, .Press { x: 220.0, y: 100.0, mods: NONE })
+    tell(mut r, .Point { x: 500.0, y: 100.0, mods: NONE })
+    tell(mut r, .Escape)
+    tell(mut r, .Release)
+    assert r.undo.len() == 1 && spans(r, 0) == "0+1920 1920+3840 5760+1920 15360+3840"
+}
+
+test "the edges of a clip trim it, and its notes with it" {
+    let r = stage()
+    r.tracks[0].notes[1].len = 1800
+    // The right edge from bar 3 to a quarter before bar 2.
+    drag_to(mut r, 104.0, 100.0, 104.0 - 60.0, 100.0, NONE)
+    assert spans(r, 0) == "0+2880 15360+3840" && starts(r, 0) == "0 1920 15360" && r.tracks[0].notes[1].len == 960
+    // The left edge, a quarter in: the first note goes.
+    drag_to(mut r, 12.0, 100.0, 24.0, 100.0, NONE)
+    assert spans(r, 0) == "960+1920 15360+3840" && starts(r, 0) == "1920 15360" && sound(r)
+    // And no further than its other edge.
+    drag_to(mut r, 24.0, 100.0, 400.0, 100.0, NONE)
+    assert r.tracks[0].clips[0].len == CLIP_LEAST.to_u32()
+    for _ in 0..3u64 { r.step_back(false) }
+    assert spans(r, 0) == "0+7680 15360+3840" && starts(r, 0) == "0 1920 3840 15360" && r.tracks[0].notes[1].len == 1800
+}
+
+test "clips are made, chosen with a box, copied, pasted, repeated and erased" {
+    let r = stage()
+    // An empty one on bar 9 of the second track.
+    tell(mut r, .Press { x: 400.0, y: 160.0, mods: NONE, clicks: 2 })
+    tell(mut r, .Release)
+    assert spans(r, 1) == "30720+3840" && r.undo.len() == 1
+    drag_to(mut r, 150.0, 180.0, 60.0, 100.0, NONE)
+    assert r.clips_picked() == 1 && r.tracks[0].clips[0].picked
+    tell(mut r, .Again)
+    assert spans(r, 0) == "0+7680 7680+7680 15360+3840" && starts(r, 0) == "0 1920 3840 7680 9600 11520 15360"
+    assert !r.tracks[0].clips[0].picked && r.tracks[0].clips[1].picked
+    tell(mut r, .Copy)
+    // A click on an empty place of the second track says where to paste.
+    click(mut r, 10.0 + 48.0 * 3.0, 160.0, NONE)
+    assert r.clips_picked() == 0 && r.cur == 1
+    tell(mut r, .Paste)
+    assert spans(r, 1) == "11520+7680 30720+3840" && starts(r, 1) == "11520 13440 15360"
+    tell(mut r, .Paste)
+    assert spans(r, 1) == "11520+7680 19200+7680 30720+3840"
+    tell(mut r, .Delete)
+    assert spans(r, 1) == "11520+7680 30720+3840" && starts(r, 1) == "11520 13440 15360" && sound(r)
+    tell(mut r, .All)
+    assert r.clips_picked() == 5
+    tell(mut r, .Cut)
+    assert spans(r, 0) == "" && spans(r, 1) == "" && starts(r, 0) == ""
+    tell(mut r, .Paste)
+    assert spans(r, 0) == "0+7680 7680+7680 15360+3840" && spans(r, 1) == "11520+7680 30720+3840"
+    // The right button, on the first.
+    tell(mut r, .Erase { x: 40.0, y: 100.0 })
+    tell(mut r, .Release)
+    assert spans(r, 0) == "7680+7680 15360+3840"
+}
+
+test "splitting keeps the sound, and arrows move clips" {
+    let r = stage()
+    let notes = r.tracks[0].notes.clone()
+    tell(mut r, .Point { x: 10.0 + 49.0, y: 100.0, mods: NONE })
+    tell(mut r, .Split)
+    assert spans(r, 0) == "0+3840 3840+3840 15360+3840" && r.tracks[0].notes == notes && r.undo.len() == 1
+    click(mut r, 80.0, 100.0, NONE)
+    tell(mut r, .Nudge { ticks: 240, pitch: 0 })
+    // By what the grid is at this zoom.
+    assert spans(r, 0) == "0+3840 4800+3840 15360+3840" && starts(r, 0) == "0 1920 4800 15360"
+    tell(mut r, .Nudge { ticks: 0, pitch: -1 })
+    assert spans(r, 1) == "4800+3840" && r.cur == 1
+    // There is no track further down.
+    tell(mut r, .Nudge { ticks: 0, pitch: -1 })
+    assert spans(r, 1) == "4800+3840" && r.undo.len() == 3
+}
+
+test "the loop is moved and resized, and the ruler moves the playhead" {
+    let r = stage()
+    r.set_loop(3840.0, 7680.0)
+    r.finish()
+    // The loop goes from 58 to 154, along the bottom of the ruler.
+    drag_to(mut r, 100.0, 60.0, 148.0, 60.0, NONE)
+    assert r.loop_from == 7680.0 && r.loop_ticks == 7680.0
+    drag_to(mut r, 202.0, 60.0, 250.0, 60.0, NONE)
+    assert r.loop_from == 7680.0 && r.loop_ticks == 11520.0
+    drag_to(mut r, 106.0, 60.0, 58.0, 60.0, NONE)
+    assert r.loop_from == 3840.0 && r.loop_ticks == 15360.0 && r.undo.len() == 4
+    click(mut r, 154.0, 42.0, NONE)
+    assert r.head == 11520.0 && r.undo.len() == 4
+    // The realtime thread goes to the same place.
+    let song = daw.song.Song.new(12000, 30720)
+    for c in r.outbox { song.apply(c) }
+    assert song.pos() == daw.song.frames_of(11520, 12000)
+}
+
+priv fn key(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut r: Roll, ch: i32, mods: u32) needs { ui.WindowHost } {
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+    let text = ch > 32 && ch < 0xF700 && ch != 127
+    let ev = ui.engine.HostEvent { kind: if text { ui.engine.EV_TEXT } else { ui.engine.EV_KEY }, mods, a: if text { 0 } else { ch }, b: if text { ch } else { 0 }, t_ns: 1000 }
+    let _ = sh.route_event_with(ev, mut w, mut r, draw) { mut r, move msg, move cmds =>
+        update(mut r, msg, mut cmds)
+        move cmds
+    }
+}
+
+test "names are typed with letters, and nothing else hears them" {
+    let r = stage()
+    let w = ui.Scene.open<Msg>(64, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: 1000 * 16, b: 700 * 16, t_ns: 1000 }
+        let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+        // F2, then "e 1" with a mistake erased.
+        key(mut sh, mut w, mut r, 63237, 0)
+        assert r.naming()
+        for ch in [101i32, 120, 127, 32, 49, 122, 127] { key(mut sh, mut w, mut r, ch, 0) }
+        // Clicking first gives the window the letters no key is bound to.
+        for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+            let _ = sh.route_event_with(ui.engine.HostEvent { kind, ..down }, mut w, mut r, draw) { _, move _msg, move cmds => move cmds }
+        }
+        let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+        key(mut sh, mut w, mut r, 209, 2)
+        assert !r.playing && !r.editor && r.tracks[0].name == "Track 1"
+        key(mut sh, mut w, mut r, 13, 0)
+        assert r.tracks[0].name == "e 1Ñ" && !r.naming() && r.undo.len() == 1
+        key(mut sh, mut w, mut r, 32, 0)
+        assert r.playing
+        key(mut sh, mut w, mut r, 63237, 0)
+        key(mut sh, mut w, mut r, 241, 0)
+        assert r.shown_name(0) == "ñ|"
+        key(mut sh, mut w, mut r, 27, 0)
+        assert r.tracks[0].name == "e 1Ñ"
+    }
+    tell(mut r, .Undo)
+    assert r.tracks[0].name == "Track 1"
+    // A selected clip goes first. Escape keeps its name.
+    click(mut r, 40.0, 100.0, NONE)
+    tell(mut r, .Rename)
+    tell(mut r, .Type { ch: 'A' })
+    tell(mut r, .Enter)
+    assert r.tracks[0].clips[0].name == "A" && r.tracks[0].name == "Track 1"
+    tell(mut r, .Rename)
+    tell(mut r, .Type { ch: 'B' })
+    tell(mut r, .Escape)
+    assert r.tracks[0].clips[0].name == "A" && !r.naming()
+}
+
+test "keys go to clips or to notes, whichever was clicked last" {
+    let r = stage()
+    r.detail = .Notes
+    click(mut r, 40.0, 100.0, NONE)
+    assert r.clips_first() && r.clips_picked() == 1
+    let p = r.place(.Notes)
+    tell(mut r, .Press { x: 600.0, y: p.y + 60.0, mods: CTRL })
+    tell(mut r, .Release)
+    assert !r.clips_first()
+    tell(mut r, .All)
+    assert r.selected() == 4 && r.clips_picked() == 1
+    tell(mut r, .Delete)
+    // The clips stay, empty.
+    assert starts(r, 0) == "" && spans(r, 0) == "0+7680 15360+3840"
+    r.step_back(false)
+    // Twice on a clip shows it whole.
+    r.detail = .Closed
+    tell(mut r, .Press { x: 220.0, y: 100.0, mods: NONE, clicks: 2 })
+    tell(mut r, .Release)
+    assert r.detail == .Notes && r.cam.shows(15360.0, r.w) && r.cam.shows(19199.0, r.w) && !r.cam.shows(0.0, r.w)
+    let y = r.cam.y_of(50)
+    assert y > TOP && y < r.place(.Notes).h
+}
+
+test "zoom keeps the tick under the pointer, and every lane can be reached" {
+    let r = stage()
+    let tick = r.song.tick_at(500.0)
+    tell(mut r, .Wheel { x: 500.0, y: 300.0, dx: 0.0, dy: -48.0, mods: CTRL })
+    assert r.song.per_tick > 0.0125 && (r.song.tick_at(500.0) - tick).abs() < 1.0
+    for _ in 0..12u64 { r.add_track() }
+    tell(mut r, .Wheel { x: 500.0, y: 300.0, dx: 0.0, dy: 9000.0, mods: NONE })
+    assert r.lane_y(13) + r.tracks[13].lane + ADD_H <= r.place(.Song).h + 0.5
+    assert r.song_at(100.0, r.lane_y(13) + 5.0) == .Lane { track: 13 }
+    tell(mut r, .Wheel { x: 500.0, y: 300.0, dx: 0.0, dy: -9000.0, mods: NONE })
+    assert r.song.y == 0.0
+    // The line under a head makes its lane taller.
+    drag_to(mut r, 1100.0, 36.0 + SONG_TOP + 62.0, 1100.0, 36.0 + SONG_TOP + 102.0, NONE)
+    assert r.tracks[0].lane == LANE_H + 40.0 && r.undo.len() == 12
+}
+
+test "miniatures join what touches, and never paint more than a frame can" {
+    let t = Track { name: "" }
+    for i in 0..4000u32 { t.notes.push(daw.song.Note { start: i * 60, len: 30, pitch: (40 + i * 7 % 40).to_u8() }) }
+    t.cover_all()
+    assert t.clips.len() == 1
+    assert t.refresh(Scale { per_tick: 0.02, h: 40.0, dense: 1.0 })
+    assert !t.refresh(Scale { per_tick: 0.02, h: 40.0, dense: 1.0 })
+    let many = t.minis[0].dashes.len()
+    assert t.refresh(Scale { per_tick: 0.02, h: 40.0, dense: 0.1 })
+    let few = t.minis[0].dashes.len()
+    assert few < many && few <= 480 && few > 0
+    for d in t.minis[0].dashes { assert d.x >= 0.0 && d.x + d.w <= 4801.0 && d.row < t.minis[0].rows.to_f32() }
+    // A lone note is where it should be.
+    let one = Track { name: "", notes: [daw.song.Note { start: 960, len: 960, pitch: 60 }] }
+    one.cover_all()
+    let _ = one.refresh(Scale { per_tick: 0.05, h: 40.0, dense: 1.0 })
+    assert one.minis[0].dashes.len() == 1 && one.minis[0].dashes[0].x == 48.0 && one.minis[0].dashes[0].w == 47.0
+}

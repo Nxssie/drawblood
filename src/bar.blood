@@ -3,7 +3,7 @@
 namespace daw.roll
 
 @derive(Copy, Eq)
-pub enum Field { Tempo, Loop }
+pub enum Field { Tempo, Loop, Name { track: u64 }, Clip { track: u64, start: u32 } }
 
 @derive(Copy)
 pub enum What { Tempo, Loop, Seek, Level { track: u64 } }
@@ -12,7 +12,8 @@ pub enum What { Tempo, Loop, Seek, Level { track: u64 } }
 @derive(Copy)
 pub struct Knob { what: What, from: f32, x: f32, y: f32, moved: bool = false }
 
-pub struct Typing { field: Field, text: str = "" }
+/// While `fresh`, the first character replaces the text.
+pub struct Typing { field: Field, text: str = "", fresh: bool = false }
 
 pub const FILE_X: f32 = 8.0
 pub const FILE_W: f32 = 44.0
@@ -40,7 +41,7 @@ pub const LEVEL_END: f32 = 10.0
 const LONGEST: f32 = 9_984_000.0
 
 /// The parts of a track's card.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Spot { Name, Remove, Instrument, Mute, Solo, Level }
 
 pub fn Roll.set_tempo(mut r: Roll, tempo: u32) {
@@ -231,7 +232,10 @@ fn Roll.rack_down(mut r: Roll, x: f32, y: f32) {
         return
     }
     match spot {
-        .Name => r.focus(i)
+        .Name => {
+            r.focus(i)
+            if r.clicks == 2 { r.rename_track(i) }
+        }
         .Remove => r.remove_track(i)
         .Instrument => {
             r.focus(i)
@@ -307,6 +311,10 @@ fn Roll.rack_spin(mut r: Roll, x: f32, y: f32, dy: f32) {
 
 fn Roll.type_in(mut r: Roll, ch: u32) {
     let .Some(t) = r.typing else { return }
+    if r.naming() {
+        r.type_name(ch)
+        return
+    }
     let text = t.text.clone()
     if ch == 8 { if !text.is_empty() { text = text[0..text.len() - 1].clone() } }
     else if text.len() < 6 {
@@ -319,12 +327,17 @@ fn Roll.type_in(mut r: Roll, ch: u32) {
 fn Roll.commit(mut r: Roll) {
     let .Some(t) = r.typing else { return }
     let field = t.field
+    if r.naming() {
+        r.take_name(field, t.text.clone())
+        return
+    }
     let n = try { std.num.parse_f64(t.text)?.to_f32() } catch { std.Malformed { .. } => -1.0f32 }
     r.typing = .None
     if n <= 0.0 { return }
     match field {
         .Tempo => r.set_tempo(round_to(std.num.min(n, 999.0) * 100.0, 1.0).to_u32())
         .Loop => r.set_loop(r.loop_from, std.num.max(round_to(std.num.min(n, 2600.0) * 16.0, 1.0) * SNAP, SNAP))
+        _ => {}
     }
     r.finish()
 }

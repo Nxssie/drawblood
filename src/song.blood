@@ -283,7 +283,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
         }
         .Play => s.playing = true
         .Stop => s.jump(s.pos(), false)
-        .Seek { tick } => s.jump(frames_of(tick.to_u64(), s.tempo) % s.loop_len, s.playing)
+        .Seek { tick } => s.jump(s.wrap(frames_of(tick.to_u64(), s.tempo)), s.playing)
         .Preview { track, pitch, vel } => if track.to_u64() < MAX_TRACKS { s.parts[track.to_u64()].start(pitch, vel, PREVIEW) }
         .Tempo { tempo } => {
             let new = std.num.clamp(tempo.to_u64(), MIN_TEMPO, MAX_TEMPO)

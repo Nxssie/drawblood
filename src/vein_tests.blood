@@ -123,3 +123,18 @@ test "the effects are only written when they were changed" {
     assert s.bus.effects.list() == r.effects
     assert why("vein 3\neffects 1 2 3 8 5 6\n") == "2: 8 is not between 0 and 7"
 }
+
+test "clips are saved with their names, and those that cover each other refused" {
+    let r = daw.roll.Roll {}
+    r.tracks[0].clips = [daw.roll.Clip { start: 0, len: 3840, name: "Verse  one" }, daw.roll.Clip { start: 7680, len: 960 }]
+    r.add_track()
+    r.tracks[1].clips = [daw.roll.Clip { start: 240, len: 7680, name: "Bass" }]
+    let text = write(r)
+    let back = read(text)?
+    assert back.tracks[0].clips.len() == 2 && back.tracks[1].clips.len() == 1 && !back.dirty
+    assert back.tracks[0].clips[0].name == "Verse  one" && back.tracks[0].clips[1].name == "" && back.tracks[1].clips[0].name == "Bass"
+    assert back.tracks[0].clips[1].start == 7680 && back.tracks[0].clips[1].len == 960
+    assert write(back) == text
+    assert why("vein 3\nclip 0 960\nclip 480 960 B\n") == "3: this clip covers another one"
+    assert why("vein 3\nclip 0 0\n") == "2: 0 is not between 1 and 1000000001"
+}

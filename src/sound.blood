@@ -4,7 +4,7 @@ namespace daw.roll
 /// The strip with the track, on the left.
 const TRACK_W: f32 = 168.0
 /// The title of a group, and the space around its knobs.
-const TITLE_H: f32 = 22.0
+const GROUP_TITLE_H: f32 = 22.0
 const GROUP_GAP: f32 = 6.0
 const GROUP_PAD: f32 = 6.0
 /// A knob gets a cell no wider than this, and two rows if it would get less than `CLOSE`.
@@ -37,16 +37,16 @@ pub fn Board.of(all: Vec<Group>, w: f32, h: f32) -> Board {
     let room = w - TRACK_W - 8.0 - all.len().to_f32() * (GROUP_GAP + GROUP_PAD * 2.0)
     // As few rows as leave the names room, and no more than fit.
     let rows: u64 = 1
-    let most = std.num.max((h - 16.0 - TITLE_H) / 62.0, 1.0).to_u64()
+    let most = std.num.max((h - 16.0 - GROUP_TITLE_H) / 62.0, 1.0).to_u64()
     while rows < most && room / columns(all, rows).to_f32() < CLOSE { rows += 1 }
     let cw = std.num.clamp(room / std.num.max(columns(all, rows), 1).to_f32(), 24.0, LOOSE)
-    let ch = std.num.min((h - 16.0 - TITLE_H - 4.0) / rows.to_f32(), 104.0)
+    let ch = std.num.min((h - 16.0 - GROUP_TITLE_H - 4.0) / rows.to_f32(), 104.0)
     let out = Board { groups: [], knobs: [], size: std.num.clamp(std.num.min(ch - 30.0, cw - 8.0), 16.0, 56.0) }
     let x = TRACK_W + 8.0
     for g in all {
         let cols = (g.count + rows - 1) / rows
-        out.groups.push(ui.Rect.new(x, 8.0, cols.to_f32() * cw + GROUP_PAD * 2.0, TITLE_H + ch * rows.to_f32() + 4.0))
-        for k in 0..g.count { out.knobs.push(ui.Rect.new(x + GROUP_PAD + (k % cols).to_f32() * cw, 8.0 + TITLE_H + (k / cols).to_f32() * ch, cw, ch)) }
+        out.groups.push(ui.Rect.new(x, 8.0, cols.to_f32() * cw + GROUP_PAD * 2.0, GROUP_TITLE_H + ch * rows.to_f32() + 4.0))
+        for k in 0..g.count { out.knobs.push(ui.Rect.new(x + GROUP_PAD + (k % cols).to_f32() * cw, 8.0 + GROUP_TITLE_H + (k / cols).to_f32() * ch, cw, ch)) }
         x += cols.to_f32() * cw + GROUP_PAD * 2.0 + GROUP_GAP
     }
     out

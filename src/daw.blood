@@ -112,6 +112,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
             daw.roll.Roll {}
         }
     } else { daw.roll.Roll.demo(2000) }
+    r.settle()
     if secs == 0 {
         r.layout = .Split
         r.view = .Song
