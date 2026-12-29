@@ -1,0 +1,31 @@
+pkgbase = drawblood-bin
+	pkgdesc = A small studio to write music on a piano roll (already built)
+	pkgver = 0.1.1
+	pkgrel = 1
+	url = https://github.com/Nxssie/drawblood
+	arch = x86_64
+	license = GPL-3.0-or-later
+	license = MIT
+	license = Apache-2.0
+	depends = alsa-lib
+	depends = fontconfig
+	depends = freetype2
+	depends = gcc-libs
+	depends = glibc
+	depends = harfbuzz
+	depends = libpipewire
+	depends = libx11
+	depends = libxcb
+	depends = libxkbcommon
+	depends = wayland
+	optdepends = kdialog: to choose files on KDE
+	optdepends = zenity: to choose files elsewhere
+	provides = drawblood=0.1.1
+	conflicts = drawblood
+	noextract = drawblood-0.1.1-x86_64.AppImage
+	options = !strip
+	options = !debug
+	source = https://github.com/Nxssie/drawblood/releases/download/v0.1.1/drawblood-0.1.1-x86_64.AppImage
+	sha256sums = c293a1df9f5a13f04209c2301beb7aee6dc2cf5ee6034195170a24a878d252c7
+
+pkgname = drawblood-bin

@@ -16,7 +16,7 @@ options=('!strip' '!debug')
 _app="drawblood-$pkgver-x86_64.AppImage"
 source=("$url/releases/download/v$pkgver/$_app")
 noextract=("$_app")
-sha256sums=('SKIP')
+sha256sums=('c293a1df9f5a13f04209c2301beb7aee6dc2cf5ee6034195170a24a878d252c7')
 
 prepare() {
     chmod +x "$_app"

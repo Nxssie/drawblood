@@ -77,7 +77,7 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 
 - `packaging/appimage/build.sh` hace el AppImage del último commit en un contenedor (Ubuntu 24.04, Clang 19). `wgpu-native` va dentro, estático; lo demás es del sistema. Pide glibc 2.38. Blood solo busca `wgpu-native` en las rutas del sistema y, si no lo encuentra, compila igual pero sin ventana: el script lo comprueba.
 - Probado en contenedores limpios de Ubuntu 24.04, Debian 13 y Fedora, con Xvfb y un PipeWire propio.
-- `packaging/aur/`: los dos PKGBUILD del AUR. `drawblood-bin` saca el programa del AppImage. Las sumas van en `SKIP` hasta que exista la versión publicada.
+- `packaging/aur/`: los dos PKGBUILD del AUR. `drawblood-bin` saca el programa del AppImage. Las sumas se ponen después de publicar la versión, y falta subirlos: el usuario aún no tiene cuenta allí.
 - Los hilos de PipeWire se piden por la tabla de `pw_thread_utils_get`: antes de la 1.4 no exporta las funciones sueltas.
 - `Output.retune` cambia el búfer mientras suena: de 64 a 1024, un hueco como mucho en cada cambio.
 - PipeWire lee la tabla de eventos hasta que se destruye el stream, también si no pudo conectar (`errdefer keep(events)`).
