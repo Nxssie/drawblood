@@ -1,0 +1,313 @@
+/// What the synth sounds like, measured.
+namespace daw.synth
+
+priv fn made(sets: Vec<(u64, u32)>) -> Synth {
+    let s = Synth.new()
+    for p in sets { s.set(p.0, p.1) }
+    s
+}
+
+/// One sine with nothing in its way, or whatever `sets` makes of it.
+priv fn bare(sets: Vec<(u64, u32)>) -> Synth {
+    let s = made([(SHAPE1, 0), (MIX, 0), (SUB, 0), (CUTOFF, 1000), (RESO, 0), (ENV, 500), (TRACK, 0), (SUSTAIN, 1000), (VELOCITY, 0)])
+    for p in sets { s.set(p.0, p.1) }
+    s
+}
+
+/// The left side of the next `n` frames, in whole cycles: ask for multiples of 128 to go on from there.
+@budget(max_heap_allocs: 1)
+priv fn heard(mut s: Synth, n: u64) -> Vec<f32> {
+    let mix: [f32; 256] = [0.0f32; 256]
+    let out: Vec<f32> = Vec.with_capacity(n)
+    while out.len() < n {
+        for i in 0..256u64 { mix[i] = 0.0 }
+        s.render(mut mix, 128)
+        for i in 0..std.num.min(128, n - out.len()) { out.push(mix[i * 2]) }
+    }
+    out
+}
+
+priv fn rms(x: [f32]) -> f32 {
+    let sum: f64 = 0.0
+    for v in x { sum += v.to_f64() * v.to_f64() }
+    (sum / x.len.to_f64()).sqrt().to_f32()
+}
+
+priv fn peak(x: [f32]) -> f32 {
+    let top: f32 = 0.0
+    for v in x { top = std.f32.max(top, v.abs()) }
+    top
+}
+
+priv fn db(x: f32) -> f32 { 20.0 * std.f32.log10(x + 0.0000000001) }
+
+/// The sharpest corner: a click is one, a low note has none.
+priv fn bend(x: [f32]) -> f32 {
+    let top: f32 = 0.0
+    for i in 2..x.len { top = std.f32.max(top, (x[i] - 2.0 * x[i - 1] + x[i - 2]).abs()) }
+    top
+}
+
+/// The time between the first and the last rise through 0 tells the pitch.
+priv fn pitch_of(x: [f32]) -> f64 {
+    let first: f64 = 0.0
+    let last: f64 = 0.0
+    let n: u64 = 0
+    for i in 1..x.len {
+        if x[i - 1] < 0.0 && x[i] >= 0.0 {
+            last = i.to_f64() - x[i].to_f64() / (x[i] - x[i - 1]).to_f64()
+            if n == 0 { first = last }
+            n += 1
+        }
+    }
+    (n - 1).to_f64() * 48000.0 / (last - first)
+}
+
+test "notes are in tune, within half a cent" {
+    for key in [21u8, 45, 69, 93, 108] {
+        for shape in [0u32, 250, 500, 750] {
+            let s = bare([(SHAPE1, shape)])
+            s.note(key, 1.0, true)
+            let _ = heard(mut s, 9600)
+            let want = 440.0 * std.f64.exp2((key.to_f64() - 69.0) / 12.0)
+            let cents = 1200.0 * std.f64.log2(pitch_of(heard(mut s, 96000)) / want)
+            assert cents.abs() < 0.5
+        }
+    }
+}
+
+test "the second oscillator is tuned in semitones" {
+    let s = bare([(SHAPE2, 0), (MIX, 1000), (TUNE2, 250), (DETUNE, 0)])
+    s.note(69, 1.0, true)
+    let _ = heard(mut s, 9600)
+    assert (pitch_of(heard(mut s, 48000)) - 220.0).abs() < 0.05
+}
+
+test "the filter cuts where it says" {
+    let level: Vec<f32> = []
+    // 445 Hz on a note of 440: four poles leave a quarter.
+    for cut in [1000u32, 449] {
+        let s = bare([(CUTOFF, cut), (LEVEL, 400)])
+        s.note(69, 1.0, true)
+        let _ = heard(mut s, 9600)
+        level.push(rms(heard(mut s, 48000)))
+    }
+    assert text_of(CUTOFF, 449) == "445 Hz"
+    let ratio = level[1] / level[0]
+    assert ratio > 0.24 && ratio < 0.29
+}
+
+/// The worst partial that should not be there, against the strongest that should, in dB up to 18 kHz.
+priv fn alias(shape: u32, key: u8) -> f32 {
+    let n: u64 = 32768
+    let s = bare([(SHAPE1, shape)])
+    s.note(key, 1.0, true)
+    let _ = heard(mut s, 9600)
+    let re = heard(mut s, n)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        let a = 6.283185307179586 * i.to_f64() / n.to_f64()
+        // Blackman-Harris: what leaks past four bins is under -92 dB.
+        re[i] *= (0.35875 - 0.48829 * std.f64.cos(a) + 0.14128 * std.f64.cos(2.0 * a) - 0.01168 * std.f64.cos(3.0 * a)).to_f32()
+    }
+    audio.fft_radix2_inplace(mut re, mut im, n)
+    let base = 440.0 * std.f64.exp2((key.to_f64() - 69.0) / 12.0) * n.to_f64() / 48000.0
+    let good: f32 = 0.0
+    let bad: f32 = 0.0
+    for i in 20..12288u64 {
+        let p = (re[i] * re[i] + im[i] * im[i]).sqrt()
+        let off = i.to_f64() / base
+        let near = (off - std.f64.floor(off + 0.5)).abs() * base
+        if near < 6.0 { good = std.f32.max(good, p) } else { bad = std.f32.max(bad, p) }
+    }
+    db(bad / good)
+}
+
+test "high notes do not fold back" {
+    // C7 and C8. Measured: -98 and -93 dB the triangle, -74 and -68 the saw, -80 and -74 the square,
+    // -71 and -66 the pulse.
+    for shape in [250u32, 500, 750, 1000] {
+        let c7 = alias(shape, 96)
+        let c8 = alias(shape, 108)
+        assert c7 < -70.0 && c8 < -65.0
+    }
+}
+
+test "the sound does not depend on how it is cut, not even while controls move" {
+    let mixes: Vec<Vec<f32>> = []
+    for block in [128u64, 100, 7] {
+        let s = made([(UNISON, 500), (NOISE, 300), (LFO_AMT, 700)])
+        let mix: Vec<f32> = Vec.filled(40000, 0.0)
+        s.note(50, 1.0, true)
+        s.note(57, 0.6, true)
+        let at: u64 = 0
+        while at < 20000 {
+            if at == 8400 {
+                s.note(50, 0.0, false)
+                s.set(CUTOFF, 900)
+                s.set(SHAPE1, 100)
+            }
+            let n = std.num.min(block, (if at < 8400 { 8400u64 } else { 20000 }) - at)
+            s.render(mut mix[at * 2..(at + n) * 2], n)
+            at += n
+        }
+        mixes.push(mix)
+    }
+    assert mixes[0] == mixes[1] && mixes[0] == mixes[2]
+}
+
+/// Too small for a normal number, and slow for it.
+priv fn is_tiny(v: simd<f32, 8>) -> bool {
+    let a = v.to_array()
+    for x in a { if x != 0.0 && x.abs() < 0.00000000000000000000000000000000000002 { return true } }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn torture(mut s: Synth, mut dice: u64, rounds: u64) -> bool {
+    let mix: [f32; 256] = [0.0f32; 256]
+    for r in 0..rounds {
+        dice ^= dice << 13
+        dice ^= dice >> 7
+        dice ^= dice << 17
+        for i in 0..COUNT { if dice >> i & 1 == 1 && r % 40 == 0 { s.set(i, if dice >> i + 24 & 1 == 1 { 1000 } else { 0 }) } }
+        // Long enough silences for the filters to run dry.
+        if r % 400 < 200 { s.note((dice >> 50 & 127).to_u8(), 1.0, r % 3 != 0) }
+        if r % 400 == 200 { for k in 0..128u8 { s.note(k, 0.0, false) } }
+        for i in 0..256u64 { mix[i] = 0.0 }
+        s.render(mut mix, 128)
+        for x in mix { if !std.f32.is_finite(x) || x.abs() > 16.0 { return false } }
+        for g in s.groups {
+            for v in [g.left.a, g.left.d, g.right.a, g.right.d, g.amp, g.env, g.cut] { if is_tiny(v) { return false } }
+        }
+    }
+    true
+}
+
+test "nothing breaks at the ends of the controls, and nothing allocates" {
+    for seed in 1..=6u64 {
+        let s = Synth.new()
+        let dice = seed * 0x9E37_79B9_7F4A_7C1
+        assert torture(mut s, mut dice, 4000)
+    }
+}
+
+test "a filter left with silence stays clear of denormals" {
+    // Muted oscillators, resonance up, and the note held.
+    let s = bare([(SHAPE1, 0), (MIX, 1000), (SHAPE2, 0), (CUTOFF, 0), (RESO, 1000), (LEVEL, 0)])
+    s.note(0, 0.0, true)
+    let _ = heard(mut s, 480_000)
+    for g in s.groups { assert !is_tiny(g.left.a) && !is_tiny(g.left.b) && !is_tiny(g.left.c) && !is_tiny(g.left.d) }
+}
+
+test "a released note ends, and then there is only silence" {
+    let s = made([])
+    s.note(60, 1.0, true)
+    let _ = heard(mut s, 48000)
+    assert s.active()
+    // Released, it is gone in twice the time it says: that is to 1%.
+    s.note(60, 0.0, false)
+    let _ = heard(mut s, 24000)
+    assert !s.active()
+    assert peak(heard(mut s, 4800)) == 0.0
+    // A pluck gives its voice back though the key is down.
+    s.set(SUSTAIN, 0)
+    s.set(DECAY, 300)
+    s.note(60, 1.0, true)
+    let _ = heard(mut s, 48000)
+    assert !s.active()
+}
+
+test "pressing a key twice does not leave it hanging" {
+    let s = made([])
+    s.note(60, 1.0, true)
+    s.note(60, 1.0, true)
+    let _ = heard(mut s, 4800)
+    s.note(60, 0.0, false)
+    let _ = heard(mut s, 48000)
+    assert !s.active()
+}
+
+priv fn sounding(s: Synth) -> u64 {
+    let n: u64 = 0
+    for g in s.groups { for k in 0..LANES { if g.alive[k] { n += 1 } } }
+    n
+}
+
+test "a new note takes the oldest voice, and nothing clicks" {
+    let s = bare([(ATTACK, 400), (RELEASE, 500)])
+    for i in 0..16u64 { s.note((36 + i).to_u8(), 1.0, true) }
+    let _ = heard(mut s, 9600)
+    // All of them, one by one and then all at once.
+    let out: Vec<f32> = []
+    for i in 0..16u64 {
+        s.note((40 + i * 7 % 16).to_u8(), 1.0, true)
+        out.append_copy(heard(mut s, 1024))
+        assert sounding(s) <= 32
+    }
+    for i in 0..16u64 { s.note((20 + i).to_u8(), 1.0, true) }
+    out.append_copy(heard(mut s, 9600))
+    assert sounding(s) == 16
+    // One voice cut dead would jump by up to 0.1.
+    assert bend(out) < 0.0015
+}
+
+test "notes start and end without a click" {
+    let s = bare([(ATTACK, 400), (RELEASE, 300)])
+    s.note(48, 1.0, true)
+    let start = bend(heard(mut s, 9600))
+    let calm = bend(heard(mut s, 48000))
+    s.note(48, 0.0, false)
+    let end = bend(heard(mut s, 24000))
+    assert !s.active()
+    assert start < calm * 2.0 && end < calm * 2.0
+}
+
+test "no control clicks when it jumps" {
+    for i in 0..COUNT {
+        // The LFO is off and the note is a low sine: whatever is sharp came from the control.
+        let s = bare([(CUTOFF, 500), (LFO_RATE, 0)])
+        s.note(36, 0.7, true)
+        let _ = heard(mut s, 48000)
+        let was = s.goal[i]
+        s.set(i, if was > 0.5 { 0 } else { 1000 })
+        let x = heard(mut s, 9600)
+        // Noise and the edges of other waves are meant to be sharp.
+        if i == NOISE || i == SHAPE1 { continue }
+        assert bend(x) < 0.002
+    }
+}
+
+test "every preset is whole, as loud as the others, and leaves room for a chord" {
+    let all = presets()
+    assert all.len() >= 12 && all.len() <= 16
+    for p in all {
+        assert p.params.len() == COUNT && COUNT <= daw.inst.PARAMS
+        let s = Synth.new()
+        for i in 0..COUNT { s.set(i, p.params[i]) }
+        let root: u8 = if p.name.ends_with("Bass") { 36 } else { 60 }
+        s.note(root, 0.8, true)
+        let x = heard(mut s, 72000)
+        let loud: f32 = 0.0
+        for i in 0..28u64 { loud = std.f32.max(loud, rms(x[i * 2400..i * 2400 + 4800])) }
+        s.note(root, 0.0, false)
+        let _ = heard(mut s, 480_000)
+        assert !s.active()
+        for k in [0u8, 4, 7, 12] { s.note(root + k, 1.0, true) }
+        let top = peak(heard(mut s, 144_000))
+        assert db(loud) > -26.0 && db(loud) < -21.0
+        assert top < 0.7
+    }
+}
+
+test "controls say what they do" {
+    for p in params() { assert p.name.len() <= 9 && p.start <= 1000 }
+    assert params().len() == COUNT
+    assert text_of(SHAPE1, 500) == "Saw" && text_of(SHAPE1, 510) == "Saw" && text_of(SHAPE2, 625) == "Saw>Square 50%" && text_of(SHAPE2, 1000) == "Pulse"
+    assert text_of(TUNE2, 250) == "-12 st" && text_of(TUNE2, 500) == "0 st" && text_of(TUNE2, 1000) == "+24 st"
+    assert text_of(CUTOFF, 0) == "20 Hz" && text_of(CUTOFF, 1000) == "20.0 kHz"
+    assert text_of(ATTACK, 0) == "1.0 ms" && text_of(RELEASE, 1000) == "10.00 s" && text_of(DECAY, 420) == "122 ms"
+    assert text_of(ENV, 500) == "Off" && text_of(ENV, 1000) == "+7.0 oct" && text_of(ENV, 250) == "-3.5 oct"
+    assert text_of(LFO_AMT, 500) == "Off" && text_of(LFO_AMT, 0) == "Vib 100.0 ct" && text_of(GLIDE, 0) == "Off"
+    assert text_of(LEVEL, 0) == "-inf dB" && text_of(LEVEL, 800) == "0.0 dB" && text_of(RESO, 500) == "50%"
+}

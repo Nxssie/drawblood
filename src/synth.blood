@@ -1,22 +1,828 @@
-/// The synth a new track plays on.
+/// The synth a new track plays on: two oscillators, a stack of detuned copies, a sub and noise into a
+/// ladder filter, with two envelopes and an LFO. Voices are computed eight at a time, at twice the
+/// sample rate; what moves slowly is worked out every 16 frames and slides in between.
 namespace daw.synth
 
-pub struct Synth { own: audio.AnalogPolySynth }
+/// Notes that sound at once. The other lanes are for the ones that made room, while they fade.
+priv const VOICES: u64 = 16
+priv const LANES: u64 = 8
+priv const GROUPS: u64 = 4
+/// Frames between two looks at the envelopes, the LFO and the controls.
+priv const STEP: u64 = 16
+priv const RATE: f32 = 96000.0
+priv const COPIES: u64 = 6
 
-pub fn params() -> Vec<daw.inst.Param> { [] }
+priv const SHAPE1: u64 = 0
+priv const SHAPE2: u64 = 1
+priv const MIX: u64 = 2
+priv const TUNE2: u64 = 3
+priv const DETUNE: u64 = 4
+priv const UNISON: u64 = 5
+priv const SUB: u64 = 6
+priv const NOISE: u64 = 7
+priv const CUTOFF: u64 = 8
+priv const RESO: u64 = 9
+priv const ENV: u64 = 10
+priv const TRACK: u64 = 11
+priv const F_ATTACK: u64 = 12
+priv const F_DECAY: u64 = 13
+priv const F_SUSTAIN: u64 = 14
+priv const ATTACK: u64 = 15
+priv const DECAY: u64 = 16
+priv const SUSTAIN: u64 = 17
+priv const RELEASE: u64 = 18
+priv const LFO_RATE: u64 = 19
+priv const LFO_AMT: u64 = 20
+priv const GLIDE: u64 = 21
+priv const VELOCITY: u64 = 22
+priv const LEVEL: u64 = 23
+priv const COUNT: u64 = 24
 
-pub fn Synth.new() -> Synth { Synth { own: audio.AnalogPolySynth.new(audio.AnalogPatch.moog_lead_or_bass(), 7) } }
+priv const NAMES: [str; 24] = [
+    "Shape 1", "Shape 2", "Mix", "Tune 2", "Detune", "Unison", "Sub", "Noise"
+    "Cutoff", "Reso", "Env Amt", "Keytrack", "F Attack", "F Decay", "F Sustain"
+    "Attack", "Decay", "Sustain", "Release", "LFO Rate", "LFO Amt", "Glide", "Velocity", "Level"
+]
+priv const START: [u32; 24] = [500, 500, 350, 500, 380, 0, 200, 0, 560, 200, 680, 400, 0, 520, 300, 120, 550, 700, 420, 650, 500, 0, 500, 800]
 
+pub fn params() -> Vec<daw.inst.Param> { [daw.inst.Param { name: NAMES[i].clone(), start: START[i] } for i in 0..COUNT] }
+
+// What each control means. The sound and the words under the knob both come from here.
+
+/// 0 sine, 1 triangle, 2 saw, 3 square, 4 a thin pulse, and mixes in between. Each has some room
+/// around it, so that it is easy to land on.
 @budget(max_heap_allocs: 0)
-pub fn Synth.set(mut _s: Synth, _i: u64, _value: u32) {}
+priv fn wave_of(x: f32) -> f32 {
+    let p = x * 4.0
+    let near = std.f32.floor(p + 0.5)
+    let off = p - near
+    if off.abs() < 0.1 { near } else { near + (off - 0.1 * std.f32.signum(off)) * 1.25 }
+}
 
-@budget(max_heap_allocs: 0)
-pub fn Synth.note(mut s: Synth, pitch: u8, vel: f32, on: bool) {
-    if on { s.own.note_on_midi(pitch.to_f32(), vel) } else { s.own.note_off_midi(pitch.to_f32()) }
+priv fn semis(x: f32) -> f32 { std.f32.floor((x - 0.5) * 48.0 + 0.5) }
+priv fn detune_cents(x: f32) -> f32 { 50.0 * x * x }
+priv fn hertz(x: f32) -> f32 { 20.0 * std.f32.exp2(x * 9.965784) }
+priv fn env_octaves(x: f32) -> f32 { (x - 0.5) * 14.0 }
+priv fn attack_ms(x: f32) -> f32 { std.f32.exp2(x * 12.965784) }
+/// The time to fall to 1%.
+priv fn fall_ms(x: f32) -> f32 { 5.0 * std.f32.exp2(x * 10.965784) }
+priv fn lfo_hertz(x: f32) -> f32 { 0.05 * std.f32.exp2(x * 8.643856) }
+/// To the left of the middle the LFO moves the pitch, up to a semitone; to the right the filter.
+priv fn vibrato_cents(x: f32) -> f32 {
+    let b = std.f32.max(0.5 - x, 0.0) * 2.0
+    100.0 * b * b
+}
+priv fn sweep_octaves(x: f32) -> f32 {
+    let b = std.f32.max(x - 0.5, 0.0) * 2.0
+    4.0 * b * b
+}
+priv fn glide_ms(x: f32) -> f32 { 10.0 * std.f32.exp2(x * 7.643856) }
+priv fn volume(x: f32) -> f32 { x * x * 1.5625 }
+
+priv fn whole(x: f32) -> str { "${(x + 0.5 * std.f32.signum(x)).to_i64()}" }
+priv fn tenths(x: f32) -> str { audio.fmt_fixed(x, 1) }
+priv fn time_text(ms: f32) -> str {
+    if ms < 9.95 { return "${tenths(ms)} ms" }
+    if ms < 999.5 { "${whole(ms)} ms" } else { "${audio.fmt_fixed(ms / 1000.0, 2)} s" }
+}
+priv fn signed(x: f32, text: str) -> str { if x > 0.0 { "+$text" } else { text.clone() } }
+
+priv const WAVES: [str; 5] = ["Sine", "Tri", "Saw", "Square", "Pulse"]
+
+/// What control `i` says when it is at `value`.
+pub fn text_of(i: u64, value: u32) -> str {
+    let x = std.num.min(value, 1000).to_f32() / 1000.0
+    if i == SHAPE1 || i == SHAPE2 {
+        let w = wave_of(x)
+        let low = std.f32.floor(w)
+        let k = low.to_u64()
+        let part = ((w - low) * 100.0 + 0.5).to_u64()
+        if part == 0 { return WAVES[k].clone() }
+        return if part >= 100 { WAVES[k + 1].clone() } else { "${WAVES[k]}>${WAVES[k + 1]} $part%" }
+    }
+    if i == TUNE2 { return "${signed(semis(x), whole(semis(x)))} st" }
+    if i == DETUNE { return "${tenths(detune_cents(x))} ct" }
+    if i == CUTOFF {
+        let f = hertz(x)
+        return if f < 999.5 { "${whole(f)} Hz" } else { "${tenths(f / 1000.0)} kHz" }
+    }
+    if i == ENV {
+        let o = env_octaves(x)
+        return if o.abs() < 0.05 { "Off" } else { "${signed(o, tenths(o))} oct" }
+    }
+    if i == F_ATTACK || i == ATTACK { return time_text(attack_ms(x)) }
+    if i == F_DECAY || i == DECAY || i == RELEASE { return time_text(fall_ms(x)) }
+    if i == LFO_RATE {
+        let f = lfo_hertz(x)
+        return if f < 1.0 { "${audio.fmt_fixed(f, 2)} Hz" } else { "${tenths(f)} Hz" }
+    }
+    if i == LFO_AMT {
+        if value == 500 { return "Off" }
+        return if x < 0.5 { "Vib ${tenths(vibrato_cents(x))} ct" } else { "Cut ${audio.fmt_fixed(sweep_octaves(x), 2)} oct" }
+    }
+    if i == GLIDE { return if value == 0 { "Off" } else { time_text(glide_ms(x)) } }
+    if i == LEVEL {
+        if value == 0 { return "-inf dB" }
+        let db = 20.0 * std.f32.log10(volume(x))
+        return if db.abs() < 0.05 { "0.0 dB" } else { "${signed(db, tenths(db))} dB" }
+    }
+    "${whole(x * 100.0)}%"
+}
+
+// Eight numbers at a time.
+
+@inline(always)
+priv fn all(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+@inline(always)
+priv fn pick(m: simd<bool, 8>, a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(m, a, b) }
+@inline(always)
+priv fn size(x: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.max(x, all(0.0) - x) }
+/// `a * b + c`
+@inline(always)
+priv fn fma(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.fma(a, b, c) }
+
+priv fn put(mut v: simd<f32, 8>, i: u64, x: f32) {
+    let a = v.to_array()
+    a[i] = x
+    v = std.simd.f32x8.from_array(a)
+}
+
+/// 2^x for x in -7..7, within 0.01 cents: a series for x/16, squared four times.
+@inline(always)
+priv fn exp2(x: simd<f32, 8>) -> simd<f32, 8> {
+    let y = x * all(0.043321699)
+    let p = fma(y, all(0.0013888889), all(0.008333334))
+    p = fma(y, p, all(0.041666668))
+    p = fma(y, p, all(0.16666667))
+    p = fma(y, p, all(0.5))
+    p = fma(y, p, all(1.0))
+    p = fma(y, p, all(1.0))
+    let a = p * p
+    let b = a * a
+    let c = b * b
+    c * c
+}
+
+/// Close to tanh, and never past 1.
+@inline(always)
+priv fn soft(x: simd<f32, 8>) -> simd<f32, 8> {
+    let y = std.simd.f32x8.clamp(x, -3.0, 3.0)
+    let z = y * y
+    y * (all(27.0) + z) / fma(z, all(9.0), all(27.0))
+}
+
+// Oscillators. A phase goes from -0.5 to 0.5 and the edge of the saw is at 0. Edges and corners are
+// rounded over four samples (a cubic B-spline, integrated once or twice), so little of them folds back.
+
+@inline(always)
+priv fn wrap(d: simd<f32, 8>) -> simd<f32, 8> { d - pick(d >= all(0.5), all(1.0), all(0.0)) }
+
+/// `inv` is one over the phase's step.
+@inline(always)
+priv fn saw(d: simd<f32, 8>, inv: simd<f32, 8>) -> simd<f32, 8> {
+    let u = size(d) * inv
+    let p = std.simd.f32x8.max(all(2.0) - u, all(0.0))
+    let q = std.simd.f32x8.max(all(1.0) - u, all(0.0))
+    let p2 = p * p
+    let q2 = q * q
+    let q4 = q2 * q2
+    let edge = fma(fma(p2, p2, all(-4.0) * q4), all(-0.083333336), all(1.0))
+    fma(d, all(2.0), pick(d < all(0.0), edge, all(0.0) - edge))
+}
+
+@inline(always)
+priv fn corner(u: simd<f32, 8>) -> simd<f32, 8> {
+    let p = std.simd.f32x8.max(all(2.0) - u, all(0.0))
+    let q = std.simd.f32x8.max(all(1.0) - u, all(0.0))
+    let p2 = p * p
+    let q2 = q * q
+    fma(p2 * p2, p, all(-4.0) * q2 * q2 * q) * all(0.06666667)
+}
+
+@inline(always)
+priv fn triangle(d: simd<f32, 8>, inv: simd<f32, 8>, dt: simd<f32, 8>) -> simd<f32, 8> {
+    // How far it is from its lowest point, a quarter in.
+    let a = size(d - all(0.25))
+    let e = std.simd.f32x8.min(a, all(1.0) - a)
+    fma(dt, corner(e * inv) - corner((all(0.5) - e) * inv), fma(e, all(4.0), all(-1.0)))
+}
+
+@inline(always)
+priv fn sine(d: simd<f32, 8>) -> simd<f32, 8> {
+    let x = (all(0.25) - size(size(d) - all(0.25))) * all(6.2831855)
+    let z = x * x
+    let p = fma(z, all(-0.00018363), all(0.00830629))
+    p = fma(z, p, all(-0.16664824))
+    p = fma(z, p, all(0.9999966))
+    let y = x * p
+    pick(d < all(0.0), y, all(0.0) - y)
+}
+
+/// How much of each wave there is. A pulse is a saw less another one `width` later.
+@derive(Copy)
+priv struct Wave {
+    sine: simd<f32, 8>
+    tri: simd<f32, 8>
+    saw: simd<f32, 8>
+    pulse: simd<f32, 8>
+    width: simd<f32, 8>
+}
+
+/// Which ones are worth computing.
+@derive(Copy)
+priv struct Uses { sine: bool, tri: bool, saw: bool, pulse: bool }
+
+@inline(always)
+priv fn osc(d: simd<f32, 8>, inv: simd<f32, 8>, dt: simd<f32, 8>, w: Wave, u: Uses) -> simd<f32, 8> {
+    let y = all(0.0)
+    if u.sine { y = w.sine * sine(d) }
+    if u.tri { y = fma(w.tri, triangle(d, inv, dt), y) }
+    if u.saw { y = fma(w.saw, saw(d, inv), y) }
+    if u.pulse { y = fma(all(0.0) - w.pulse, saw(wrap(d + w.width), inv), y) }
+    y
+}
+
+/// Four one-pole filters in a row. What goes in is bounded, and each is stable by itself, so the
+/// whole is too, whatever the controls do.
+@derive(Copy)
+priv struct Ladder {
+    a: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    b: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    c: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    d: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+}
+
+@inline(always)
+priv fn pole(mut s: simd<f32, 8>, x: simd<f32, 8>, g: simd<f32, 8>) -> simd<f32, 8> {
+    let v = (x - s) * g
+    let y = v + s
+    s = y + v
+    y
+}
+
+/// `k` is the feedback and `den` is 1 / (1 + k g^4), which solves the loop without a delay.
+@inline(always)
+priv fn Ladder.run(mut l: Ladder, x: simd<f32, 8>, g: simd<f32, 8>, k: simd<f32, 8>, den: simd<f32, 8>) -> simd<f32, 8> {
+    let back = fma(g, fma(g, fma(g, l.a, l.b), l.c), l.d) * (all(1.0) - g)
+    // The last term is far below hearing: it keeps the filter out of denormals when all is silent.
+    let u = soft((x - k * back) * den) + all(0.000000000000001)
+    let y = pole(mut l.a, u, g)
+    y = pole(mut l.b, y, g)
+    y = pole(mut l.c, y, g)
+    pole(mut l.d, y, g)
+}
+
+/// Eight voices, one per lane.
+priv struct Group {
+    phase1: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    phase2: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    phase_sub: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    copies: [simd<f32, 8>; 6] = [std.simd.f32x8.splat(0.0); 6]
+    dt: simd<f32, 8> = std.simd.f32x8.splat(0.001)
+    left: Ladder = Ladder {}
+    right: Ladder = Ladder {}
+    /// The filter's coefficient, and what it moves by on every frame.
+    cut: simd<f32, 8> = std.simd.f32x8.splat(0.1)
+    cut_step: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    /// The volume's envelope, the same way.
+    amp: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    amp_step: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    /// The filter's envelope.
+    env: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    // From here to `fading`, 1 for yes and 0 for no.
+    rising: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    env_rising: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    held: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    /// It made room for another one.
+    fading: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    fresh: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    /// What the velocity leaves of the volume and of the filter's envelope.
+    loud: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    push: simd<f32, 8> = std.simd.f32x8.splat(0.0)
+    pitch: simd<f32, 8> = std.simd.f32x8.splat(60.0)
+    goal: simd<f32, 8> = std.simd.f32x8.splat(60.0)
+    noise: simd<u32, 8>
+    key: [u8; 8] = [0u8; 8]
+    alive: [bool; 8] = [false; 8]
+    born: [u64; 8] = [0u64; 8]
+}
+
+priv fn Group.new(i: u64) -> Group {
+    let seed: [u32; 8] = [0u32; 8]
+    for k in 0..LANES { seed[k] = 2463534242u32 ^ ((i * LANES + k + 1) * 73856093 % 4294967291).to_u32() }
+    Group { noise: std.simd.u32x8.from_array(seed) }
 }
 
 @budget(max_heap_allocs: 0)
-pub fn Synth.active(s: Synth) -> bool { s.own.active_voices() > 0 }
+priv fn Group.any(g: Group) -> bool {
+    for a in g.alive { if a { return true } }
+    false
+}
+
+priv fn Ladder.clear(mut l: Ladder, k: u64) {
+    put(mut l.a, k, 0.0)
+    put(mut l.b, k, 0.0)
+    put(mut l.c, k, 0.0)
+    put(mut l.d, k, 0.0)
+}
+
+@derive(Copy)
+priv struct Start { key: u8, from: f32, to: f32, loud: f32, push: f32, born: u64 }
 
 @budget(max_heap_allocs: 0)
-pub fn Synth.render(mut s: Synth, mut mix: [f32], frames: u64) { s.own.render_stereo_add(mut mix, frames) }
+priv fn Group.start(mut g: Group, k: u64, n: Start) {
+    if !g.alive[k] {
+        put(mut g.phase1, k, 0.0)
+        put(mut g.phase2, k, 0.0)
+        put(mut g.phase_sub, k, 0.0)
+        for c in 0..COPIES { put(mut g.copies[c], k, PHASES[c]) }
+        g.left.clear(k)
+        g.right.clear(k)
+        put(mut g.amp, k, 0.0)
+        put(mut g.fresh, k, 1.0)
+    }
+    put(mut g.env, k, 0.0)
+    put(mut g.rising, k, 1.0)
+    put(mut g.env_rising, k, 1.0)
+    put(mut g.held, k, 1.0)
+    put(mut g.fading, k, 0.0)
+    put(mut g.loud, k, n.loud)
+    put(mut g.push, k, n.push)
+    put(mut g.pitch, k, n.from)
+    put(mut g.goal, k, n.to)
+    g.key[k] = n.key
+    g.alive[k] = true
+    g.born[k] = n.born
+}
+
+/// The places of `Tone.gains`: two waves of five, then these.
+priv const G_SUB: u64 = 10
+priv const G_NOISE: u64 = 11
+priv const G_MAIN: u64 = 12
+priv const G_COPIES: u64 = 13
+priv const G_BACK: u64 = 14
+priv const G_OUT: u64 = 15
+
+/// The controls, as the voices use them.
+@derive(Copy)
+priv struct Tone {
+    /// They slide, frame by frame.
+    gains: [f32; 16] = [0.0f32; 16]
+    ratio2: f32 = 1.0
+    ratios: [f32; 6] = [1.0f32; 6]
+    /// Octaves from 1 kHz.
+    cutoff: f32 = 0.0
+    track: f32 = 0.0
+    env: f32 = 0.0
+    vibrato: f32 = 0.0
+    sweep: f32 = 0.0
+    lfo_step: f32 = 0.0
+    /// How much of the way to its goal each one goes in a step.
+    env_attack: f32 = 1.0
+    env_decay: f32 = 1.0
+    env_sustain: f32 = 0.0
+    attack: f32 = 1.0
+    decay: f32 = 1.0
+    sustain: f32 = 0.0
+    release: f32 = 1.0
+    glide: f32 = 1.0
+}
+
+priv const SPREAD: [f32; 6] = [-1.0, 0.94, -0.59, 0.63, -0.27, 0.24]
+priv const PAN: [f32; 6] = [0.9, 0.1, 0.2, 0.8, 0.7, 0.3]
+/// What `PAN` leaves for the right.
+priv const PAN_RIGHT: [f32; 6] = [0.1, 0.9, 0.8, 0.2, 0.3, 0.7]
+priv const PHASES: [f32; 6] = [0.31, -0.42, 0.13, -0.17, 0.44, -0.29]
+
+/// A step's share of a fall that is down to `1 / e^logs` after `ms`.
+@budget(max_heap_allocs: 0)
+priv fn share(ms: f32, logs: f32) -> f32 { 1.0 - std.f32.exp(-logs * STEP.to_f32() / 48.0 / ms) }
+
+@budget(max_heap_allocs: 0)
+priv fn wave_gains(mut g: [f32; 16], at: u64, x: f32, gain: f32) {
+    let w = wave_of(x)
+    // A square is much louder than a saw.
+    let level = gain * (1.0 - 0.35 * std.f32.clamp(w - 2.0, 0.0, 1.0))
+    g[at] = std.f32.max(1.0 - w, 0.0) * gain * 0.8
+    g[at + 1] = std.f32.max(1.0 - (w - 1.0).abs(), 0.0) * gain
+    g[at + 2] = std.f32.clamp(w - 1.0, 0.0, 1.0) * level
+    g[at + 3] = std.f32.clamp(w - 2.0, 0.0, 1.0) * level
+    g[at + 4] = 0.5 - 0.4 * std.f32.max(w - 3.0, 0.0)
+}
+
+/// `x` are the controls from 0 to 1, on their way to `goal`.
+@budget(max_heap_allocs: 0)
+priv fn Tone.of(x: [f32; 24], goal: [f32; 24]) -> Tone {
+    let t = Tone {}
+    wave_gains(mut t.gains, 0, x[SHAPE1], 1.0)
+    wave_gains(mut t.gains, 5, x[SHAPE2], x[MIX].sqrt())
+    t.gains[G_SUB] = x[SUB]
+    t.gains[G_NOISE] = x[NOISE] * x[NOISE]
+    let u = std.f32.min(x[UNISON] * 4.0, 1.0)
+    let one = (1.0 - x[MIX]).sqrt() / (1.0 + 4.0 * u * u).sqrt()
+    t.gains[G_MAIN] = one
+    t.gains[G_COPIES] = one * u
+    t.gains[G_BACK] = x[RESO] * 3.9
+    t.gains[G_OUT] = volume(x[LEVEL]) * 0.3
+    // Not half a tone: it would run through the ones on its way.
+    t.ratio2 = std.f32.exp2((semis(goal[TUNE2]) + detune_cents(x[DETUNE]) / 100.0) / 12.0)
+    let cents = 4.0 + 36.0 * x[UNISON]
+    for i in 0..COPIES { t.ratios[i] = std.f32.exp2(SPREAD[i] * cents / 1200.0) }
+    t.cutoff = std.f32.log2(hertz(x[CUTOFF]) / 1000.0)
+    t.track = x[TRACK]
+    t.env = env_octaves(x[ENV])
+    t.vibrato = vibrato_cents(x[LFO_AMT]) / 1200.0
+    t.sweep = sweep_octaves(x[LFO_AMT])
+    t.lfo_step = lfo_hertz(x[LFO_RATE]) * STEP.to_f32() / 48000.0
+    // The attack aims past the top, or it would never get there.
+    t.env_attack = share(attack_ms(x[F_ATTACK]), 1.609438)
+    t.env_decay = share(fall_ms(x[F_DECAY]), 4.60517)
+    t.env_sustain = x[F_SUSTAIN]
+    t.attack = share(attack_ms(x[ATTACK]), 1.609438)
+    t.decay = share(fall_ms(x[DECAY]), 4.60517)
+    t.sustain = x[SUSTAIN]
+    t.release = share(fall_ms(x[RELEASE]), 4.60517)
+    t.glide = if goal[GLIDE] == 0.0 { 1.0 } else { share(glide_ms(x[GLIDE]), 4.60517) }
+    t
+}
+
+/// One step of an envelope.
+@inline(always)
+priv fn envelope(mut rising: simd<f32, 8>, now: simd<f32, 8>, held: simd<bool, 8>, attack: f32, decay: f32, sustain: f32, release: simd<f32, 8>) -> simd<f32, 8> {
+    let up = held & (rising > all(0.5))
+    let climb = std.simd.f32x8.min(fma(all(1.25) - now, all(attack), now), all(1.0))
+    let rest = fma(all(sustain) - now, all(decay), now)
+    let fall = fma(all(0.0) - now, release, now)
+    let next = pick(up, climb, pick(held, rest, fall))
+    rising = pick(up & (climb < all(1.0)), all(1.0), all(0.0))
+    pick(next < all(0.0001), all(0.0), next)
+}
+
+/// Works out where everything will be a step from now. Says whether any voice is left.
+@budget(max_heap_allocs: 0)
+priv fn Group.tick(mut g: Group, t: Tone, lfo: f32) -> bool {
+    let level = g.amp.to_array()
+    let rising = g.rising.to_array()
+    let held = g.held.to_array()
+    let left = false
+    for i in 0..LANES {
+        if !g.alive[i] { continue }
+        // Held at nothing is over too: a pluck frees its voice.
+        if level[i] < 0.00001 && rising[i] == 0.0 && (held[i] == 0.0 || t.sustain < 0.0001) {
+            g.alive[i] = false
+            put(mut g.amp, i, 0.0)
+            put(mut g.held, i, 0.0)
+        } else { left = true }
+    }
+    if !left {
+        g.amp_step = all(0.0)
+        return false
+    }
+    let on = g.held > all(0.5)
+    // One that made room is down to 1% in 12 ms.
+    let release = pick(g.fading > all(0.5), all(0.12), all(t.release))
+    let next = envelope(mut g.rising, g.amp, on, t.attack, t.decay, t.sustain, release)
+    g.amp_step = (next - g.amp) * all(0.0625)
+    g.env = envelope(mut g.env_rising, g.env, on, t.env_attack, t.env_decay, t.env_sustain, all(t.release))
+
+    g.pitch = fma(g.goal - g.pitch, all(t.glide), g.pitch)
+    let octave = fma(g.pitch - all(69.0), all(0.083333336), all(lfo * t.vibrato))
+    g.dt = std.simd.f32x8.min(exp2(octave) * all(440.0 / RATE), all(0.2))
+
+    let open = all(t.cutoff + lfo * t.sweep) + (g.pitch - all(60.0)) * all(t.track * 0.083333336) + g.env * g.push * all(t.env)
+    // From 16 Hz to 20 kHz. This is tan(pi f / RATE).
+    let w = exp2(std.simd.f32x8.clamp(open, -5.966, 4.3219)) * all(1000.0 * 3.1415927 / RATE)
+    let z = w * w
+    let p = fma(z, all(0.02186949), all(0.053968254))
+    p = fma(z, p, all(0.13333334))
+    p = fma(z, p, all(0.33333334))
+    let tan = w * fma(z, p, all(1.0))
+    let cut = tan / (all(1.0) + tan)
+    g.cut = pick(g.fresh > all(0.5), cut, g.cut)
+    g.cut_step = (cut - g.cut) * all(0.0625)
+    g.fresh = all(0.0)
+    true
+}
+
+priv fn used(now: [f32; 16], step: [f32; 16], i: u64) -> bool { now[i] != 0.0 || step[i] != 0.0 }
+priv fn uses(now: [f32; 16], step: [f32; 16], at: u64) -> Uses {
+    Uses { sine: used(now, step, at), tri: used(now, step, at + 1), saw: used(now, step, at + 2), pulse: used(now, step, at + 3) }
+}
+
+@inline(always)
+priv fn Wave.at(g: [f32; 16], i: u64) -> Wave { Wave { sine: all(g[i]), tri: all(g[i + 1]), saw: all(g[i + 2]), pulse: all(g[i + 3]), width: all(g[i + 4]) } }
+
+/// Adds `n` frames, two samples each, to `left` and `right`.
+@budget(max_heap_allocs: 0)
+priv fn Group.render(mut g: Group, t: Tone, start: [f32; 16], step: [f32; 16], n: u64, mut left: [simd<f32, 8>; 32], mut right: [simd<f32, 8>; 32]) {
+    let use1 = uses(start, step, 0)
+    let use2 = uses(start, step, 5)
+    let has_2 = use2.sine || use2.tri || use2.saw || use2.pulse
+    let has_sub = used(start, step, G_SUB)
+    let has_noise = used(start, step, G_NOISE)
+    let wide = used(start, step, G_COPIES)
+    let lo = std.simd.f32x8.load_slice(start, 0)
+    let hi = std.simd.f32x8.load_slice(start, 8)
+    let lo_step = std.simd.f32x8.load_slice(step, 0)
+    let hi_step = std.simd.f32x8.load_slice(step, 8)
+    let dt1 = g.dt
+    let inv1 = all(1.0) / dt1
+    let dt2 = std.simd.f32x8.min(dt1 * all(t.ratio2), all(0.2))
+    let inv2 = all(1.0) / dt2
+    let dts: [simd<f32, 8>; 6] = [dt1; 6]
+    for i in 0..COPIES { dts[i] = dt1 * all(t.ratios[i]) }
+    let phase1 = g.phase1
+    let phase2 = g.phase2
+    let phase_sub = g.phase_sub
+    let copies = g.copies
+    let noise = g.noise
+    let l = g.left
+    let r = g.right
+    let cut = g.cut
+    let amp = g.amp
+    for f in 0..n {
+        lo = lo + lo_step
+        hi = hi + hi_step
+        let now: [f32; 16] = [0.0f32; 16]
+        lo.store_slice(mut now, 0)
+        hi.store_slice(mut now, 8)
+        let w1 = Wave.at(now, 0)
+        let w2 = Wave.at(now, 5)
+        cut = cut + g.cut_step
+        amp = amp + g.amp_step
+        let k = all(now[G_BACK])
+        let cut2 = cut * cut
+        let den = all(1.0) / fma(k, cut2 * cut2, all(1.0))
+        // Resonance takes the bass away: some of it is given back.
+        let drive = all(0.5 + 0.2 * now[G_BACK])
+        let out = amp * g.loud * all(now[G_OUT])
+        for s in 0..2u64 {
+            let x = osc(phase1, inv1, dt1, w1, use1) * all(now[G_MAIN])
+            phase1 = wrap(phase1 + dt1)
+            if has_2 {
+                x = x + osc(phase2, inv2, dt2, w2, use2)
+                phase2 = wrap(phase2 + dt2)
+            }
+            if has_sub {
+                x = x + sine(phase_sub) * all(now[G_SUB])
+                phase_sub = wrap(fma(dt1, all(0.5), phase_sub))
+            }
+            if has_noise {
+                noise = noise ^ (noise << std.simd.u32x8.splat(13))
+                noise = noise ^ (noise >> std.simd.u32x8.splat(17))
+                noise = noise ^ (noise << std.simd.u32x8.splat(5))
+                x = x + (std.simd.u32x8.to_f32(noise) * all(0.00000000046566129) - all(1.0)) * all(now[G_NOISE])
+            }
+            let at = f * 2 + s
+            if wide {
+                let a = all(0.0)
+                let b = all(0.0)
+                for i in 0..COPIES {
+                    let y = osc(copies[i], inv1, dts[i], w1, use1)
+                    copies[i] = wrap(copies[i] + dts[i])
+                    a = fma(y, all(PAN[i]), a)
+                    b = fma(y, all(PAN_RIGHT[i]), b)
+                }
+                let gain = all(now[G_COPIES] * 1.4)
+                left[at] = left[at] + l.run((x + a * gain) * drive, cut, k, den) * out
+                right[at] = right[at] + r.run((x + b * gain) * drive, cut, k, den) * out
+            } else {
+                let y = l.run(x * drive, cut, k, den) * out
+                left[at] = left[at] + y
+                right[at] = right[at] + y
+            }
+        }
+    }
+    g.phase1 = phase1
+    g.phase2 = phase2
+    g.phase_sub = phase_sub
+    g.copies = copies
+    g.noise = noise
+    g.left = l
+    g.right = if wide { r } else { l }
+    g.cut = cut
+    g.amp = amp
+}
+
+/// Halves the sample rate. Every other tap of this filter is 0, but for the middle one, which is a half:
+/// it needs `EVEN` for one of each two samples and only a delay for the other.
+priv const EVEN: [f32; 24] = [
+    -0.000205858, 0.000712469, -0.001664487, 0.003262334, -0.005758369, 0.009484942, -0.014926125, 0.022903054
+    -0.035098618, 0.055863797, -0.101265984, 0.316692844, 0.316692844, -0.101265984, 0.055863797, -0.035098618
+    0.022903054, -0.014926125, 0.009484942, -0.005758369, 0.003262334, -0.001664487, 0.000712469, -0.000205858
+]
+priv const PAST: u64 = 23
+
+priv struct Halver {
+    even: [f32; 40] = [0.0f32; 40]
+    odd: [f32; 40] = [0.0f32; 40]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Halver.run(mut h: Halver, bus: [simd<f32, 8>; 32], n: u64, mut mix: [f32], at: u64) {
+    for f in 0..n {
+        h.even[PAST + f] = bus[f * 2].reduce_add()
+        h.odd[PAST + f] = bus[f * 2 + 1].reduce_add()
+    }
+    for f in 0..n {
+        let a = std.simd.f32x8.load_slice(h.even, f) * std.simd.f32x8.load_slice(EVEN, 0)
+        let b = std.simd.f32x8.load_slice(h.even, f + 8) * std.simd.f32x8.load_slice(EVEN, 8)
+        let c = std.simd.f32x8.load_slice(h.even, f + 16) * std.simd.f32x8.load_slice(EVEN, 16)
+        mix[at + f * 2] += (a + b + c).reduce_add() + 0.5 * h.odd[f + 11]
+    }
+    for i in 0..PAST {
+        h.even[i] = h.even[i + n]
+        h.odd[i] = h.odd[i + n]
+    }
+}
+
+pub struct Synth {
+    priv groups: Vec<Group>
+    /// The controls from 0 to 1: where they were put, and where they have got to.
+    priv goal: [f32; 24]
+    priv now: [f32; 24]
+    priv moving: bool = false
+    priv tone: Tone
+    priv gains: [f32; 16]
+    priv gains_step: [f32; 16] = [0.0f32; 16]
+    priv left: [simd<f32, 8>; 32] = [std.simd.f32x8.splat(0.0); 32]
+    priv right: [simd<f32, 8>; 32] = [std.simd.f32x8.splat(0.0); 32]
+    priv out_left: Halver = Halver {}
+    priv out_right: Halver = Halver {}
+    priv lfo: f32 = 0.0
+    /// Frames until the next step.
+    priv rest: u64 = 0
+    priv live: bool = false
+    priv last: f32 = 60.0
+    priv count: u64 = 0
+}
+
+pub fn Synth.new() -> Synth {
+    let x: [f32; 24] = [0.0f32; 24]
+    for i in 0..COUNT { x[i] = START[i].to_f32() / 1000.0 }
+    let tone = Tone.of(x, x)
+    Synth { groups: [Group.new(i) for i in 0..GROUPS], goal: x, now: x, tone, gains: tone.gains }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Synth.set(mut s: Synth, i: u64, value: u32) {
+    if i >= COUNT { return }
+    s.goal[i] = std.num.min(value, 1000).to_f32() / 1000.0
+    s.moving = true
+}
+
+/// The lane for a new note: a free one, or the quietest of the ones that fade.
+@budget(max_heap_allocs: 0)
+priv fn Synth.lane(mut s: Synth) -> u64 {
+    let busy: u64 = 0
+    let free = GROUPS * LANES
+    let faint = free
+    let faint_level: f32 = 2.0
+    let victim = free
+    // Released ones go first, then the oldest.
+    let worst = std.u64.MAX
+    for i in 0..GROUPS * LANES {
+        let g = i / LANES
+        let k = i % LANES
+        if !s.groups[g].alive[k] {
+            if free == GROUPS * LANES { free = i }
+            continue
+        }
+        if s.groups[g].fading.lane(k) > 0.5 {
+            if s.groups[g].amp.lane(k) < faint_level {
+                faint = i
+                faint_level = s.groups[g].amp.lane(k)
+            }
+            continue
+        }
+        busy += 1
+        let rank = s.groups[g].born[k] + (if s.groups[g].held.lane(k) > 0.5 { 1u64 << 60 } else { 0u64 })
+        if rank < worst {
+            worst = rank
+            victim = i
+        }
+    }
+    if busy >= VOICES {
+        put(mut s.groups[victim / LANES].held, victim % LANES, 0.0)
+        put(mut s.groups[victim / LANES].fading, victim % LANES, 1.0)
+    }
+    if free < GROUPS * LANES { free } else { faint }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Synth.press(mut s: Synth, pitch: u8, vel: f32) {
+    if !s.live {
+        s.now = s.goal
+        s.tone = Tone.of(s.now, s.goal)
+        s.gains = s.tone.gains
+        s.moving = false
+        s.live = true
+    }
+    let i = s.lane()
+    let to = pitch.to_f32()
+    let from = if s.count == 0 { to } else { s.last }
+    let v = std.f32.clamp(vel, 0.0, 1.0)
+    let amount = s.goal[VELOCITY]
+    s.count += 1
+    s.last = to
+    let n = Start { key: pitch, from, to, loud: 1.0 - amount + amount * v * v, push: 1.0 - amount + amount * v, born: s.count }
+    s.groups[i / LANES].start(i % LANES, n)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Synth.note(mut s: Synth, pitch: u8, vel: f32, on: bool) {
+    // A key that is pressed twice was let go in between.
+    for i in 0..GROUPS {
+        for k in 0..LANES { if s.groups[i].alive[k] && s.groups[i].key[k] == pitch { put(mut s.groups[i].held, k, 0.0) } }
+    }
+    if on { s.press(pitch, vel) }
+    s.rest = 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Synth.active(s: Synth) -> bool { s.live }
+
+/// Works out the next step, or stops when nothing sounds any more.
+@budget(max_heap_allocs: 0)
+priv fn Synth.tick(mut s: Synth) {
+    if s.moving {
+        s.moving = false
+        for i in 0..COUNT {
+            let d = s.goal[i] - s.now[i]
+            if d.abs() < 0.0005 { s.now[i] = s.goal[i] } else {
+                s.now[i] += d * 0.05
+                s.moving = true
+            }
+        }
+        s.tone = Tone.of(s.now, s.goal)
+    }
+    for i in 0..16u64 {
+        let d = s.tone.gains[i] - s.gains[i]
+        if d.abs() < 0.000001 {
+            s.gains[i] = s.tone.gains[i]
+            s.gains_step[i] = 0.0
+        } else { s.gains_step[i] = d / STEP.to_f32() }
+    }
+    s.lfo += s.tone.lfo_step
+    if s.lfo >= 0.5 { s.lfo -= 1.0 }
+    let wave = std.f32.sin(s.lfo * 6.2831855)
+    s.live = false
+    for i in 0..GROUPS { if s.groups[i].any() && s.groups[i].tick(s.tone, wave) { s.live = true } }
+    s.rest = STEP
+    if !s.live {
+        s.rest = 0
+        s.count = 0
+        s.lfo = 0.0
+        s.out_left = Halver {}
+        s.out_right = Halver {}
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Synth.render(mut s: Synth, mut mix: [f32], frames: u64) {
+    let at: u64 = 0
+    while at < frames && s.live {
+        if s.rest == 0 {
+            s.tick()
+            if !s.live { return }
+        }
+        let n = std.num.min(s.rest, frames - at)
+        for i in 0..n * 2 {
+            s.left[i] = all(0.0)
+            s.right[i] = all(0.0)
+        }
+        for i in 0..GROUPS { if s.groups[i].any() { s.groups[i].render(s.tone, s.gains, s.gains_step, n, mut s.left, mut s.right) } }
+        // As the voices did it, or it would depend on how the frames are split.
+        for _ in 0..n { for i in 0..16u64 { s.gains[i] += s.gains_step[i] } }
+        s.out_left.run(s.left, n, mut mix, at * 2)
+        s.out_right.run(s.right, n, mut mix, at * 2 + 1)
+        s.rest -= n
+        at += n
+    }
+}
+
+/// A sound to start from. Its controls are in the order of `params`.
+pub struct Preset { name: str, params: Vec<u32> }
+
+pub fn presets() -> Vec<Preset> {
+    [
+        preset("Warm Keys", [500, 500, 350, 500, 380, 0, 200, 0, 600, 200, 720, 500, 0, 560, 350, 120, 600, 650, 440, 650, 500, 0, 500, 857])
+        preset("Round Bass", [500, 0, 400, 500, 0, 0, 450, 0, 500, 250, 680, 300, 0, 520, 250, 80, 600, 650, 250, 600, 500, 0, 350, 803])
+        preset("Acid Bass", [500, 500, 0, 500, 0, 0, 250, 0, 470, 780, 780, 300, 0, 540, 120, 60, 600, 700, 200, 600, 500, 350, 600, 1000])
+        preset("Reese Bass", [500, 500, 500, 500, 620, 300, 500, 0, 540, 200, 560, 200, 0, 600, 500, 150, 600, 900, 280, 300, 540, 0, 200, 837])
+        preset("Saw Lead", [500, 750, 400, 500, 400, 250, 0, 0, 780, 260, 620, 500, 0, 600, 600, 150, 600, 800, 380, 700, 420, 300, 350, 801])
+        preset("Super Lead", [500, 500, 300, 750, 300, 750, 100, 0, 880, 120, 560, 400, 0, 600, 700, 120, 600, 850, 430, 690, 450, 0, 300, 830])
+        preset("Soft Lead", [250, 0, 350, 750, 200, 0, 0, 60, 760, 150, 580, 600, 200, 560, 600, 330, 600, 850, 400, 700, 410, 330, 350, 898])
+        preset("Pluck", [500, 750, 400, 500, 300, 250, 0, 0, 540, 250, 830, 600, 0, 530, 0, 0, 640, 0, 540, 600, 500, 0, 600, 1000])
+        preset("Muted Pluck", [750, 250, 400, 750, 150, 0, 100, 60, 500, 180, 760, 700, 0, 470, 0, 0, 600, 0, 480, 600, 500, 0, 600, 1000])
+        preset("Bell", [60, 0, 400, 958, 250, 0, 0, 0, 520, 100, 780, 700, 0, 690, 0, 0, 780, 0, 760, 700, 500, 0, 600, 946])
+        preset("Electric Keys", [160, 250, 380, 750, 150, 0, 150, 0, 520, 150, 730, 600, 0, 580, 150, 30, 740, 250, 440, 680, 500, 0, 750, 991])
+        preset("Organ", [0, 0, 450, 750, 100, 0, 600, 0, 900, 0, 500, 500, 0, 500, 1000, 200, 500, 1000, 180, 720, 445, 0, 0, 654])
+        preset("Strings", [500, 500, 450, 500, 480, 700, 0, 0, 700, 80, 570, 400, 600, 600, 700, 640, 600, 850, 640, 690, 440, 0, 250, 731])
+        preset("Warm Pad", [500, 250, 450, 250, 450, 600, 100, 0, 560, 120, 600, 400, 750, 700, 600, 740, 700, 850, 740, 250, 600, 0, 200, 786])
+        preset("Air Pad", [750, 500, 500, 750, 400, 800, 0, 250, 680, 200, 590, 500, 780, 740, 500, 760, 700, 800, 760, 200, 620, 0, 200, 782])
+        preset("Brass", [500, 500, 450, 500, 360, 150, 0, 0, 540, 140, 740, 500, 430, 560, 600, 330, 560, 850, 340, 680, 460, 0, 600, 792])
+    ]
+}
+
+priv fn preset(name: str, x: [u32; 24]) -> Preset { Preset { name: name.clone(), params: [v for v in x] } }
