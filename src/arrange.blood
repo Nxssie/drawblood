@@ -3,27 +3,29 @@
 /// change once, when the button is let go. `src/clips.blood` does the work.
 namespace daw.roll
 
-pub const SONG_TOP: f32 = 32.0
-pub const HEAD_W: f32 = 232.0
-pub const LANE_H: f32 = 64.0
-const LANE_LEAST: f32 = 28.0
+pub const SONG_TOP: f32 = 28.0
+pub const HEAD_W: f32 = 208.0
+pub const LANE_H: f32 = 56.0
+const LANE_LEAST: f32 = 18.0
 const LANE_MOST: f32 = 220.0
 /// A lane shorter than this has one line in its head.
-const LANE_SHORT: f32 = 54.0
+const LANE_SHORT: f32 = 38.0
 /// Points left of tick 0, so the start of the first clip can be grabbed.
 const SONG_L: f32 = 10.0
 /// The loop, along the bottom of the ruler.
-const LOOP_Y: f32 = 20.0
-const LOOP_H: f32 = 10.0
+const LOOP_Y: f32 = 18.0
+const LOOP_H: f32 = 8.0
 /// Under the last lane, to add a track.
-const ADD_H: f32 = 34.0
-/// Parts of a head, from its left edge.
-const MUTE_X: f32 = 146.0
-const SOLO_X: f32 = 167.0
-const REMOVE_X: f32 = 189.0
-const SLIDER_X: f32 = 128.0
-const SLIDER_W: f32 = 78.0
-const METER_X: f32 = 216.0
+const ADD_H: f32 = 22.0
+/// Parts of a head, from its corner. A short one only has the first line.
+const NAME_CELL: ui.Rect = ui.Rect { x: 1.0, y: 0.0, w: 132.0, h: 16.0 }
+const MUTE_CELL: ui.Rect = ui.Rect { x: 137.0, y: 1.0, w: 18.0, h: 15.0 }
+const SOLO_CELL: ui.Rect = ui.Rect { x: 156.0, y: 1.0, w: 18.0, h: 15.0 }
+const REMOVE_CELL: ui.Rect = ui.Rect { x: 176.0, y: 1.0, w: 16.0, h: 15.0 }
+const SOUND_CELL: ui.Rect = ui.Rect { x: 1.0, y: 18.0, w: 118.0, h: 17.0 }
+const LEVEL_CELL: ui.Rect = ui.Rect { x: 121.0, y: 19.0, w: 71.0, h: 15.0 }
+const METER_X: f32 = 197.0
+const METER_W: f32 = 8.0
 /// The shortest clip the mouse leaves with the grid, and without it.
 const CLIP_LEAST: i64 = 240
 const CLIP_TINY: i64 = 30
@@ -88,7 +90,7 @@ pub struct Hold {
     mods: ui.Mods = ui.Mods {}
 }
 
-pub fn Roll.song_w(r: Roll) -> f32 { std.num.max(r.w - HEAD_W, 100.0) }
+pub fn Roll.song_w(r: Roll) -> f32 { std.num.max(r.place(.Song).w - HEAD_W, 100.0) }
 
 fn Roll.lanes_h(r: Roll) -> f32 {
     let h: f32 = 0.0
@@ -153,11 +155,10 @@ pub fn Roll.song_at(r: Roll, x: f32, y: f32) -> Place {
     let h = r.tracks[t].lane
     if x >= w {
         let dx = x - w
-        if dy >= h - 5.0 { return .HeadEdge { track: t } }
-        let short = h < LANE_SHORT
-        let spot: Spot = if short || dy < 31.0 {
-            if dx < MUTE_X - 2.0 { .Name } else if dx < SOLO_X - 2.0 { .Mute } else if dx < REMOVE_X - 2.0 { .Solo } else if dx < METER_X - 4.0 { .Remove } else { .Name }
-        } else if dy > 54.0 { .Name } else if dx < SLIDER_X - 6.0 { .Instrument } else if dx < METER_X - 4.0 { .Level } else { .Name }
+        if dy >= h - 3.0 { return .HeadEdge { track: t } }
+        let long = h >= LANE_SHORT
+        let spot: Spot = if MUTE_CELL.contains(dx, dy) { .Mute } else if SOLO_CELL.contains(dx, dy) { .Solo } else if REMOVE_CELL.contains(dx, dy) { .Remove }
+            else if long && SOUND_CELL.contains(dx, dy) { .Instrument } else if long && LEVEL_CELL.contains(dx, dy) { .Level } else { .Name }
         return .Head { track: t, spot }
     }
     let .Some(i) = r.clip_near(t, x) else { return .Lane { track: t } }
@@ -243,7 +244,7 @@ fn Roll.head_down(mut r: Roll, track: u64, spot: Spot, hold: Hold) {
         .Instrument => {
             r.focus(track)
             let p = r.place(.Song)
-            r.open_menu(.Instrument { track }, r.song_w() + 6.0, p.y + std.num.max(r.lane_y(track) + 52.0, SONG_TOP))
+            r.open_menu(.Instrument { track }, p.x + r.song_w() + 1.0, p.y + std.num.max(r.lane_y(track) + SOUND_CELL.bottom(), SONG_TOP))
         }
         .Mute => {
             r.tracks[track].mute = !r.tracks[track].mute
@@ -258,7 +259,7 @@ fn Roll.head_down(mut r: Roll, track: u64, spot: Spot, hold: Hold) {
         .Level => {
             r.focus(track)
             // Twice leaves the sound as it is.
-            let level = if r.clicks == 2 { 1000.0f32 } else { std.num.clamp((hold.x - r.song_w() - SLIDER_X) / SLIDER_W, 0.0, 1.0) * LOUDEST }
+            let level = if r.clicks == 2 { 1000.0f32 } else { std.num.clamp((hold.x - r.song_w() - LEVEL_CELL.x) / LEVEL_CELL.w, 0.0, 1.0) * LOUDEST }
             r.set_level(track, level)
             r.hold = .Some(Hold { grip: .Level, track, from: level, ..hold })
         }
@@ -300,7 +301,7 @@ fn Roll.song_move(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
         .LoopTo => r.set_loop(r.loop_from, to - r.loop_from)
         .LoopBody => r.set_loop(to, r.loop_ticks)
         .Height => r.tracks[h.track].lane = std.num.clamp(h.from + y - h.y, LANE_LEAST, LANE_MOST)
-        .Level => r.set_level(h.track, h.from + (x - h.x) / SLIDER_W * LOUDEST * if mods.opt { 0.2 } else { 1.0 })
+        .Level => r.set_level(h.track, h.from + (x - h.x) / LEVEL_CELL.w * LOUDEST * if mods.opt { 0.2 } else { 1.0 })
         .Box | .Scrub | .Erase => {}
     }
 }
@@ -316,30 +317,39 @@ fn Roll.song_up(mut r: Roll) {
         .Clips => {
             if h.moved {
                 let lanes = r.lanes()
+                // The view goes with the clip it is on.
+                if !h.copy && h.down == 0 && r.clip_shown() is .Some(i) && r.tracks[r.cur].clips[i].picked {
+                    r.tracks[r.cur].shown = (r.tracks[r.cur].clips[i].start.to_i64() + h.by).to_u32()
+                    r.cam.x = std.num.max(r.cam.x + h.by.to_f32(), 0.0)
+                }
                 r.move_clips(h.by, h.down, h.copy)
                 r.focus(lanes[(index_of(lanes, h.track) + h.down).to_u64()])
+                r.attend()
                 return
             }
             let .Some(i) = clip_in(r.tracks[h.track].clips, h.from.to_u32()) else { return }
             if !more {
                 r.pick_only(h.track, i)
-                r.show_clip(h.track, i)
             } else if h.was { r.tracks[h.track].clips[i].picked = false }
         }
         .Left | .Right => r.trim_clips(h.by, h.grip == .Left, 1)
         .Box => {
-            if h.moved { return }
+            if h.moved {
+                r.attend()
+                return
+            }
             r.mark = r.song.snap(h.tick, h.mods.opt)
             if !r.playing && r.mark < r.loop_from + r.loop_ticks { r.seek(r.mark) }
         }
-        _ => {}
+        _ => return
     }
+    r.attend()
 }
 
 /// Whether the box being drawn touches a clip.
 fn Roll.boxed(r: Roll, h: Hold, track: u64, i: u64) -> bool {
     if h.grip != .Box || !h.moved { return false }
-    let (x, y) = (r.px, r.py - r.place(.Song).y)
+    let (x, y) = r.pointer(.Song)
     let t = r.song.tick_at(x)
     let row = y + r.song.y
     let top = r.lane_y(track) + r.song.y
@@ -398,8 +408,9 @@ fn Roll.song_follow(mut r: Roll, head: f32) {
 /// miniatures of the lanes in view. Returns whether there is something new to paint.
 pub fn Roll.song_ready(mut r: Roll, now: u64) -> bool {
     let p = r.place(.Song)
-    if p.h <= 0.0 { return false }
-    let moved = r.song_creep(now)
+    let found = r.find_notes()
+    if p.h <= 0.0 { return found }
+    let moved = r.song_creep(now) || found
     let old = r.song
     r.song_fit()
     if old != r.song { moved = true }
@@ -426,7 +437,7 @@ fn Roll.song_creep(mut r: Roll, now: u64) -> bool {
     r.crept = now
     let .Some(h) = r.hold else { return false }
     if !h.moved || h.grip == .Scrub || h.grip == .Height || h.grip == .Level || h.grip == .Erase { return false }
-    let (x, y) = (r.px, r.py - r.place(.Song).y)
+    let (x, y) = r.pointer(.Song)
     let w = r.song_w()
     let dx = if x > w - 24.0 { x - w + 24.0 } else if x < 24.0 { x - 24.0 } else { 0.0 }
     let bottom = SONG_TOP + r.song_view_h()
@@ -439,52 +450,12 @@ fn Roll.song_creep(mut r: Roll, now: u64) -> bool {
     true
 }
 
-/// Shows a clip in the piano roll, whole and with its notes in the middle.
-pub fn Roll.open_clip(mut r: Roll, track: u64, i: u64) {
-    r.focus(track)
-    r.detail = .Notes
-    if r.layout == .Full {
-        r.detail = .Closed
-        r.view = .Notes
-    }
-    r.on_song = false
-    r.frame_clip(track, i)
-}
-
-fn Roll.frame_clip(mut r: Roll, track: u64, i: u64) {
-    let c = r.tracks[track].clips[i].clone()
-    let (low, high) = (127u32, 0u32)
-    for n in r.tracks[track].notes {
-        if n.len == 0 || n.start < c.start || n.start >= c.end() { continue }
-        low = std.num.min(low, n.pitch.to_u32())
-        high = std.num.max(high, n.pitch.to_u32())
-    }
-    if high < low {
-        low = 55
-        high = 67
-    }
-    let h = r.grid_h()
-    let len = c.len.to_f32()
-    r.cam.per_tick = std.num.clamp((r.w - KEYS_W) / (len * 1.04), 0.002, 2.0)
-    r.cam.x = std.num.max(c.start.to_f32() - len * 0.02, 0.0)
-    r.cam.row = std.num.clamp(h / (high - low + 5).to_f32(), 8.0, 18.0)
-    r.cam.y = 127.5 - (low + high).to_f32() * 0.5 - h / r.cam.row * 0.5
-    r.cam.fit(h)
-}
-
-/// Brings a clip into the piano roll, if that is open and shows none of it.
-fn Roll.show_clip(mut r: Roll, track: u64, i: u64) {
-    if r.place(.Notes).h == 0.0 { return }
-    let c = r.tracks[track].clips[i].clone()
-    if r.cam.x_of(c.end().to_f32()) <= KEYS_W || r.cam.x_of(c.start.to_f32()) >= r.w { r.frame_clip(track, i) }
-}
-
 /// Splits the clip under the pointer there or, if there is none, the selected ones at the playhead.
 fn Roll.split_clips(mut r: Roll) {
     if r.busy() || r.place(.Song).h == 0.0 { return }
     let done = false
-    let y = r.py - r.place(.Song).y
-    if y >= 0.0 && r.song_at(r.px, y) is .Clip { track, .. } { done = r.split_at(track, r.song.snap(r.song.tick_at(r.px), false).to_u32()) }
+    let (x, y) = r.pointer(.Song)
+    if x >= 0.0 && y >= 0.0 && r.song_at(x, y) is .Clip { track, .. } { done = r.split_at(track, r.song.snap(r.song.tick_at(x), false).to_u32()) }
     else {
         for t in r.lanes() {
             let i = clip_in(r.tracks[t].clips, r.head.to_u32()) ?? continue
@@ -553,6 +524,7 @@ fn Roll.song_key(mut r: Roll, m: Msg) -> bool {
         }
         _ => {}
     }
+    r.attend()
     r.finish()
     true
 }

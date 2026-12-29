@@ -1,12 +1,12 @@
-/// The bar with the tempo and the loop, the ruler, and the strip of tracks of the full layout:
-/// where everything is, and what the mouse does to it.
+/// The bar along the top, the transport: where everything is, and what the mouse does to it. And the
+/// strip of tracks of the full layout.
 namespace daw.roll
 
 @derive(Copy, Eq)
-pub enum Field { Tempo, Loop, Name { track: u64 }, Clip { track: u64, start: u32 } }
+pub enum Field { Tempo, LoopFrom, Loop, Name { track: u64 }, Clip { track: u64, start: u32 } }
 
 @derive(Copy)
-pub enum What { Tempo, Loop, Seek, Level { track: u64 } }
+pub enum What { Tempo, LoopFrom, Loop, Seek, Level { track: u64 } }
 
 /// A control being dragged from `x` and `y`, where it was worth `from`.
 @derive(Copy)
@@ -15,28 +15,94 @@ pub struct Knob { what: What, from: f32, x: f32, y: f32, moved: bool = false }
 /// While `fresh`, the first character replaces the text.
 pub struct Typing { field: Field, text: str = "", fresh: bool = false }
 
-pub const FILE_X: f32 = 8.0
-pub const FILE_W: f32 = 44.0
-pub const PLAY_X: f32 = 60.0
-pub const PLAY_W: f32 = 52.0
-pub const REC_X: f32 = 116.0
-pub const REC_W: f32 = 40.0
-pub const CLICK_X: f32 = 160.0
-pub const CLICK_W: f32 = 44.0
-pub const TEMPO_X: f32 = 212.0
-pub const TEMPO_W: f32 = 104.0
-pub const LOOP_X: f32 = 324.0
-pub const LOOP_W: f32 = 92.0
-/// The buttons for each view and panel, after the position.
-pub const TABS_X: f32 = 480.0
-pub const TAB_W: f32 = 60.0
+/// What there is in the bar. `Tab` is one of `Roll.tabs`, and `Switch` one of `Roll.switches`.
+@derive(Copy, Eq, Show)
+pub enum Slot { File, Tempo, Switch { i: u64 }, Position, Play, Stop, Record, LoopFrom, Loop, Tab { i: u64 } }
+
+@derive(Copy)
+pub struct Seat { slot: Slot, at: ui.Rect }
+
+/// Something that is on or off, after the tempo. One without a drawing is written.
+pub struct Switch { name: str, icon: Icon = .None, msg: Msg, on: bool }
+
+fn Roll.switches(r: Roll) -> Vec<Switch> {
+    [
+        Switch { name: "Click", icon: .Metronome, msg: .Click, on: r.click }
+    ]
+}
+
+const SEAT_H: f32 = 20.0
+/// Between things that do not go together.
+const APART: f32 = 10.0
+const BUTTON_W: f32 = 28.0
+const TAB_W: f32 = 48.0
+
+/// Sits something down at `x`, and says where the next one goes.
+fn sit(mut out: Vec<Seat>, slot: Slot, x: f32, w: f32) -> f32 {
+    out.push(Seat { slot, at: ui.Rect.new(x, (BAR_H - SEAT_H) * 0.5, w, SEAT_H) })
+    x + w + 1.0
+}
+
+/// Everything in the bar, from left to right in three groups. The middle one gives way to the others,
+/// and loses first the loop, which is in the ruler too, and then the position.
+pub fn Roll.seats(r: Roll) -> Vec<Seat> {
+    let out: Vec<Seat> = []
+    let w = r.place(.Bar).w
+    let x = sit(mut out, .File, 6.0, 36.0) + APART
+    x = sit(mut out, .Tempo, x, 74.0)
+    let all = r.switches()
+    for i in 0..all.len() { x = sit(mut out, .Switch { i }, x, if all[i].icon is .None { 36.0 } else { BUTTON_W }) }
+    let left = x + APART
+    let tabs = r.tabs()
+    x = w - 6.0 - tabs.len().to_f32() * (TAB_W + 1.0) - APART
+    let right = x - APART
+    let panels = false
+    for i in 0..tabs.len() {
+        // What opens under the main part goes apart from what fills it.
+        if tabs[i].1 is .Open { .. } && !panels {
+            panels = true
+            x += APART
+        }
+        x = sit(mut out, .Tab { i }, x, TAB_W)
+    }
+    let (buttons, position, loops) = (3.0 * (BUTTON_W + 1.0), 66.0 + APART, 156.0 + APART)
+    let room = right - left
+    let (with_loop, with_position) = (room >= buttons + position + loops, room >= buttons + position)
+    let wide = buttons + (if with_position { position } else { 0.0 }) + if with_loop { loops } else { 0.0 }
+    x = std.num.max(std.num.min((w - wide) * 0.5, right - wide), left)
+    if with_position { x = sit(mut out, .Position, x, 65.0) + APART }
+    x = sit(mut out, .Play, x, BUTTON_W)
+    x = sit(mut out, .Stop, x, BUTTON_W)
+    x = sit(mut out, .Record, x, BUTTON_W) + APART
+    if with_loop {
+        x = sit(mut out, .LoopFrom, x + 18.0, 58.0)
+        let _ = sit(mut out, .Loop, x, 78.0)
+    }
+    out
+}
+
+pub fn Roll.slot_at(r: Roll, x: f32, y: f32) -> Option<Slot> {
+    for s in r.seats() { if s.at.contains(x, y) { return .Some(s.slot) } }
+    .None
+}
+
+/// What a click on a button of the bar asks for.
+fn Roll.bar_msg(r: Roll, x: f32, y: f32) -> Option<Msg> {
+    match r.slot_at(x, y) ?? return .None {
+        .Play => .Some(.PlayStop)
+        // Stopped, it goes back to the start.
+        .Stop => .Some(if r.playing { .PlayStop } else { .Rewind })
+        .Record => .Some(.Record)
+        .Switch { i } => .Some(r.switches()[i].msg)
+        .Tab { i } => .Some(r.tabs()[i].1)
+        _ => .None
+    }
+}
+
 pub const CARD_W: f32 = 190.0
 pub const ADD_W: f32 = 40.0
 /// The volume a full bar stands for, in thousandths.
 pub const LOUDEST: f32 = 1250.0
-/// Where the volume starts in a card, and the space it leaves at the end.
-pub const LEVEL_X: f32 = 52.0
-pub const LEVEL_END: f32 = 10.0
 /// The longest loop, 2,600 bars.
 const LONGEST: f32 = 9_984_000.0
 
@@ -72,7 +138,7 @@ fn Roll.push_levels(mut r: Roll) {
 pub fn Roll.cards(r: Roll) -> (u64, f32) {
     let n: u64 = 0
     for i in 0..r.tracks.len() { if r.is_alive(i) { n += 1 } }
-    (n, std.num.max(std.num.min(CARD_W, (r.w - ADD_W - 8.0) / n.to_f32()), 1.0))
+    (n, std.num.max(std.num.min(CARD_W, (r.place(.Rack).w - ADD_W) / n.to_f32()), 1.0))
 }
 
 /// The left edge of a track's card.
@@ -82,16 +148,28 @@ pub fn Roll.card_x(r: Roll, track: u64) -> f32 {
     before.to_f32() * r.cards().1
 }
 
+/// The parts of a card `w` wide, from its corner.
+@derive(Copy)
+struct Card { name: ui.Rect, remove: ui.Rect, sound: ui.Rect, mute: ui.Rect, solo: ui.Rect, level: ui.Rect }
+
+fn Card.of(w: f32) -> Card {
+    Card {
+        name: ui.Rect.new(0.0, 1.0, w - 17.0, TITLE_H), remove: ui.Rect.new(w - 17.0, 1.0, 16.0, TITLE_H)
+        sound: ui.Rect.new(0.0, 18.0, w - 1.0, 17.0)
+        mute: ui.Rect.new(4.0, 37.0, 18.0, 15.0), solo: ui.Rect.new(23.0, 37.0, 18.0, 15.0)
+        level: ui.Rect.new(45.0, 37.0, std.num.max(w - 50.0, 1.0), 15.0)
+    }
+}
+
 pub fn Roll.card_at(r: Roll, x: f32, y: f32) -> Option<(u64, Spot)> {
     let w = r.cards().1
-    let dy = y
+    let c = Card.of(w)
     for i in 0..r.tracks.len() {
         if !r.is_alive(i) { continue }
         let dx = x - r.card_x(i)
         if dx < 0.0 || dx >= w { continue }
-        return .Some((i, if dy < 21.0 { if dx > w - 20.0 { .Remove } else { .Name } }
-            else if dy < 40.0 { .Instrument }
-            else if dx < 28.0 { .Mute } else if dx < 48.0 { .Solo } else { .Level }))
+        return .Some((i, if c.remove.contains(dx, y) { .Remove } else if c.sound.contains(dx, y) { .Instrument } else if c.mute.contains(dx, y) { .Mute }
+            else if c.solo.contains(dx, y) { .Solo } else if c.level.contains(dx, y) { .Level } else { .Name }))
     }
     .None
 }
@@ -99,7 +177,7 @@ pub fn Roll.card_at(r: Roll, x: f32, y: f32) -> Option<(u64, Spot)> {
 /// Shows track `i` in the grid.
 pub fn Roll.focus(mut r: Roll, i: u64) {
     if r.edit is .Some(_) || i == r.cur { return }
-    r.cur = i
+    r.go(i)
     r.sel = []
     r.outbox.push(.Arm { track: i.to_u8() })
 }
@@ -107,7 +185,9 @@ pub fn Roll.focus(mut r: Roll, i: u64) {
 /// Goes to a track that exists if the current one was removed.
 fn Roll.stay_alive(mut r: Roll) {
     if r.is_alive(r.cur) { return }
-    for i in 0..r.tracks.len() { if r.is_alive(i) { r.cur = i } }
+    let last = r.cur
+    for i in 0..r.tracks.len() { if r.is_alive(i) { last = i } }
+    r.go(last)
 }
 
 fn Roll.next_track(mut r: Roll, by: i64) {
@@ -190,25 +270,15 @@ pub fn label(path: str) -> str {
     if std.text.ends_with(name, ".vst3") { name[0..name.len() - 5].clone() } else { name }
 }
 
-/// The left button went down on the bar.
+/// The left button went down on the bar, and not on a button.
 fn Roll.bar_down(mut r: Roll, x: f32, y: f32) {
-    if x >= FILE_X && x < FILE_X + FILE_W { r.open_menu(.Files, FILE_X, BAR_H) }
-    else if x >= PLAY_X && x < PLAY_X + PLAY_W { play(mut r) }
-    else if x >= REC_X && x < REC_X + REC_W { r.record = !r.record }
-    else if x >= CLICK_X && x < CLICK_X + CLICK_W {
-        r.click = !r.click
-        r.outbox.push(.Click { on: r.click })
-    } else if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.knob = .Some(Knob { what: .Tempo, from: r.tempo.to_f32(), x, y }) }
-    else if x >= LOOP_X && x < LOOP_X + LOOP_W { r.knob = .Some(Knob { what: .Loop, from: r.loop_ticks, x, y }) }
-    else if x >= TABS_X {
-        let tabs = r.tabs()
-        let i = ((x - TABS_X) / TAB_W).to_u64()
-        if i >= tabs.len() { return }
-        // Nothing can be shown while a part has the mouse.
-        r.held = .None
-        if tabs[i].1 is .Show { view } { r.show(view) }
-        if tabs[i].1 is .Open { detail } { r.toggle(detail) }
-    }
+    let .Some(s) = r.slot_at(x, y) else { return }
+    if s == .File {
+        let p = r.place(.Bar)
+        r.open_menu(.Files, p.x + 6.0, p.bottom())
+    } else if s == .Tempo { r.knob = .Some(Knob { what: .Tempo, from: r.tempo.to_f32(), x, y }) }
+    else if s == .LoopFrom { r.knob = .Some(Knob { what: .LoopFrom, from: r.loop_from, x, y }) }
+    else if s == .Loop { r.knob = .Some(Knob { what: .Loop, from: r.loop_ticks, x, y }) }
 }
 
 /// The left button went down on the piano roll or its ruler.
@@ -228,7 +298,7 @@ fn Roll.notes_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
 fn Roll.rack_down(mut r: Roll, x: f32, y: f32) {
     let .Some((i, spot)) = r.card_at(x, y) else {
         let (n, w) = r.cards()
-        if x < n.to_f32() * w + ADD_W { r.add_track() }
+        if x >= n.to_f32() * w && x < n.to_f32() * w + ADD_W { r.add_track() }
         return
     }
     match spot {
@@ -239,7 +309,8 @@ fn Roll.rack_down(mut r: Roll, x: f32, y: f32) {
         .Remove => r.remove_track(i)
         .Instrument => {
             r.focus(i)
-            r.open_menu(.Instrument { track: i }, r.card_x(i), r.h - RACK_H)
+            let p = r.place(.Rack)
+            r.open_menu(.Instrument { track: i }, p.x + r.card_x(i), p.y)
         }
         .Mute => {
             r.tracks[i].mute = !r.tracks[i].mute
@@ -253,8 +324,8 @@ fn Roll.rack_down(mut r: Roll, x: f32, y: f32) {
         }
         .Level => {
             r.focus(i)
-            let full = r.cards().1 - LEVEL_X - LEVEL_END
-            let level = std.num.clamp((x - r.card_x(i) - LEVEL_X) / std.num.max(full, 1.0), 0.0, 1.0) * LOUDEST
+            let c = Card.of(r.cards().1).level
+            let level = std.num.clamp((x - r.card_x(i) - c.x) / c.w, 0.0, 1.0) * LOUDEST
             r.set_level(i, level)
             r.knob = .Some(Knob { what: .Level { track: i }, from: level, x, y })
         }
@@ -273,12 +344,13 @@ fn Roll.turn(mut r: Roll, x: f32, y: f32, fine: bool) {
             let t = if fine { round_to(k.from + up * 5.0, 10.0) } else { round_to(k.from + up * 50.0, 100.0) }
             r.set_tempo(std.num.max(t, 0.0).to_u32())
         }
+        .LoopFrom => r.set_loop(k.from + if fine { round_to(up / 12.0, 1.0) * PPQ } else { round_to(up / 12.0, 1.0) * BAR }, r.loop_ticks)
         .Loop => r.set_loop(r.loop_from, std.num.max(k.from + round_to(up / 12.0, 1.0) * BAR, BAR))
         .Seek => {
             let t = std.num.max(r.cam.tick_at(x), 0.0)
             r.seek(if fine { t } else { std.f32.floor(t / SNAP) * SNAP })
         }
-        .Level { track } => r.set_level(track, k.from + (x - k.x) / std.num.max(r.cards().1 - LEVEL_X - LEVEL_END, 1.0) * LOUDEST)
+        .Level { track } => r.set_level(track, k.from + (x - k.x) / Card.of(r.cards().1).level.w * LOUDEST)
     }
 }
 
@@ -289,17 +361,20 @@ fn Roll.let_go(mut r: Roll) {
     if k.moved { return }
     match k.what {
         .Tempo => r.typing = .Some(Typing { field: .Tempo })
+        .LoopFrom => r.typing = .Some(Typing { field: .LoopFrom })
         .Loop => r.typing = .Some(Typing { field: .Loop })
         _ => {}
     }
 }
 
 /// The wheel over the bar.
-fn Roll.spin(mut r: Roll, x: f32, dy: f32, fine: bool) {
+fn Roll.spin(mut r: Roll, x: f32, y: f32, dy: f32, fine: bool) {
     if dy == 0.0 || r.busy() { return }
     let up = if dy < 0.0 { 1.0f32 } else { -1.0f32 }
-    if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.set_tempo((r.tempo.to_f32() + up * if fine { 10.0 } else { 100.0 }).to_u32()) }
-    else if x >= LOOP_X && x < LOOP_X + LOOP_W { r.set_loop(r.loop_from, std.num.max(r.loop_ticks + up * BAR, BAR)) }
+    let .Some(s) = r.slot_at(x, y) else { return }
+    if s == .Tempo { r.set_tempo((r.tempo.to_f32() + up * if fine { 10.0 } else { 100.0 }).to_u32()) }
+    else if s == .LoopFrom { r.set_loop(r.loop_from + up * if fine { PPQ } else { BAR }, r.loop_ticks) }
+    else if s == .Loop { r.set_loop(r.loop_from, std.num.max(r.loop_ticks + up * BAR, BAR)) }
     r.finish()
 }
 
@@ -317,7 +392,7 @@ fn Roll.type_in(mut r: Roll, ch: u32) {
     }
     let text = t.text.clone()
     if ch == 8 { if !text.is_empty() { text = text[0..text.len() - 1].clone() } }
-    else if text.len() < 6 {
+    else if text.len() < 8 {
         if ch == '.' || ch == ',' { text.push(".") } else { text.push("${ch - '0'}") }
     }
     r.typing = .Some(Typing { field: t.field, text })
@@ -331,6 +406,13 @@ fn Roll.commit(mut r: Roll) {
         r.take_name(field, t.text.clone())
         return
     }
+    if field == .LoopFrom {
+        let from = tick_of(t.text)
+        r.typing = .None
+        if from is .Some(from) { r.set_loop(from, r.loop_ticks) }
+        r.finish()
+        return
+    }
     let n = try { std.num.parse_f64(t.text)?.to_f32() } catch { std.Malformed { .. } => -1.0f32 }
     r.typing = .None
     if n <= 0.0 { return }
@@ -340,4 +422,22 @@ fn Roll.commit(mut r: Roll) {
         _ => {}
     }
     r.finish()
+}
+
+/// Where a tick is: bar, beat and sixteenth, from 1.
+pub fn place_text(tick: f32) -> str {
+    let n = (std.num.max(tick, 0.0) / SNAP).to_u64()
+    "${n / 16 + 1}.${n / 4 % 4 + 1}.${n % 4 + 1}"
+}
+
+/// The tick written like that. The end can be left out: "5" is bar 5.
+fn tick_of(text: str) -> Option<f32> {
+    let n: u64 = 0
+    let parts = std.text.split(text, ".")
+    for i in 0..3u64 {
+        let one = if i < parts.len() && !parts[i].is_empty() { try { std.num.parse_u64(parts[i])? } catch { _ => return .None } } else { 1u64 }
+        if one == 0 || i == 0 && parts[0].is_empty() { return .None }
+        n = n * (if i == 0 { 1 } else { 4 }) + std.num.min(one, 100_000) - 1
+    }
+    .Some(n.to_f32() * SNAP)
 }

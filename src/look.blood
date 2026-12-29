@@ -1,0 +1,122 @@
+/// How everything looks. Flat and dense: what is next to something else is divided by a line of one
+/// point and not by a gap, and the depth of a grey says what a thing is. Colour is for tracks, their
+/// clips and what is on.
+namespace daw.roll
+
+/// Sunk into the rest: numbers that can be changed, meters, grooves.
+pub const WELL: u32 = 0x1c1c1c
+/// Between two parts.
+pub const LINE: u32 = 0x222222
+/// Where the work is: lanes, the grid, the space nothing takes. And a button, on what is lighter.
+pub const SURFACE: u32 = 0x303030
+/// What holds controls.
+pub const PANEL: u32 = 0x3b3b3b
+/// The title of something, and the chosen track.
+pub const RAISED: u32 = 0x4b4b4b
+/// A button under the pointer.
+pub const HOT: u32 = 0x5c5c5c
+
+/// To be read on any of those greys, and on all but the last two.
+pub const TEXT: u32 = 0xdedede
+pub const FAINT: u32 = 0xacacac
+/// What is chosen or being changed.
+pub const STRONG: u32 = 0xffffff
+/// On a colour.
+pub const DARK: u32 = 0x161616
+
+/// What is on: the playhead, a control being used, the place typed into.
+pub const ACCENT: u32 = 0xffb454
+pub const RECORD: u32 = 0xf0554a
+pub const DANGER: u32 = 0xf0766a
+pub const MUTE: u32 = ACCENT
+pub const SOLO: u32 = 0x74b8f5
+/// The meters: up to 6 dB from the end, from there, and what stays of the loudest.
+pub const LOUD: u32 = 0x7cc492
+pub const LOUDER: u32 = 0xe6cf6a
+pub const PEAK: u32 = 0xb4dcc0
+
+/// A colour for each track, repeated after eight. All of them take dark text, and none is the accent.
+pub const COLORS: [u32; 8] = [0x7cc99a, 0x7db2ea, 0xec917a, 0xb99be3, 0xc6cf74, 0xe78fac, 0x6fc7cd, 0xcbb08a]
+/// A track that is not heard.
+pub const SILENT: u32 = 0x858585
+
+/// The rows of black keys, and the lines of time: sixteenths, beats and bars.
+pub const ROW_BLACK: u32 = 0x2a2a2a
+pub const GRID: u32 = 0x292929
+pub const GRID_BEAT: u32 = 0x232323
+pub const GRID_BAR: u32 = 0x161616
+pub const KEY_WHITE: u32 = 0xc9c9c9
+pub const KEY_BLACK: u32 = 0x2b2b2b
+
+/// The button of what is showing.
+pub const CHOSEN: u32 = 0xb8b8b8
+
+/// The strip with the name of a device, a track or a clip.
+pub const TITLE_H: f32 = 16.0
+/// Of names and values, of what explains them, and of scales.
+pub const BIG: f32 = 11.0
+pub const SMALL: f32 = 10.0
+pub const TINY: f32 = 9.0
+/// Of buttons and fields. The rest is square.
+const RADIUS: f32 = 1.5
+
+@inline
+@budget(max_heap_allocs: 0)
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// From `a` to `b`.
+@budget(max_heap_allocs: 0)
+fn over(a: u32, b: u32, t: f32) -> ui.Color { ui.Color.mix_srgb(rgb(a), rgb(b), t) }
+
+/// The colour of a track, or a grey if it is not heard.
+pub fn Roll.color_of(r: Roll, track: u64) -> u32 { if r.level_of(track) > 0 { COLORS[track % 8] } else { SILENT } }
+
+fn fill(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: c })
+}
+
+/// A button or a field.
+fn round(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: u32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: rgb(c), radius: RADIUS })
+}
+
+/// A box with a line around it.
+fn frame(mut v: ui.View<Msg>, at: ui.Rect, inside: ui.Color, edge: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at, fill: inside, border_w: 1.0, border_color: edge })
+}
+
+/// One line of text, cut to `w`, in the middle of a strip `h` tall.
+fn words(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, h: f32, size: f32, c: u32, align: ui.TextAlign) {
+    if w < 6.0 || s.is_empty() { return }
+    let font = ui.Font.aligned(size, ui.FACE_REGULAR, align)
+    let text = s.clone()
+    // What does not fit ends in a dot. No letter is wider than its size.
+    if text.len().to_f32() * size > w && v.measure_text(text, font) > w {
+        let n = text.len()
+        while n > 0 && v.measure_text("${text[0..n]}.", font) > w { n = text.floor_char_boundary(n - 1) }
+        text = "${text[0..n]}."
+    }
+    // A line takes about a third more than its size.
+    let line = size * 1.36
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (h - line) * 0.5, w, line), color: rgb(c), font })
+}
+
+/// The name of a track or a clip, on its colour.
+fn title(mut v: ui.View<Msg>, name: str, x: f32, y: f32, w: f32, h: f32, color: u32) {
+    fill(mut v, x, y, w, h, rgb(color))
+    words(mut v, name, x + 5.0, y, w - 8.0, h, BIG, DARK, .Left)
+}
+
+/// A button that says something, on or off. `hot` is under the pointer.
+fn switch(mut v: ui.View<Msg>, s: str, at: ui.Rect, on: bool, lit: u32, hot: bool = false) {
+    round(mut v, at.x, at.y, at.w, at.h, if on { lit } else if hot { HOT } else { SURFACE })
+    words(mut v, s, at.x, at.y, at.w, at.h, SMALL, if on { DARK } else { TEXT }, .Center)
+}
+
+/// A number that can be changed, with as much of it filled as `part`. Its usual place has a mark.
+fn value_bar(mut v: ui.View<Msg>, at: ui.Rect, part: f32, usual: f32, text: str, shows: bool) {
+    fill(mut v, at.x, at.y, at.w, at.h, rgb(WELL))
+    if part > 0.0 { fill(mut v, at.x, at.y, at.w * part, at.h, rgb(if shows { SILENT } else { HOT })) }
+    fill(mut v, at.x + at.w * usual, at.y + at.h - 3.0, 1.0, 3.0, rgb(FAINT))
+    words(mut v, text, at.x + 5.0, at.y, at.w - 6.0, at.h, SMALL, if shows { STRONG } else { TEXT }, .Left)
+}

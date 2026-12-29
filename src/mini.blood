@@ -28,7 +28,7 @@ pub struct Scale { per_tick: f32 = 0.0, h: f32 = 0.0, dense: f32 = 0.0 }
 /// A clip wider than this is painted note by note.
 const WIDEST: f32 = 16384.0
 /// The dashes a whole frame can have, more or less.
-const DASHES: f32 = 4500.0
+const DASHES: f32 = 3200.0
 /// Fewer pitches than this do not fill the height.
 const RANGE: u32 = 12
 

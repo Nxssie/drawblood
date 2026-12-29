@@ -143,12 +143,12 @@ pub fn Roll.spin_aim(mut r: Roll, a: Aim, dy: f32, mods: ui.Mods) {
 /// Whether a control should say its value: it is being turned, or the pointer is over it.
 fn Roll.shows(r: Roll, a: Aim, cell: ui.Rect, x: f32, y: f32) -> bool {
     if r.twist is .Some(t) { return t.aim == a }
-    r.held is .None && r.menu is .None && cell.contains(x, y)
+    r.free() && cell.contains(x, y)
 }
 
-/// A knob's arc, to draw over the rectangles of its part.
+/// A knob, to draw over the rectangles of its part.
 @derive(Copy)
-pub struct Dial { x: f32, y: f32, radius: f32, at: f32, from: f32, color: u32 }
+pub struct Dial { x: f32, y: f32, radius: f32, at: f32, from: f32, shows: bool }
 
 /// Where the arc of a knob starts, and how much it turns: from half past seven to half past four.
 const ARC_FROM: f32 = 2.3561945
@@ -158,22 +158,19 @@ const DIALS: u64 = 80
 
 /// A knob in the middle of `cell`, `size` across, with its name under it. What says its value
 /// takes the place of the name, unless there is room for both.
-fn knob(r: Roll, mut v: ui.View<Msg>, mut out: Vec<Dial>, a: Aim, name: str, cell: ui.Rect, size: f32, color: u32, shows: bool) {
-    let (x, y) = (cell.x + cell.w * 0.5, cell.y + size * 0.5)
-    let body = size * 0.5 - 4.5
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - body, y - body, body * 2.0, body * 2.0), fill: rgb(if shows { 0x434956 } else { 0x343842 }), radius: body })
-    out.push(Dial { x, y, radius: size * 0.5 - 1.5, at: r.aim_at(a), from: if a is .Pan { .. } { 0.5 } else { 0.0 }, color })
-    let under = cell.y + size + 1.0
-    let both = cell.h >= size + 28.0
-    if both || !shows { words(mut v, name, cell.x + 1.0, under, cell.w - 2.0, 13.0, 10.0, if shows { INK } else { FAINT }, .Center) }
-    if shows { words(mut v, r.aim_text(a), cell.x - 4.0, if both { under + 13.0 } else { under }, cell.w + 8.0, 13.0, 10.0, 0xffffff, .Center) }
+fn knob(r: Roll, mut v: ui.View<Msg>, mut out: Vec<Dial>, a: Aim, name: str, cell: ui.Rect, size: f32, shows: bool) {
+    out.push(Dial { x: cell.x + cell.w * 0.5, y: cell.y + size * 0.5, radius: size * 0.5 - 2.0, at: r.aim_at(a), from: if a is .Pan { .. } { 0.5 } else { 0.0 }, shows })
+    let under = cell.y + size - 1.0
+    let both = cell.h >= size + 25.0
+    if both || !shows { words(mut v, name, cell.x + 1.0, under, cell.w - 2.0, 13.0, SMALL, if shows { TEXT } else { FAINT }, .Center) }
+    if shows { words(mut v, r.aim_text(a), cell.x - 4.0, if both { under + 12.0 } else { under }, cell.w + 8.0, 13.0, SMALL, STRONG, .Center) }
 }
 
 fn arc(mut c: ui.canvas.Ctx, d: Dial, from: f32, to: f32, ink: ui.Color) {
-    c.arc(ui.canvas.Pt.new(d.x, d.y), d.radius, ARC_FROM + ARC * from, ARC_FROM + ARC * to, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+    c.arc(ui.canvas.Pt.new(d.x, d.y), d.radius, ARC_FROM + ARC * from, ARC_FROM + ARC * to, ui.canvas.StrokeStyle { width: 2.5, ink })
 }
 
-/// Draws the arcs, over everything the part has painted. `w` and `h` are the part's.
+/// Draws the knobs, over everything the part has painted. `w` and `h` are the part's.
 fn dials(mut v: ui.View<Msg>, all: Vec<Dial>, w: f32, h: f32) {
     let done: u64 = 0
     while done < all.len() {
@@ -181,13 +178,12 @@ fn dials(mut v: ui.View<Msg>, all: Vec<Dial>, w: f32, h: f32) {
         v.canvas("dials $done", ui.Size { w, h }) { mut c, _ =>
             for i in done..end {
                 let d = all[i]
-                arc(mut c, d, 0.0, 1.0, rgb(0x3d424e))
+                arc(mut c, d, 0.0, 1.0, rgb(WELL))
                 let (low, high) = (std.num.min(d.from, d.at), std.num.max(d.from, d.at))
-                if high - low > 0.004 { arc(mut c, d, low, high, rgb(d.color)) }
+                if high - low > 0.004 { arc(mut c, d, low, high, rgb(ACCENT)) }
                 let turn = ARC_FROM + ARC * d.at
-                let (dx, dy) = (std.f32.cos(turn), std.f32.sin(turn))
-                let (near, far) = (d.radius * 0.25, d.radius * 0.66)
-                c.line(ui.canvas.Pt.new(d.x + dx * near, d.y + dy * near), ui.canvas.Pt.new(d.x + dx * far, d.y + dy * far), ui.canvas.StrokeStyle { width: 2.0, ink: rgb(0xe4e7ed), caps: ui.CAP_ROUND })
+                let (dx, dy) = (std.f32.cos(turn) * d.radius, std.f32.sin(turn) * d.radius)
+                c.line(ui.canvas.Pt.new(d.x, d.y), ui.canvas.Pt.new(d.x + dx, d.y + dy), ui.canvas.StrokeStyle { width: 2.0, ink: rgb(if d.shows { STRONG } else { TEXT }), caps: ui.CAP_ROUND })
             }
         }
         done = end
@@ -196,7 +192,7 @@ fn dials(mut v: ui.View<Msg>, all: Vec<Dial>, w: f32, h: f32) {
 
 const MARKS: [u32; 9] = [0, 6, 12, 18, 24, 30, 36, 48, 60]
 
-/// Decibels, from `x` to the right: numbers in 18 points and a line across `w`. Along the same
+/// Decibels, from `x` to the right: numbers in 14 points and a line across `w`. Along the same
 /// strip as a fader and its meter, so both read on it.
 fn scale(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32) {
     let last: f32 = -100.0
@@ -204,40 +200,32 @@ fn scale(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32) {
         let at = h * (1.0 - place_of(1000.0 * std.f32.exp(m.to_f32() * -0.11512925)))
         if at - last < 14.0 || at > h - 4.0 { continue }
         last = at
-        fill(mut v, x + 20.0, y + at - 0.5, w - 20.0, 1.0, rgb(if m == 0 { 0x6a7080 } else { 0x2c3038 }))
-        words(mut v, "$m", x, y + at - 7.0, 17.0, 14.0, 9.0, if m == 0 { INK } else { FAINT }, .Right)
+        fill(mut v, x + 17.0, y + at - 0.5, w - 17.0, 1.0, rgb(if m == 0 { SILENT } else { RAISED }))
+        words(mut v, "$m", x, y + at - 7.0, 14.0, 14.0, TINY, if m == 0 { TEXT } else { FAINT }, .Right)
     }
 }
 
 /// A fader whose cap goes up and down around `x`, from `y + h` to `y`.
-fn fader(mut v: ui.View<Msg>, x: f32, y: f32, h: f32, at: f32, color: u32, shows: bool) {
-    round(mut v, x - 2.0, y - 2.0, 4.0, h + 4.0, 0x101114)
+fn fader(mut v: ui.View<Msg>, x: f32, y: f32, h: f32, at: f32, shows: bool) {
+    fill(mut v, x - 1.5, y - 4.0, 3.0, h + 8.0, rgb(WELL))
     let cap = y + h * (1.0 - at)
-    // Faint, or it would pass for another meter.
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 2.0, cap, 4.0, y + h - cap + 2.0), fill: ui.Color.mix_srgb(rgb(0x101114), rgb(color), 0.35), radius: 2.0 })
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 12.0, cap - 6.0, 24.0, 12.0), fill: rgb(if shows { 0xe4e7ed } else { 0xaab0bc }), radius: 3.0, border_w: 1.0, border_color: rgb(0x101114) })
-    fill(mut v, x - 9.0, cap - 0.5, 18.0, 1.0, rgb(0x101114))
+    frame(mut v, ui.Rect.new(x - 9.0, cap - 5.0, 18.0, 10.0), rgb(if shows { STRONG } else { KEY_WHITE }), rgb(DARK))
+    fill(mut v, x - 8.0, cap - 0.5, 16.0, 1.0, rgb(DARK))
 }
 
 /// How loud something is, 1 being all there is, and the loudest it was lately.
 fn meter(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, level: f32, peak: f32) {
-    fill(mut v, x, y, w, h, rgb(0x101114))
+    fill(mut v, x, y, w, h, rgb(WELL))
     let zero = place_of(1000.0)
     // Nothing goes past full scale, so the space over it is what lights up.
-    if peak >= 0.999 { fill(mut v, x, y, w, h * (1.0 - zero) - 1.0, rgb(0xf0554a)) }
+    if peak >= 0.999 { fill(mut v, x, y, w, h * (1.0 - zero) - 1.0, rgb(RECORD)) }
     let to = std.num.min(place_of(level * 1000.0), zero)
     let warm = place_of(500.0)
     let low = std.num.min(to, warm)
-    if low > 0.0 { fill(mut v, x, y + h * (1.0 - low), w, h * low, rgb(0x6cc495)) }
-    if to > warm { fill(mut v, x, y + h * (1.0 - to), w, h * (to - warm), rgb(0xe6d06a)) }
+    if low > 0.0 { fill(mut v, x, y + h * (1.0 - low), w, h * low, rgb(LOUD)) }
+    if to > warm { fill(mut v, x, y + h * (1.0 - to), w, h * (to - warm), rgb(LOUDER)) }
     let top = std.num.min(place_of(peak * 1000.0), zero)
-    if top > 0.0 { fill(mut v, x, y + h * (1.0 - top) - 1.0, w, 2.0, rgb(if peak >= 0.999 { 0xf0554a } else if top > warm { 0xe6d06a } else { 0xa9dcc0 })) }
-}
-
-/// A button that says something, on or off.
-fn switch(mut v: ui.View<Msg>, s: str, at: ui.Rect, on: bool, lit: u32) {
-    round(mut v, at.x, at.y, at.w, at.h, if on { lit } else { 0x3a3e48 })
-    words(mut v, s, at.x, at.y, at.w, at.h, 11.0, if on { PANEL } else { INK }, .Center)
+    if top > 0.0 { fill(mut v, x, y + h * (1.0 - top) - 1.0, w, 1.0, rgb(if peak >= 0.999 { RECORD } else if top > warm { LOUDER } else { PEAK })) }
 }
 
 /// How long a meter keeps showing its loudest moment.

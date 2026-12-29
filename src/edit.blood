@@ -125,11 +125,13 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
     let now = r.globals()
     r.sel = []
     r.menu = .None
+    // Shows what changed.
+    let to = r.cur
     for b in step.notes {
         r.set(b.track, b.slot, b.note)
-        // Shows what changed.
-        if r.is_alive(b.track) { r.cur = b.track }
+        if r.is_alive(b.track) { to = b.track }
     }
+    r.go(to)
     let looks = r.look_back(step.looks)
     r.set_tempo(step.globals.tempo)
     r.set_loop(step.globals.loop_from, step.globals.loop_ticks)

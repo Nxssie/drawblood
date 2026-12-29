@@ -1,0 +1,55 @@
+/// The drawings on the buttons, around their middle. They are made of strokes and triangles, so
+/// they go in a canvas over what the part has painted.
+namespace daw.roll
+
+@derive(Copy, Eq, Show)
+pub enum Icon { None, Play, Stop, Record, Metronome, Loop, Down, Back, Next }
+
+/// A drawing to be done, `x` and `y` being its middle.
+@derive(Copy)
+pub struct Mark { icon: Icon, x: f32, y: f32, color: u32 }
+
+fn mark_in(at: ui.Rect, icon: Icon, color: u32) -> Mark { Mark { icon, x: at.x + at.w * 0.5, y: at.y + at.h * 0.5, color } }
+
+fn Mark.at(m: Mark, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(m.x + x, m.y + y) }
+
+/// Lines from point to point.
+fn path(mut c: ui.canvas.Ctx, m: Mark, points: [(f32, f32)], width: f32) {
+    let st = ui.canvas.StrokeStyle { width, ink: rgb(m.color), caps: ui.CAP_ROUND }
+    for i in 1..points.len() { c.line(m.at(points[i - 1].0, points[i - 1].1), m.at(points[i].0, points[i].1), st) }
+}
+
+/// A triangle whose tip is at `x`, `y` and points along `dx`, `dy`.
+fn tip(mut c: ui.canvas.Ctx, m: Mark, x: f32, y: f32, dx: f32, dy: f32, half: f32) {
+    let (bx, by) = (x - dx, y - dy)
+    let long = std.num.max(dx.abs(), dy.abs())
+    let (sx, sy) = (dy / long * half, -dx / long * half)
+    c.tri_solid(m.at(x, y), m.at(bx + sx, by + sy), m.at(bx - sx, by - sy), rgb(m.color), 0)
+    // The edge of a triangle is not smooth: a thin line over it is.
+    path(mut c, m, [(x, y), (bx + sx, by + sy), (bx - sx, by - sy), (x, y)], 0.8)
+}
+
+fn draw_mark(mut c: ui.canvas.Ctx, m: Mark) {
+    match m.icon {
+        .None => {}
+        .Play => tip(mut c, m, 5.0, 0.0, 9.0, 0.0, 5.0)
+        .Stop => c.line(m.at(-4.5, 0.0), m.at(4.5, 0.0), ui.canvas.StrokeStyle { width: 9.0, ink: rgb(m.color) })
+        .Record => c.line(m.at(-0.01, 0.0), m.at(0.01, 0.0), ui.canvas.StrokeStyle { width: 10.0, ink: rgb(m.color), caps: ui.CAP_ROUND })
+        .Metronome => {
+            path(mut c, m, [(-2.0, -6.0), (2.0, -6.0), (4.5, 5.5), (-4.5, 5.5), (-2.0, -6.0)], 1.2)
+            path(mut c, m, [(0.0, 3.0), (5.5, -4.0)], 1.2)
+        }
+        .Loop => {
+            path(mut c, m, [(0.5, -3.5), (-5.0, -3.5), (-5.0, 3.5), (5.0, 3.5), (5.0, -3.5), (3.5, -3.5)], 1.2)
+            tip(mut c, m, 3.5, -3.5, 3.5, 0.0, 2.6)
+        }
+        .Down => tip(mut c, m, 0.0, 2.0, 0.0, 4.0, 3.0)
+        .Back => tip(mut c, m, -2.0, 0.0, -4.0, 0.0, 3.0)
+        .Next => tip(mut c, m, 2.0, 0.0, 4.0, 0.0, 3.0)
+    }
+}
+
+/// Does all the drawings of a part, `w` by `h`.
+fn icons(mut v: ui.View<Msg>, all: Vec<Mark>, w: f32, h: f32) {
+    v.canvas("icons", ui.Size { w, h }) { mut c, _ => for m in all { draw_mark(mut c, m) } }
+}
