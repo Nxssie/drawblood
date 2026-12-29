@@ -1,4 +1,9 @@
-# drawblood
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img alt="drawblood" src="docs/logo-light.svg" width="640">
+  </picture>
+</h1>
 
 A small native studio for Linux: an arrangement with clips, a piano roll and a mixer. It is written in
 [Blood](https://github.com/anomalyco/blood), draws with the GPU and plays through PipeWire.
