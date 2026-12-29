@@ -155,7 +155,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     if what == "export" && (args.len() == 3 || args.len() == 4 && args[3] == "--loop") {
         return provide { std.Unsafe } { provide { std.tasks.PoolTasks, daw.crew.Sys, daw.vst3.Sys, daw.editor.X } { export(args[1], args[2], args.len() == 3, hands) } }
     }
-    if what == "export" || std.text.starts_with(what, "-") {
+    // The name of a command without what it needs is not a song: that would be `vst.vein`.
+    if what == "export" || what == "vst" || what == "drive" && args.len() == 1 || what == "bench" && args.len() < 3 || std.text.starts_with(what, "-") {
         std.sys.Stdio.eprintln(HELP)
         return 2
     }
