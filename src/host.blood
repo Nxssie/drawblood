@@ -13,13 +13,12 @@ pub enum Ask {
     State { id: u64, track: u64, base: bool }
     /// Opens or closes its window.
     Toggle { id: u64 }
-    /// Lists a folder for line `node` of the browser.
-    Folder { node: u64, path: str }
+    /// Loads one more, for a WAV file. The answer is a `Loan`, and `Drop` gives it back.
+    Lend { path: str, state: str }
     Quit
 }
 
 pub enum Told {
-    Folder { node: u64, path: str, listing: daw.roll.Listing }
     /// `heard` is its state right after loading, in base64.
     Loaded { track: u64, ticket: u64, path: str, plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample, heard: str }
     Failed { track: u64, ticket: u64, path: str, why: str }
@@ -29,11 +28,14 @@ pub enum Told {
     NoWindow
 }
 
+/// What an export plays a track on.
+pub enum Loan { Ready { plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample }, Failed { why: str } }
+
 @derive(Copy)
 struct Guest { plugin: daw.vst3.Plugin, editor: Option<daw.editor.Editor> = .None, edits: u64 = 0 }
 
 /// The plugins' thread, until it is asked to quit.
-pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
+pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>, loans: std.sync.Channel<Loan>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
     let guests: Vec<Guest> = []
     let fds = daw.vst3.Sys.calloc(64 * daw.editor.MOST, 8)
     loop {
@@ -43,7 +45,7 @@ pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { da
         match move first {
             .Some(ask) => {
                 if ask is .Quit { break }
-                attend(move ask, mut guests, told)
+                attend(move ask, mut guests, told, loans)
                 continue
             }
             .None => {}
@@ -88,7 +90,7 @@ fn Guest.leave(g: Guest) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe } {
     g.plugin.close()
 }
 
-fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
+fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>, loans: std.sync.Channel<Loan>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
     match move ask {
         .Load { track, ticket, path, state, show } => {
             if !daw.inst.is_plugin(path) {
@@ -149,12 +151,23 @@ fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>) n
                 }
             }
         }
-        .Folder { node, path } => {
-            let listing = daw.roll.read_folder(path)
-            let _ = told.send(.Folder { node, path, listing })
+        .Lend { path, state } => {
+            let _ = loans.send(lend(path, state, mut guests))
         }
         .Quit => {}
     }
+}
+
+fn lend(path: str, state: str, mut guests: Vec<Guest>) -> Loan needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
+    if !daw.inst.is_plugin(path) {
+        if daw.inst.Kind.of(path) != .Sampler { return .Ready { plugin: .None, sample: daw.inst.Sample {} } }
+        return try { .Ready { plugin: .None, sample: daw.sampler.open(path)? } } catch { daw.sampler.Error { why } => .Failed { why } }
+    }
+    let p = try { daw.vst3.Plugin.load(path)? } catch { e => return .Failed { why: daw.vst3.reason(e) } }
+    p.offline()
+    if !state.is_empty() { let _ = try { p.restore(daw.vein.bytes_of(state)?) } catch { std.Malformed { .. } => false } }
+    guests.push(Guest { plugin: p, edits: p.edits() })
+    .Ready { plugin: .Some(p), sample: daw.inst.Sample {} }
 }
 
 /// What a track plays on, as the window sees it.
@@ -181,9 +194,10 @@ pub struct Desk {
     moves: Vec<Move> = []
     /// Plugins the realtime thread may still be using.
     leaving: Vec<u64> = []
-    /// States asked for that have not come yet. Saving waits for all of them.
+    /// States asked for that have not come yet. `daw.files` waits for all of them before it writes.
     waiting: u64 = 0
-    saving: bool = false
+    /// No plugin shows its window: there is nobody to see it.
+    hidden: bool = false
 }
 
 pub fn Desk.new() -> Desk {
@@ -200,13 +214,29 @@ pub fn Desk.touched(k: Desk) -> bool {
 fn Desk.load(mut k: Desk, track: u64, path: str, state: str, show: bool, asks: std.sync.Channel<Ask>) {
     k.tickets += 1
     k.seats[track].ticket = k.tickets
-    let _ = asks.send(.Load { track, ticket: k.tickets, path: path.clone(), state: state.clone(), show })
+    let _ = asks.send(.Load { track, ticket: k.tickets, path: path.clone(), state: state.clone(), show: show && !k.hidden })
 }
 
 /// Asks for every plugin of a song just opened. Only the current track's shows its window.
 pub fn Desk.start(mut k: Desk, r: daw.roll.Roll, asks: std.sync.Channel<Ask>) {
     for i in 0..r.tracks.len() {
         if !r.tracks[i].sound.path.is_empty() { k.load(i, r.tracks[i].sound.path, r.tracks[i].sound.state, i == r.cur, asks) }
+    }
+}
+
+/// Lets go of everything. Only once the realtime thread has been handed a song without plugins.
+pub fn Desk.clear(mut k: Desk) {
+    for m in k.moves {
+        if m.plugin is .Some(p) { k.leaving.push(p.mem) }
+        if m.sample.at != 0 { k.leaving.push(m.sample.at) }
+    }
+    k.moves = []
+    for i in 0..k.seats.len() {
+        if k.seats[i].plugin is .Some(p) { k.leaving.push(p.mem) }
+        if k.seats[i].sample.at != 0 { k.leaving.push(k.seats[i].sample.at) }
+        // Whatever is still loading was for the song that leaves.
+        k.tickets += 1
+        k.seats[i] = Seat { ticket: k.tickets }
     }
 }
 
@@ -255,7 +285,8 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
             r.arrived(track)
         }
         .Failed { track, ticket, path, why } => {
-            if ticket == k.seats[track].ticket { r.coming.retain() { c => c.track != track } }
+            if ticket != 0 && ticket != k.seats[track].ticket { return }
+            if ticket != 0 { r.coming.retain() { c => c.track != track } }
             r.says = "${daw.roll.label(path)}: $why"
             std.sys.Stdio.eprintln("could not load $path: $why")
         }
@@ -265,7 +296,7 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
             if base { if mine && !state.is_empty() { r.tracks[track].heard = state } }
             else {
                 if mine && r.tracks[track].hear(state) { r.dirty = true }
-                k.waiting -= 1
+                if k.waiting > 0 { k.waiting -= 1 }
             }
         }
         .Edited { id } => {
@@ -273,7 +304,6 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
                 if k.seats[i].plugin is .Some(p) { if p.mem == id { k.seats[i].touched = true } }
             }
         }
-        .Folder { node, path, listing } => r.browser_hear(node, path, listing)
         .NoWindow => r.says = "This plugin has no window to show"
     }
 }
@@ -291,8 +321,8 @@ fn Desk.fetch(mut k: Desk, mut r: daw.roll.Roll, s: daw.roll.Swap, asks: std.syn
     k.load(s.track, s.path, state, true, asks)
 }
 
-/// Runs once per frame and never waits. Returns `true` when it is time to write the song.
-pub fn Desk.step(mut k: Desk, mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) -> bool needs { std.sys.Stdio } {
+/// Runs once per frame and never waits.
+pub fn Desk.step(mut k: Desk, mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { std.sys.Stdio } {
     if std.mem.replace(mut r.swap, .None) is .Some(s) {
         if s.path == r.tracks[s.track].sound.path && k.holds(s.track, s.path) {
             // Back to what it still plays on: whatever is on its way no longer matters.
@@ -301,11 +331,9 @@ pub fn Desk.step(mut k: Desk, mut r: daw.roll.Roll, link: std.sync.Shared<daw.so
             if std.text.starts_with(r.says, "Loading") { r.says = "" }
         } else { k.fetch(mut r, s, asks) }
     }
-    for f in r.browser.asks { let _ = asks.send(.Folder { node: f.node, path: f.path.clone() }) }
-    r.browser.asks = []
     if r.editor {
         r.editor = false
-        if k.seats[r.cur].plugin is .Some(p) { let _ = asks.send(.Toggle { id: p.mem }) }
+        if k.seats[r.cur].plugin is .Some(p) { if !k.hidden { let _ = asks.send(.Toggle { id: p.mem }) } }
         else { r.toggle(.Sound) }
     }
     loop {
@@ -348,16 +376,6 @@ pub fn Desk.step(mut k: Desk, mut r: daw.roll.Roll, link: std.sync.Shared<daw.so
         // Whoever got to a knob first made a real change.
         if k.seats[i].plugin is .Some(p) { if !k.seats[i].touched { let _ = asks.send(.State { id: p.mem, track: i, base: true }) } }
     }
-    if r.save {
-        r.save = false
-        k.saving = true
-        k.ask_states(asks)
-    }
-    if k.saving && k.waiting == 0 {
-        k.saving = false
-        return true
-    }
-    false
 }
 
 /// The `.vst3` files in the usual folders.

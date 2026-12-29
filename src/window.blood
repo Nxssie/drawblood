@@ -56,7 +56,7 @@ fn edit(mut r: daw.roll.Roll, mut m: Bench) {
 
 /// Hands over what the realtime thread has room for and asks it what is being heard, `dt` seconds
 /// after the last time. Says whether the meters moved.
-fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, dt: f32) -> bool {
+pub fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, dt: f32) -> bool {
     let sent = link.with() { l =>
         let n: u64 = 0
         while n < r.outbox.len() && l.push(r.outbox[n]) { n += 1 }
@@ -71,14 +71,15 @@ fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, dt: 
     r.hear(loud, dt)
 }
 
-/// Runs the window until it closes, or for `m.secs` seconds when measuring. Returns 2 if it
-/// could not open.
-pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, asks: std.sync.Channel<daw.host.Ask>, told: std.sync.Channel<daw.host.Told>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
-    let title = d.title(r.dirty)
-    let sh = ui.Window.open(1280.0, 800.0, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+/// Runs the window until `f` says it can close, or for `m.secs` seconds when measuring. Returns 2
+/// if it could not open.
+pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    // The desktop knows the program, and its icon, by the first title.
+    let title = "drawblood"
+    let sh = ui.Window.open(r.w, r.h, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     defer sh.close()
-    let scene = ui.Scene.new<daw.roll.Msg>(1280.0, 800.0)
+    let scene = ui.Scene.new<daw.roll.Msg>(r.w, r.h)
     scene.reserve_paint(4096)
     let ev: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
     let first = std.perf.now_ns()
@@ -86,7 +87,7 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, mut k: daw.h
     let synced = first
     let cursor: ui.PointerCursor = .Default
     let says = ""
-    k.start(r, asks)
+    k.start(r, w.asks)
     loop {
         let start = std.perf.now_ns()
         let live = m.secs > 0
@@ -99,13 +100,12 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, mut k: daw.h
             shake(mut r, ((start - first).to_f64() / 1.0e9).to_f32(), r.parts_w())
             edit(mut r, mut m)
         }
-        if k.step(mut r, link, asks, told) {
-            try { d.save(mut r)? } catch { e => std.sys.Stdio.eprintln("could not save ${d.path}: ${e}") }
-        }
+        k.step(mut r, link, w.asks, w.told)
+        if !live && !daw.files.step(mut f, mut r, mut k, link, w) { break }
         // Stopped, the meters still have to fall.
         let moving = sync(mut r, link, r.parts_w(), ((start - synced).to_f64() / 1.0e9).to_f32())
         synced = start
-        if live || r.playing || moving || r.says != says { scene.invalidate() }
+        if live || r.playing || moving || r.says != says || std.mem.replace(mut f.show, false) { scene.invalidate() }
         if r.says != says { says = r.says.clone() }
         // The window may have grown since the last frame.
         let h = r.grid_h()
@@ -129,13 +129,20 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, mut k: daw.h
             if now - first > (m.secs + 1) * 1_000_000_000 { break }
         }
         // With the window hidden nothing is shown and `present` may not wait, so this does.
-        let wait: u64 = if live || r.playing || moving { if shown > 0 { 0 } else { 8 } } else if scene.wants_frame_now() { 0 } else { 30 }
+        let wait: u64 = if live || r.playing || moving { if shown > 0 { 0 } else { 8 } } else if scene.wants_frame_now() { 0 } else if f.hurried() { 4 } else { 30 }
         let open = sh.poll_inputs_with(wait, mut ev, mut scene, mut r, ui.OutlineText {}, daw.roll.draw) { mut r, move msg, move cmds =>
             daw.roll.update(mut r, msg, mut cmds)
             move cmds
         }
-        if !open || scene.quit { break }
-        let now_title = d.title(r.dirty || k.touched())
+        if !open {
+            if live { break }
+            if !sh.set_title(title) {
+                f.abandon(mut r, w)
+                break
+            }
+            if r.ask is .None { r.wish = .Some(.Quit) }
+        }
+        let now_title = f.title(k)
         if now_title != title {
             title = now_title
             let _ = sh.set_title(title)

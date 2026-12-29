@@ -186,7 +186,16 @@ fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32) {
     let n = r.selected()
     let text = if !r.says.is_empty() { r.says.clone() } else if n > 0 { "$n selected" } else { "" }
     let from = TABS_X + TAB_W * tabs.len().to_f32() + 8.0
-    words(mut v, text, from, 0.0, w - from - 12.0, BAR_H, 12.0, if r.says.is_empty() { FAINT } else { LIT }, .Right)
+    let end = w
+    if r.exporting is .Some(part) {
+        // A button: pressing it stops the export.
+        end = w - EXPORT_W - 4.0
+        round(mut v, end, 6.0, EXPORT_W, BAR_H - 12.0, 0x24262c)
+        round(mut v, end, 6.0, std.num.max(EXPORT_W * part.to_f32() / 1000.0, 8.0), BAR_H - 12.0, 0x6b5530)
+        words(mut v, "Exporting ${part / 10}%", end + 10.0, 6.0, EXPORT_W - 34.0, BAR_H - 12.0, 12.0, INK, .Left)
+        words(mut v, "x", end + EXPORT_W - 22.0, 6.0, 14.0, BAR_H - 12.0, 12.0, INK, .Center)
+    }
+    words(mut v, text, from, 0.0, end - from - 12.0, BAR_H, 12.0, if r.says.is_empty() { FAINT } else { LIT }, .Right)
 }
 
 fn button(mut v: ui.View<Msg>, s: str, x: f32, y: f32, on: bool, lit: u32) {
@@ -265,7 +274,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     // Not `v.vp()`: that one does not repaint when the window changes size.
     let size = ui.Size { w: v.width(), h: v.height() }
     let bg = v.style(ui.Style { bg: .Some(rgb(0x212329)), clip_children: true })
-    let over = v.style(ui.Style { overlay: true })
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
     v.stack("window", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v =>
         v.col("parts", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
             part(r, mut v, .Bar, bg)
@@ -276,6 +285,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
         }
         if r.browser.carry is .Some(c) && c.moved { v.stack("carry", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: over }) { mut v => carry_paint(r, mut v, c) } }
         if r.menu is .Some(m) { v.stack("menu", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: over }) { mut v => menu_paint(r, mut v, m) } }
+        if r.ask is .Some(a) { v.stack("ask", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: over }) { mut v => ask_paint(r, mut v, a) } }
     }
     if r.naming() {
         v.on_input() { move e => name_input(e) }

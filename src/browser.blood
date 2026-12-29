@@ -2,8 +2,8 @@
 /// the WAV files of some folders. They go to a track with a double click, Enter or a drag.
 ///
 /// What is known is a tree in `Browser.nodes`; `Browser.rows` is what of it can be seen now, and
-/// is only made again when something changes. Folders are read by the plugins' thread, one at a
-/// time, when they are opened.
+/// is only made again when something changes. Folders are read by the files' thread, one at a time,
+/// when they are opened.
 namespace daw.roll
 
 // Its colours.
@@ -34,8 +34,6 @@ const ARROW_W: f32 = 16.0
 const CROSS_W: f32 = 20.0
 /// How many files of a folder show.
 const SHOWN_MOST: u64 = 2000
-/// The longest path typed, in letters.
-const PATH_MOST: u64 = 400
 
 /// The first three nodes.
 const INSTRUMENTS: u64 = 0
@@ -138,10 +136,10 @@ fn Roll.show_browser(mut r: Roll, on: bool) {
     let _ = r.browser_ready()
 }
 
-/// Says where samples may be. Nothing is read until a folder is opened.
-pub fn Roll.browse(mut r: Roll, home: str, song: str) {
-    r.browser.home = home.clone()
-    r.browser.song = song.clone()
+/// The folder of the song that is open, if it has one.
+pub fn Roll.browse_song(mut r: Roll, dir: str) {
+    if dir == r.browser.song { return }
+    r.browser.song = dir.clone()
     r.browser.unplaced = true
 }
 
@@ -325,14 +323,10 @@ fn Roll.find(mut r: Roll) {
     r.typing = .Some(Typing { field: .Search, text: r.browser.query.clone(), fresh: !r.browser.query.is_empty() })
 }
 
-/// Adds a folder the user typed, and opens it.
-pub fn Roll.add_folder(mut r: Roll, typed: str) {
-    let path = if typed == "~" || std.text.starts_with(typed, "~/") { "${r.browser.home}${typed[1..]}" } else { typed.clone() }
-    while path.len() > 1 && std.text.ends_with(path, "/") { path = path[0..path.len() - 1].clone() }
-    if !std.text.starts_with(path, "/") {
-        if !path.is_empty() { r.says = "Write where the folder is from the start, like ~/Samples or /mnt/sounds" }
-        return
-    }
+/// Adds a folder, and opens it.
+pub fn Roll.add_folder(mut r: Roll, chosen: str) {
+    // Some dialogs leave a bar at the end.
+    let path = if chosen.len() > 1 && std.text.ends_with(chosen, "/") { chosen[0..chosen.len() - 1].clone() } else { chosen.clone() }
     if !r.browser.added.contains(path) { r.browser.added.push(path.clone()) }
     r.browser.unplaced = true
     let _ = r.browser_ready()
@@ -377,7 +371,7 @@ fn Roll.browser_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
     let i = row.node
     if row.says { return }
     if r.browser.nodes[i].item == .More {
-        r.typing = .Some(Typing { field: .Folder, text: "~/" })
+        r.wish = .Some(.Folder)
         return
     }
     if r.browser.is_added(i) && x >= w - CROSS_W - RIM {
@@ -539,11 +533,9 @@ fn Roll.browser_reveal(mut r: Roll) {
 fn Roll.browser_side(mut r: Roll, right: bool) {
     let .Some(s) = r.browser.sel else { return }
     let open = r.browser.nodes[s].open
-    if right == open {
-        if right { if !r.browser.nodes[s].kids.is_empty() { r.browser_step(1) } } else { r.browser.turn(s, false) }
-    }
-    if right && !open { r.browser.turn(s, true) }
-    if !right && !open && r.browser.nodes[s].item != .Section {
+    if right && open { if !r.browser.nodes[s].kids.is_empty() { r.browser_step(1) } }
+    else if right || open { r.browser.turn(s, right) }
+    else if r.browser.nodes[s].item != .Section {
         let up = r.browser.nodes[s].up
         if r.browser.rows.any({ w => w.node == up }) { r.browser.sel = .Some(up) }
     }
@@ -583,7 +575,7 @@ fn Roll.browser_key(mut r: Roll, m: Msg) -> bool {
         .Escape => if r.browser.query.is_empty() { r.browser.focus = false } else { r.search("") }
         .Enter => if r.browser.sel is .Some(s) {
             if r.browser.plays(s) { r.use_node(s, r.cur) }
-            else if r.browser.nodes[s].item == .More { r.typing = .Some(Typing { field: .Folder, text: "~/" }) }
+            else if r.browser.nodes[s].item == .More { r.wish = .Some(.Folder) }
             else { r.browser_side(!r.browser.nodes[s].open) }
         }
         .Nudge { ticks, pitch } => if pitch != 0 { r.browser_step(-pitch) } else { r.browser_side(ticks > 0) }
@@ -656,10 +648,6 @@ fn line_paint(r: Roll, mut v: ui.View<Msg>, row: Row, y: f32, w: f32, hot: Optio
         return
     }
     let item = r.browser.nodes[i].item
-    if item == .More && r.typing is .Some(t) && t.field == .Folder {
-        entry(mut v, t, left - 5.0, y + 1.0, w - left, LINE_H - 2.0, 11.0)
-        return
-    }
     let over = hot == .Some(row)
     let on = r.browser.sel == .Some(i)
     let back = if on { if r.browser.focus { B_ON } else { B_ON_IDLE } } else if over { B_HOT } else if item == .Section { B_SECTION } else { B_PAPER }
@@ -688,7 +676,7 @@ fn carry_paint(r: Roll, mut v: ui.View<Msg>, c: Carry) {
     let d = r.drop_at(r.px, r.py)
     if d != .Nowhere {
         let p = r.drop_rect(r.px, r.py, d)
-        if p.w > 0.0 && p.h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: p, fill: ui.Color.from_rgb(B_LIT, 0.10), border_w: 1.0, border_color: rgb(B_LIT) }) }
+        if p.w > 0.0 && p.h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: p, fill: ui.Color.from_rgb(B_LIT, 0.03), border_w: 1.0, border_color: rgb(B_LIT) }) }
     }
     let name = if d == .New { "New track: ${r.browser.nodes[c.node].name}" } else { r.browser.nodes[c.node].name.clone() }
     let w = std.num.min(v.measure_text(name, ui.Font.aligned(11.0, ui.FACE_REGULAR, .Left)) + 17.0, 260.0)

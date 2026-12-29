@@ -66,6 +66,8 @@ pub enum Cmd {
     Key { pitch: u8, vel: u8, on: bool }
     /// A control of the reverb or the delay, numbered as in `daw.mix.Effects.list`.
     Effect { index: u8, value: u32 }
+    /// Plays the whole song left in `Link.song` from now on, and leaves there the one it had.
+    Load
 }
 
 /// What a track plays on: one of our instruments, or a plugin. A plugin wants the notes of a whole cycle
@@ -259,7 +261,7 @@ fn Song.fit_loop(mut s: Song) {
     s.loop_len = frames_of(s.loop_from + s.loop_ticks, s.tempo) - s.loop_at
 }
 
-/// Everything but `Host`, which `daw.out` does because it needs the plugin.
+/// Everything but `Host` and `Load`, which `daw.out` does.
 @budget(max_heap_allocs: 0)
 pub fn Song.apply(mut s: Song, c: Cmd) {
     match c {
@@ -314,7 +316,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
         .Delay { track, send } => s.parts[track.to_u64() % MAX_TRACKS].strip.delay = send.to_f32() / 1000.0
         .Master { level } => s.bus.level = level.to_f32() / 1000.0
         .Param { track, index, value } => s.parts[track.to_u64() % MAX_TRACKS].synth.own.set(index.to_u64(), value)
-        .Host { .. } => {}
+        .Host { .. } | .Load => {}
         .Effect { index, value } => s.bus.set(index.to_u64(), value)
         .Click { on } => s.click.on = on
         .Arm { track } => {
@@ -445,6 +447,8 @@ pub struct Link {
     /// it plays on and its `Sample`. They only change while the queue is empty, and `Cmd.Host`
     /// tells the realtime thread to look.
     hosts: Vec<std.sync.Atomic<u64>>
+    /// The `std.hot` box of a `Song`, for `Cmd.Load`.
+    song: std.sync.Atomic<u64>
     /// Two words per command. Only the window moves `tail` and only the realtime thread `head`.
     words: Vec<std.sync.Atomic<u64>>
     head: std.sync.Atomic<u64>
@@ -472,7 +476,7 @@ fn zero() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
 
 pub fn Link.new() -> Link {
     Link {
-        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), words: Vec.zeroed_atomic_u64(QUEUE * 2), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
+        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), song: zero(), words: Vec.zeroed_atomic_u64(QUEUE * 2), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
         keys: Vec.zeroed_atomic_u64(KEYS), keys_head: zero(), keys_tail: zero(), peaks: Vec.zeroed_atomic_u64(MAX_TRACKS + 1)
         origin: zero(), played: zero(), when: zero(), delay: zero(), tempo: std.sync.Atomic.new(TEMPO), loop_len: std.sync.Atomic.new(1u64)
     }
@@ -534,6 +538,7 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .Arm { track } => (15, track.to_u64())
         .Key { pitch, vel, on } => (16, key_word(pitch, vel, on))
         .Effect { index, value } => (17, index.to_u64() << 32 | value.to_u64())
+        .Load => (18, 0)
     }
     let i = tail % QUEUE * 2
     l.words[i].store(a, .Relaxed)
@@ -572,6 +577,7 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         15 => .Arm { track: b.to_u8() }
         16 => key_of(b)
         17 => .Effect { index: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
+        18 => .Load
         _ => .Host { track: b.to_u8() }
     })
 }
