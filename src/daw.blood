@@ -16,6 +16,7 @@ const HELP: str = """
     drawblood export SONG.vein OUT.wav  writes the song to a WAV file, without a window
     drawblood export SONG.vein OUT.wav --loop
                                         only what is inside its loop
+    drawblood mcp                       lets an AI work on the song that is open, over stdio
 
     --vst PATH.vst3                     puts the first track on that plugin
     --version                           says which version this is
@@ -147,6 +148,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
         return provide { std.tasks.PoolTasks, daw.midi.Seq, std.Unsafe } { daw.probe.midi(std.num.parse_u64(args[2])?)? }
     }
     let hands = daw.crew.hands()
+    if what == "mcp" { return provide { daw.port.Host } { daw.mcp.serve() } }
     if what == "probe" { return provide { std.Unsafe } { provide { daw.pw.Client, daw.crew.Sys, daw.vst3.Sys } { daw.probe.run(args[1..args.len()], hands)? } } }
     if what == "load" { return provide { std.Unsafe } { provide { daw.crew.Sys, daw.vst3.Sys, daw.editor.X } { daw.probe.busy(args[1..args.len()], hands)? } } }
     if args.len() > 1 && what == "vst" {
@@ -244,10 +246,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     defer std.sync.Shared.release(move link)
     defer std.sync.Channel.release(move hits)
     provide { std.tasks.PoolTasks, std.Unsafe } {
-        provide { ui.WindowHost, daw.pw.Client, daw.crew.Sys, daw.vst3.Sys, daw.editor.X, daw.midi.Seq, daw.wl.Wl } {
+        provide { ui.WindowHost, daw.pw.Client, daw.crew.Sys, daw.vst3.Sys, daw.editor.X, daw.midi.Seq, daw.wl.Wl, daw.port.Host } {
             let keys = daw.wl.prepare()
             let bell = daw.midi.Bell.new()
             defer bell.close()
+            let pbell = daw.port.Bell.new()
+            defer pbell.close()
+            let port_path = if ours { daw.port.socket_path() ?? "" } else { "" }
             scope {
                 // A thread can borrow a channel, but not all of them at once.
                 let asks: view std.sync.Channel<daw.host.Ask> = w.asks
@@ -257,7 +262,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
                 let jobs: view std.sync.Channel<daw.files.Job> = w.jobs
                 let picks: view std.sync.Channel<daw.files.Pick> = w.picks
                 let news: view std.sync.Channel<daw.files.News> = w.news
+                let pcalls: view std.sync.Channel<daw.port.Call> = w.calls
+                let panswers: view std.sync.Channel<daw.port.Answer> = w.answers
                 let plugins = fork { daw.host.run(asks, told, loans) }
+                let port = fork { daw.port.run(port_path, pcalls, panswers, pbell) }
                 let files = fork { daw.files.run(jobs, news) }
                 let dialogs = fork { daw.files.dialogs(picks, news, kde) }
                 let exports = fork { daw.export.run(orders, news, asks, loans, hands) }
@@ -271,6 +279,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
                 }
                 f.close(r, w)
                 bell.ring()
+                pbell.ring()
                 let _ = w.picks.send(.Quit)
                 let _ = w.orders.send(.Quit)
                 let _ = w.jobs.send(.Quit)
@@ -281,6 +290,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
                 let _ = w.asks.send(.Quit)
                 plugins.join_ok()
                 keyboards.join_ok()
+                port.join_ok()
                 code
             }
         }

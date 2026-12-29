@@ -70,17 +70,20 @@ pub linear struct Wires {
     jobs: std.sync.Channel<Job>
     picks: std.sync.Channel<Pick>
     news: std.sync.Channel<News>
+    calls: std.sync.Channel<daw.port.Call>
+    answers: std.sync.Channel<daw.port.Answer>
 }
 
 pub fn Wires.new() -> Wires {
     Wires {
         asks: std.sync.Channel.unbounded<daw.host.Ask>(), told: std.sync.Channel.unbounded<daw.host.Told>(), loans: std.sync.Channel.unbounded<daw.host.Loan>()
         orders: std.sync.Channel.unbounded<daw.export.Order>(), jobs: std.sync.Channel.unbounded<Job>(), picks: std.sync.Channel.unbounded<Pick>(), news: std.sync.Channel.unbounded<News>()
+        calls: std.sync.Channel.unbounded<daw.port.Call>(), answers: std.sync.Channel.unbounded<daw.port.Answer>()
     }
 }
 
 pub fn Wires.release(move w: Wires) {
-    let Wires { asks, told, loans, orders, jobs, picks, news } = move w
+    let Wires { asks, told, loans, orders, jobs, picks, news, calls, answers } = move w
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move told)
     std.sync.Channel.release(move loans)
@@ -88,6 +91,8 @@ pub fn Wires.release(move w: Wires) {
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move picks)
     std.sync.Channel.release(move news)
+    std.sync.Channel.release(move calls)
+    std.sync.Channel.release(move answers)
 }
 
 // The threads.
@@ -459,7 +464,24 @@ pub fn step(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, link: std.
     if (f.changed || k.touched()) && now - f.copied_at >= EVERY && !f.saving && f.coming is .None { f.copy = true }
     f.gather(mut r, mut k, now, w)
     f.turn(mut r, mut k, link, w)
+    f.attend_calls(mut r, w)
     !f.leaving
+}
+
+/// Does one of the things another program asks for, if there is any. While the user has the mouse on
+/// something, is typing, or another song is coming, it waits.
+fn Files.attend_calls(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
+    if f.coming is .Some(_) || f.box != 0 || r.swap is .Some(_) || !r.at_rest() { return }
+    match move w.calls.try_recv() {
+        .Ok(call) => {
+            // Whoever asked was already told that it was not done.
+            if std.perf.now_ns() >= call.until { return }
+            let (ok, text) = daw.tools.run(mut r, call.tool, call.args)
+            let _ = w.answers.send(daw.port.Answer { id: call.id, ok, text })
+            f.show = true
+        }
+        .Err(_) => {}
+    }
 }
 
 /// Takes down that the song has changed.

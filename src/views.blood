@@ -130,6 +130,9 @@ fn Roll.free(r: Roll) -> bool { r.held is .None && r.menu is .None && r.ask is .
 /// The mouse is busy with something.
 pub fn Roll.busy(r: Roll) -> bool { r.held is .Some(_) || r.edit is .Some(_) || r.grab is .Some(_) || r.hold is .Some(_) }
 
+/// Nothing is half done, so a program can change the song.
+pub fn Roll.at_rest(r: Roll) -> bool { !r.busy() && r.knob is .None && r.typing is .None && r.menu is .None && r.ask is .None && r.browser.carry is .None }
+
 pub fn Roll.show(mut r: Roll, view: View) {
     if r.busy() { return }
     r.view = view

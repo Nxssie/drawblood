@@ -14,6 +14,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - Scales: new and moved notes land on the one you choose, and one click can draw a whole chord.
 - Swing, and a key that makes notes a little less exact.
 - A mixer with volume, pan, reverb, delay, distortion, and tracks that give way to the kick.
+- An AI can write in the open song through MCP, if you set it up. Every change can be undone.
 - Songs are `.vein` files: plain text that you can read and compare.
 - A browser with instruments, presets, plugins and samples to drag onto a track.
 - MIDI keyboards, or the computer's own, to play and to record. Metronome and quantise.
@@ -81,6 +82,20 @@ VST3 plugins are looked for in `~/.vst3`, `/usr/lib/vst3` and `/usr/local/lib/vs
 Windows instruments work through [yabridge](https://github.com/robbert-vdh/yabridge) and Wine: after
 `yabridgectl add FOLDER` and `yabridgectl sync` they are in the list with the others. Tried with Dexed,
 and only its sound, not its window.
+
+### With an AI
+
+An assistant that speaks MCP can work on the song that is open: look at it, write and erase notes, add
+tracks, and change instruments, the mix, the tempo and the scale. For Claude Code:
+
+```sh
+claude mcp add drawblood -- /path/to/drawblood mcp
+```
+
+For others, the command is `drawblood mcp`. Each change shows at the bottom of the window and is one
+Ctrl+Z. It waits while you are dragging or typing. drawblood gives it no way to open, save or read
+files, and sends nothing anywhere: what the assistant reads of your song goes where the assistant does.
+With several windows open, it works on the last one opened.
 
 On the piano roll, click to draw a note, drag it to move it, drag its end to stretch it and right
 click to erase it.

@@ -1,0 +1,72 @@
+/// `drawblood mcp`: an MCP server on stdio that forwards tool calls to the open drawblood window.
+namespace daw.mcp
+
+const INSTRUCTIONS: str = "Times are in beats (quarter notes) from the start of the song, 4 to a bar; pitches are MIDI numbers, 60 is middle C (C3)."
+
+/// Every socket in the runtime folder, newest first. Missing or broken folders just mean none.
+priv fn sockets() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = daw.port.folder() else { return [] }
+    let all = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return [] }
+    let found: Vec<(i64, str)> = []
+    for e in all {
+        if !std.text.ends_with(e.name, ".sock") { continue }
+        let path = "$dir/${e.name}"
+        let at = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => continue }
+        found.push((at, path))
+    }
+    found.sort_by_key { p => p.0 }
+    let out: Vec<str> = []
+    let n = found.len()
+    for i in 0..n {
+        let p = found[n - 1 - i]
+        out.push(p.1.clone())
+    }
+    out
+}
+
+/// Does one tool call against the open window. Connects anew every time.
+priv fn answer(call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Env, std.sys.Fs, daw.port.Port } {
+    for path in sockets() {
+        match move daw.port.ask(path, call.name, call.arguments_raw) {
+            .NoServer => continue,
+            .Failed { why } => return mcp.Tool.Result.error(why),
+            .Answered { ok, text } => return if ok { mcp.Tool.Result.text(text) } else { mcp.Tool.Result.error(text) },
+        }
+    }
+    mcp.Tool.Result.error("drawblood is not open. Open it and try again.")
+}
+
+/// Serves the tools over stdio until the client goes away or the pipe breaks.
+pub fn serve() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, daw.port.Port } {
+    try {
+        let tools: Vec<mcp.Tool> = []
+        for t in daw.tools.list() {
+            let schema = mcp.Schema.parse(t.schema)?
+            tools.push(mcp.Tool.new(t.name.clone(), t.about.clone(), schema))
+        }
+        let catalog = mcp.Catalog.new(tools: move tools)?
+        let config = mcp.Session.Config.new("drawblood", daw.VERSION.clone())
+        config.instructions = .Some(INSTRUCTIONS)
+        let session = mcp.Session.new(move config, move catalog)?
+        let runner = mcp.stdio.Runner.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool(call) => {
+                    let out = answer(call)
+                    let _ = session.reply_tool(call.id, move out)
+                }
+                _ => ()
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => {
+            std.sys.Stdio.eprintln("drawblood mcp: $message")
+            1
+        }
+        mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln("drawblood mcp: $message")
+            1
+        }
+    }
+}
