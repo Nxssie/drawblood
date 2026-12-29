@@ -83,6 +83,15 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - PipeWire lee la tabla de eventos hasta que se destruye el stream, también si no pudo conectar (`errdefer keep(events)`).
 - El banco dice cuándo fue cada frame lento (`slow:`).
 
+## La 0.2.0 (en curso, rama `v0.2`)
+
+- `src/tune.blood`: escala, acordes, humanizar y los botones sobre las notas. Solo se ajustan a la escala las notas nuevas o que cambian de altura; las escritas no se tocan solas y Alt la ignora. El kit de batería no tiene escala. El acorde elegido no se guarda en la canción.
+- El swing (`Swing` en `src/song.blood`) no cambia las notas, solo cuándo suenan. Lo que mire cuándo suena una nota tiene que pasar por `Swing.at`; lo que se graba, por `Swing.undo`. En el MIDI exportado va aplicado.
+- `src/grit.blood`: distorsión por pista, al final de `Part.perform`. `src/duck.blood`: una pista cede cuando toca otra (`Roll.key`; si no, los bombos del primer kit). Sigue las notas, no el sonido: funciona aunque esa pista esté en silencio.
+- `.vein` 4 solo si se usa algo nuevo; si no, se escribe la 3, que abre la 0.1.
+- `src/tools.blood`: lo que otro programa puede hacer con la canción. Se comprueba todo antes de cambiar nada, y cada cambio es un paso de deshacer. `src/remix.blood` guarda la mezcla y el instrumento para eso; los mandos que mueve el usuario siguen fuera de deshacer.
+- `yabridge` 5.1.1 con Wine 11.23 funciona sin cambios: Dexed para Windows suena. Su ventana, sin probar.
+
 ## Entorno (2026-12-28)
 
 - Blood 0.0.26, Clang 23.1.7, PipeWire 1.6.12 con cabeceras de desarrollo.
