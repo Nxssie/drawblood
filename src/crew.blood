@@ -24,9 +24,11 @@ pub shareable extern service Sys {
     fn get_env(at: u64) -> i32 = "fegetenv"
     fn set_env(at: u64) -> i32 = "fesetenv"
     /// PipeWire's threads: its realtime module knows how to ask for the priority.
-    fn create(props: u64, start: std.ffi.CFn<fn(u64) -> u64>, data: u64) -> u64 = "pw_thread_utils_create"
-    fn join(thread: u64, out: u64) -> i32 = "pw_thread_utils_join"
-    fn acquire_rt(thread: u64, priority: i32) -> i32 = "pw_thread_utils_acquire_rt"
+    /// They are reached through its table: before 1.4 it did not export a function for each.
+    fn makers() -> u64 = "pw_thread_utils_get"
+    @indirect fn create(f: u64, this: u64, props: u64, start: std.ffi.CFn<fn(u64) -> u64>, data: u64) -> u64
+    @indirect fn join(f: u64, this: u64, thread: u64, out: u64) -> i32
+    @indirect fn acquire_rt(f: u64, this: u64, thread: u64, priority: i32) -> i32
     @c_symbol("daw_crew_work") fn on_work() -> std.ffi.CFn<fn(u64) -> u64>
 }
 
@@ -157,12 +159,28 @@ priv fn release(move s: std.sync.Shared<State>) {
 }
 
 /// The workers, as the thread that opened them sees them.
+/// How PipeWire makes threads: the functions of its `spa_thread_utils`, and what they work on.
+@derive(Copy)
+struct Makers { this: u64 = 0, create: u64 = 0, join: u64 = 0, acquire_rt: u64 = 0 }
+
+fn Makers.find() -> Makers needs { Sys, std.Unsafe } {
+    let at = Sys.makers()
+    if at == 0 { return Makers {} }
+    // A `spa_interface`: its type, its version, its table of functions and their first argument.
+    let table = std.ffi.MutPtr.from_raw<u64>(at + 16).read()
+    if table == 0 { return Makers {} }
+    // The table starts with its version; the third function is not needed.
+    let f = std.ffi.MutPtr.from_raw<u64>(table)
+    Makers { this: std.ffi.MutPtr.from_raw<u64>(at + 24).read(), create: f.read_at(1), join: f.read_at(2), acquire_rt: f.read_at(4) }
+}
+
 pub linear struct Crew {
     priv state: std.sync.Shared<State>
     /// One for each worker there can be, and the last for the realtime thread.
     priv blocks: u64
     priv most: u64
     priv threads: Vec<u64>
+    priv makers: Makers = Makers {}
     /// How many got a realtime priority. The others still work, at a normal one.
     realtime: u64 = 0
 }
@@ -190,7 +208,9 @@ pub fn Crew.open(hands: u64) -> Crew needs { Sys } {
 /// Starts the workers, or as many as it can. PipeWire only gives realtime threads once it has a
 /// stream. The others are for what nobody is waiting to hear.
 pub fn Crew.start(mut c: Crew, realtime: bool = true) needs { Sys, std.Unsafe } {
-    for i in 0..c.most {
+    c.makers = Makers.find()
+    let m = c.makers
+    for i in 0..if m.create != 0 && m.join != 0 { c.most } else { 0 } {
         let block = c.blocks + i * BLOCK
         // The attribute only has to last until the lock is made: it borrows the space of `ENV`.
         let _ = Sys.attr_init(block + ENV)
@@ -203,13 +223,13 @@ pub fn Crew.start(mut c: Crew, realtime: bool = true) needs { Sys, std.Unsafe } 
                 break
             }
         }
-        let thread = Sys.create(0, Sys.on_work(), hand)
+        let thread = Sys.create(m.create, m.this, 0, Sys.on_work(), hand)
         if thread == 0 {
             if std.hot.try_box_into_inner<Hand>(hand) is .Some(h) { drop_hand(move h) }
             break
         }
         c.threads.push(thread)
-        if realtime && (Sys.acquire_rt(thread, -1) >= 0 || hurry_up(thread)) { c.realtime += 1 }
+        if realtime && (m.acquire_rt != 0 && Sys.acquire_rt(m.acquire_rt, m.this, thread, -1) >= 0 || hurry_up(thread)) { c.realtime += 1 }
     }
     let n = c.threads.len()
     c.state.with() { s => s.hands.store(n, .Release) }
@@ -230,10 +250,10 @@ pub fn Lead.drop(move l: Lead) {
 
 /// Waits for the workers to leave and frees what they used.
 pub fn Crew.close(move c: Crew) needs { Sys } {
-    let Crew { state, blocks, threads, .. } = move c
+    let Crew { state, blocks, threads, makers, .. } = move c
     state.with() { s => s.quit.store(1, .Release) }
     for i in 0..threads.len() { let _ = Sys.sem_post(blocks + i * BLOCK) }
-    for t in threads { let _ = Sys.join(t, 0) }
+    for t in threads { let _ = Sys.join(makers.join, makers.this, t, 0) }
     Sys.free(blocks)
     release(move state)
 }
