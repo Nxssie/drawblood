@@ -1,0 +1,13 @@
+/// What an AI program can ask the song.
+namespace daw.tools
+
+/// One tool: its name, what it does, and the JSON Schema of its arguments.
+pub struct Tool {
+    pub name: str
+    pub about: str
+    pub schema: str
+}
+
+pub fn list() -> Vec<Tool> {
+    [Tool { name: "get_song", about: "Reads the song: tracks, clips and notes.", schema: "{\"type\":\"object\"}" }]
+}

@@ -7,6 +7,8 @@ Package {
         Dep { name: "audio", source: .Blood, caps: [.Fs] }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
     ]
     ffi: Ffi {
         symbols: ["pw_*", "daw_*", "malloc", "free", "calloc", "realloc", "memcpy", "dlopen", "dlsym", "X*", "poll", "@indirect", "snd_*", "eventfd", "eventfd_write", "close", "wl_*", "setenv", "unsetenv", "getenv", "sem_*", "pthread_*", "fegetenv", "fesetenv"]

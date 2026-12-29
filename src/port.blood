@@ -1,0 +1,444 @@
+/// The window's side of the socket that `drawblood mcp` talks to: one JSON object per line, one
+/// call at a time from the client to the window. The socket lives in `$XDG_RUNTIME_DIR/drawblood`.
+namespace daw.port
+
+/// What wakes the port thread up to end.
+@derive(Copy)
+pub struct Bell { priv fd: i32 }
+
+@repr(C) @derive(Copy)
+pub struct PollFd { fd: i32, events: i16 = 1, revents: i16 = 0 }
+
+pub shareable extern service PortSys {
+    fn eventfd(start: u32, flags: i32) -> i32 = "eventfd"
+    fn ring(fd: i32, n: u64) -> i32 = "eventfd_write"
+    fn shut(fd: i32) -> i32 = "close"
+    fn poll(@ptr mut fds: [PollFd], n: u64, ms: i32) -> i32 = "poll"
+}
+
+/// `EFD_NONBLOCK | EFD_CLOEXEC`
+const EFD_FLAGS: i32 = 526336
+const MAX_LINE: u64 = 4 * 1024 * 1024
+const MAX_OUT: u64 = 16 * 1024 * 1024
+const MAX_CLIENTS: u64 = 64
+const CALL_TIMEOUT_NS: u64 = 30_000_000_000
+const CLIENT_TIMEOUT_NS: u64 = 35_000_000_000
+const BELL_SLICE_NS: u64 = 100_000_000
+const POLLIN: i16 = 1
+const POLLOUT: i16 = 4
+const POLLERR: i16 = 8
+const POLLHUP: i16 = 16
+
+pub fn Bell.new() -> Bell needs { PortSys } { Bell { fd: PortSys.eventfd(0, EFD_FLAGS) } }
+pub fn Bell.ring(b: Bell) needs { PortSys } { let _ = PortSys.ring(b.fd, 1) }
+pub fn Bell.close(b: Bell) needs { PortSys } { let _ = PortSys.shut(b.fd) }
+
+priv fn Bell.rung(b: Bell) -> bool needs { PortSys } {
+    let fds: Vec<PollFd> = [PollFd { fd: b.fd, events: POLLIN, revents: 0 }]
+    let count = fds.len()
+    let ready = PortSys.poll(mut fds, count, 0)
+    ready > 0 && fds[0].revents != 0
+}
+
+/// One call from the client to the window. `args` is the raw JSON object string the client sent.
+pub struct Call {
+    pub id: u64
+    pub tool: str
+    pub args: str
+}
+
+/// What the window answers. `id` matches the `Call` it answers, so a late answer never goes to
+/// the next call.
+pub struct Answer {
+    pub id: u64
+    pub ok: bool
+    pub text: str
+}
+
+/// What the client sees when it asks the newest socket.
+pub enum Reply {
+    /// No live drawblood accepted the connection.
+    NoServer
+    /// The connection was made, but the exchange failed.
+    Failed { why: str }
+    Answered { ok: bool, text: str }
+}
+
+/// The folder the socket lives in, or nothing when there is no runtime folder.
+pub fn folder() -> Option<str> needs { std.sys.Env } {
+    let .Some(base) = std.sys.Env.var("XDG_RUNTIME_DIR") else { return .None }
+    if base.is_empty() { return .None }
+    .Some("$base/drawblood")
+}
+
+/// The socket path of this process, or nothing when there is no runtime folder.
+pub fn socket_path() -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let .Some(dir) = folder() else { return .None }
+    .Some("$dir/${std.sys.Process.pid()}.sock")
+}
+
+@derive(std.Json)
+priv struct Request {
+    tool: str
+    args: str
+}
+
+@derive(std.Json)
+priv struct WireAnswer {
+    ok: bool
+    text: str
+}
+
+/// Reading one line from a client's buffer.
+priv enum Taken {
+    Line { text: str }
+    /// The line is there, but it is not UTF-8. It has been taken out of the buffer.
+    Bad { why: str }
+    /// The line is longer than 4 MiB; the connection must close.
+    TooLong
+    NeedMore
+}
+
+/// Takes the next line out of `buf`, if there is one. The newline is consumed; an optional `\r`
+/// just before it is dropped.
+priv fn take_line(mut buf: Vec<u8>) -> Taken {
+    let bytes = buf.view_of()
+    let nl = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+    if nl == bytes.len() {
+        if buf.len() > MAX_LINE { return .TooLong }
+        return .NeedMore
+    }
+    let end = nl
+    if end > 0 && bytes[end - 1] == '\r' { end -= 1 }
+    if end > MAX_LINE { return .TooLong }
+    let taken = try { .Line { text: buf.to_str_range(0, end)? } } catch {
+        std.Malformed { .. } => .Bad { why: "the line is not text" }
+    }
+    buf.drop_front(nl + 1)
+    taken
+}
+
+priv enum Parsed {
+    Ask { tool: str, args: str }
+    Bad { why: str }
+}
+
+/// Checks one request line. `args` must be a JSON object.
+priv fn parse_request(text: str) -> Parsed {
+    let req = try { std.json.decode<Request>(text)? } catch { std.json.Bad { .. } => return .Bad { why: "not a JSON request" } }
+    if req.tool.is_empty() { return .Bad { why: "the tool is missing" } }
+    let args = try { std.json.Value.parse(req.args)? } catch { std.json.Bad { .. } => return .Bad { why: "args is not a JSON object" } }
+    if !args.is_object() { return .Bad { why: "args is not a JSON object" } }
+    .Ask { tool: req.tool, args: req.args }
+}
+
+priv fn encode_reply(ok: bool, text: str) -> str { std.json.encode(WireAnswer { ok, text: text.clone() }) }
+
+priv fn again(e: std.os.Errno) -> bool {
+    let name = e.name()
+    name == "EAGAIN" || name == "EWOULDBLOCK"
+}
+
+/// Sends once on a non-blocking socket. `-1` means try again later; `-2` means the peer is gone.
+priv fn sock_send(raw: i32, bytes: [u8]) -> i64 needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    let sent: i64 = try { std.os.send(fd, bytes)?.to_i64() } catch {
+        e => if again(e) { -1 } else { -2 }
+    }
+    let _ = std.os.into_raw(move fd)
+    sent
+}
+
+/// Reads once from a non-blocking socket. `-1` means try again later; `-2` means it failed.
+priv fn sock_recv(raw: i32, mut buf: [u8]) -> i64 needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    let got: i64 = try { std.os.recv(fd, mut buf)?.to_i64() } catch {
+        e => if again(e) { -1 } else { -2 }
+    }
+    let _ = std.os.into_raw(move fd)
+    got
+}
+
+/// Waits until `raw` is ready for `events`, or `deadline` passes.
+priv fn wait_fd(raw: i32, events: i16, deadline: u64) -> bool needs { std.os.Libc, PortSys } {
+    let now = std.perf.now_ns()
+    if now >= deadline { return false }
+    let left = deadline - now
+    let ms = ((left + 999_999) / 1_000_000).to_i32()
+    let fds: Vec<PollFd> = [PollFd { fd: raw, events, revents: 0 }]
+    let count = fds.len()
+    let ready = PortSys.poll(mut fds, count, ms)
+    ready > 0 && fds[0].revents != 0
+}
+
+priv fn request_line(tool: str, args: str) -> str {
+    let body = std.json.encode(Request { tool: tool.clone(), args: args.clone() })
+    "$body\n"
+}
+
+/// Sends one request on `raw` and waits for its answer line.
+priv fn client_exchange(raw: i32, request: str, deadline: u64) -> Reply needs { std.os.Libc, PortSys } {
+    let out: Vec<u8> = []
+    out.push_str(request)
+    let at: u64 = 0
+    while at < out.len() {
+        let sent = sock_send(raw, out.view_range(at, out.len()))
+        if sent > 0 {
+            at += sent.to_u64()
+            continue
+        }
+        if sent == -1 {
+            if !wait_fd(raw, POLLOUT, deadline) { return .Failed { why: "drawblood did not answer in time" } }
+            continue
+        }
+        return .Failed { why: "drawblood closed the connection" }
+    }
+    let inbuf: Vec<u8> = []
+    let pool: [u8; 4096] = [0u8; 4096]
+    loop {
+        match move take_line(mut inbuf) {
+            .NeedMore => {
+                let got = sock_recv(raw, mut pool)
+                if got > 0 {
+                    for i in 0..got.to_u64() { inbuf.push(pool[i]) }
+                    continue
+                }
+                if got == -1 {
+                    if !wait_fd(raw, POLLIN, deadline) { return .Failed { why: "drawblood did not answer in time" } }
+                    continue
+                }
+                return .Failed { why: "drawblood closed the connection" }
+            }
+            .TooLong => return .Failed { why: "drawblood's answer is too large" },
+            .Bad { why } => return .Failed { why },
+            .Line { text } => {
+                let answer = try { std.json.decode<WireAnswer>(text)? } catch {
+                    std.json.Bad { .. } => return .Failed { why: "drawblood sent an answer that is not JSON" }
+                }
+                return .Answered { ok: answer.ok, text: answer.text }
+            }
+        }
+    }
+}
+
+/// One client of the socket.
+priv struct Client {
+    fd: i32
+    inbuf: Vec<u8> = []
+    outbuf: Vec<u8> = []
+    dead: bool = false
+}
+
+/// Tries to send what is waiting for this client. A closed peer only drops this client.
+priv fn flush_client(mut c: Client) needs { std.os.Libc } {
+    loop {
+        if c.outbuf.is_empty() { return }
+        let sent = sock_send(c.fd, c.outbuf.view_of())
+        if sent > 0 {
+            c.outbuf.drop_front(sent.to_u64())
+            continue
+        }
+        if sent == -1 { return }
+        c.dead = true
+        return
+    }
+}
+
+priv fn queue_reply(mut c: Client, ok: bool, text: str) {
+    c.outbuf.push_str(encode_reply(ok, text))
+    c.outbuf.push_byte('\n')
+}
+
+/// Waits for the window's answer to call `id`. A late answer with another id is discarded.
+priv fn wait_answer(calls: std.sync.Channel<Call>, answers: std.sync.Channel<Answer>, id: u64, tool: str, args: str, bell: Bell) -> Answer needs { PortSys } {
+    let sent = calls.send(Call { id, tool: tool.clone(), args: args.clone() })
+    if sent is .Err(_) {
+        return Answer { id, ok: false, text: "the window is not taking calls" }
+    }
+    let deadline = std.perf.now_ns() + CALL_TIMEOUT_NS
+    loop {
+        let now = std.perf.now_ns()
+        if now >= deadline { return Answer { id, ok: false, text: "drawblood did not answer in time" } }
+        let left = deadline - now
+        let slice = if left < BELL_SLICE_NS { left } else { BELL_SLICE_NS }
+        match move answers.recv_timeout(slice) {
+            .Ok(a) => if a.id == id { return Answer { id: a.id, ok: a.ok, text: a.text.clone() } },
+            .Err(std.sync.RecvTimeoutError.Timeout) => {
+                if bell.rung() { return Answer { id, ok: false, text: "drawblood is closing" } }
+            }
+            .Err(std.sync.RecvTimeoutError.Closed) => return Answer { id, ok: false, text: "the window is not taking calls" },
+        }
+    }
+}
+
+/// Answers the complete lines in `c.inbuf`, one at a time. Returns false when the connection must go.
+priv fn serve_lines(mut c: Client, calls: std.sync.Channel<Call>, answers: std.sync.Channel<Answer>, mut next_id: u64, bell: Bell) -> bool needs { std.os.Libc, PortSys } {
+    loop {
+        match move take_line(mut c.inbuf) {
+            .NeedMore => return !c.dead,
+            .TooLong => return false,
+            .Bad { why } => {
+                queue_reply(mut c, false, why)
+                flush_client(mut c)
+                if c.dead { return false }
+                if c.outbuf.len() > MAX_OUT { return false }
+            }
+            .Line { text } => {
+                match move parse_request(text) {
+                    .Bad { why } => queue_reply(mut c, false, why),
+                    .Ask { tool, args } => {
+                        let id = next_id
+                        next_id += 1
+                        let answer = wait_answer(calls, answers, id, tool, args, bell)
+                        queue_reply(mut c, answer.ok, answer.text)
+                    }
+                }
+                flush_client(mut c)
+                if c.dead { return false }
+                if c.outbuf.len() > MAX_OUT { return false }
+            }
+        }
+    }
+}
+
+// The window's socket server.
+
+priv fn parent(path: str) -> str { daw.vein.folder(path) }
+
+/// The folder of the sockets, with mode 0700. Anything else there of ours stays untouched.
+priv fn prepare_folder(dir: str) -> bool needs { std.os.Libc } {
+    let made = try { std.os.mkdir(dir, 0o700)?; true } catch { std.os.Errno { .. } => false }
+    if made { return true }
+    let fd = try { std.os.open(dir, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)? } catch { std.os.Errno { .. } => return false }
+    let ok = try { std.os.fchmod(fd.borrow().raw_fd(), 0o700)?; true } catch { std.os.Errno { .. } => false }
+    std.os.close_quiet(move fd)
+    ok
+}
+
+/// Like `daw.files.alive`: a process that is a drawblood.
+priv fn alive(pid: u32) -> bool needs { std.sys.Fs } {
+    try { std.text.starts_with(std.sys.Fs.read_text("/proc/$pid/comm")?, "drawblood") } catch {
+        std.sys.IoError { .. } => false
+        std.Malformed { .. } => false
+    }
+}
+
+/// Removes sockets left by drawblood processes that are gone.
+priv fn clean_stale(dir: str) needs { std.sys.Fs, std.os.Libc } {
+    let all = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for e in all {
+        if !std.text.ends_with(e.name, ".sock") { continue }
+        let stem = e.name[0..e.name.len() - 5]
+        let pid = try { std.num.parse_u32(stem)? } catch {
+            std.Malformed { .. } => continue
+            std.Overflow { .. } => continue
+        }
+        if alive(pid) { continue }
+        std.os.unlink_quiet("$dir/${e.name}")
+    }
+}
+
+/// Accepts one connection, or -1. The accepted socket is non-blocking.
+priv fn accept_one(listener: std.os.Fd) -> i32 needs { std.os.Libc } {
+    let fd = try { std.os.accept_nonblocking(listener)? } catch { std.os.Errno { .. } => return -1 }
+    std.os.into_raw(move fd)
+}
+
+/// The server's loop. It sleeps in `poll()` with no timeout while idle and leaves when `bell` rings.
+pub service Port {
+    fn ask(path: str, tool: str, args: str) -> Reply
+    fn run(path: str, calls: std.sync.Channel<Call>, answers: std.sync.Channel<Answer>, bell: Bell)
+}
+
+pub layer Port.Live: Port needs { std.os.Libc, std.sys.Fs, PortSys } {
+    fn ask(path: str, tool: str, args: str) -> Reply {
+        let fd = try { std.os.unix_connect(path)? } catch { std.os.Errno { .. } => return .NoServer }
+        let raw = std.os.into_raw(move fd)
+        let ready = try { std.os.fcntl_nonblocking(raw, true)?; true } catch { std.os.Errno { .. } => false }
+        let result = if ready {
+            client_exchange(raw, request_line(tool, args), std.perf.now_ns() + CLIENT_TIMEOUT_NS)
+        } else {
+            Reply.Failed { why: "the connection to drawblood could not be set up" }
+        }
+        let _ = PortSys.shut(raw)
+        result
+    }
+
+    fn run(path: str, calls: std.sync.Channel<Call>, answers: std.sync.Channel<Answer>, bell: Bell) {
+        if path.is_empty() || bell.fd < 0 { return }
+        let dir = parent(path)
+        if !prepare_folder(dir) { return }
+        clean_stale(dir)
+        let listener = try { std.os.unix_listen_with_mode(path, 32, 0o600)? } catch { std.os.Errno { .. } => return }
+        defer std.os.close_quiet(move listener)
+        defer std.os.unlink_quiet(path)
+        let nonblocking = try { std.os.set_nonblocking(listener)?; true } catch { std.os.Errno { .. } => false }
+        if !nonblocking { return }
+        let clients: Vec<Client> = []
+        let pool: [u8; 4096] = [0u8; 4096]
+        let next_id: u64 = 1
+        loop {
+            let fds: Vec<PollFd> = [
+                PollFd { fd: bell.fd, events: POLLIN, revents: 0 },
+                PollFd { fd: listener.borrow().raw_fd(), events: POLLIN, revents: 0 },
+            ]
+            for c in clients {
+                let events: i16 = if c.outbuf.is_empty() { POLLIN } else { POLLIN | POLLOUT }
+                fds.push(PollFd { fd: c.fd, events, revents: 0 })
+            }
+            let count = fds.len()
+            let ready = PortSys.poll(mut fds, count, -1)
+            if ready <= 0 { continue }
+            if fds[0].revents != 0 { break }
+            let before = clients.len()
+            if fds[1].revents != 0 {
+                let raw = accept_one(listener)
+                if raw >= 0 {
+                    if clients.len() >= MAX_CLIENTS { let _ = PortSys.shut(raw) }
+                    else { clients.push(Client { fd: raw }) }
+                }
+            }
+            for i in 0..before {
+                let rev = fds[2 + i].revents
+                if rev == 0 { continue }
+                if rev & (POLLIN | POLLHUP | POLLERR) != 0 {
+                    let got = sock_recv(clients[i].fd, mut pool)
+                    if got > 0 {
+                        for k in 0..got.to_u64() { clients[i].inbuf.push(pool[k]) }
+                        if !serve_lines(mut clients[i], calls, answers, mut next_id, bell) {
+                            clients[i].dead = true
+                        }
+                    } else if got != -1 {
+                        clients[i].dead = true
+                    }
+                }
+                if !clients[i].dead && !clients[i].outbuf.is_empty() {
+                    flush_client(mut clients[i])
+                }
+            }
+            let n = clients.len()
+            while n > 0 {
+                n -= 1
+                if clients[n].dead {
+                    let raw = clients[n].fd
+                    let _ = PortSys.shut(raw)
+                    let _ = clients.try_remove(n)
+                }
+            }
+        }
+        for c in clients { let _ = PortSys.shut(c.fd) }
+    }
+}
+
+pub bundle Host = { std.os.Libc, PortSys, Port.Live }
+
+/// The window's port thread. It makes the socket at `path`, answers calls and removes the socket
+/// on the way out.
+pub fn run(path: str, calls: std.sync.Channel<Call>, answers: std.sync.Channel<Answer>, bell: Bell) needs { Port } {
+    Port.run(path, calls, answers, bell)
+}
+
+/// Sends one call to the drawblood whose socket is at `path`.
+pub fn ask(path: str, tool: str, args: str) -> Reply needs { Port } {
+    Port.ask(path, tool, args)
+}

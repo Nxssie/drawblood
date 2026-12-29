@@ -1,0 +1,171 @@
+/// The port's line protocol, and one exchange over a real socket in a temporary folder.
+namespace daw.port
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(s)
+    out
+}
+
+/// Asks until the server is listening. There is no sleep: the server thread runs on its own and
+/// the connect fails fast until its socket is there.
+priv fn ask_open(path: str, tool: str, args: str) -> Reply needs { Port } {
+    let tries: u64 = 0
+    while tries < 2_000_000 {
+        match move ask(path, tool, args) {
+            .NoServer => tries += 1,
+            other => return other,
+        }
+    }
+    .NoServer
+}
+
+test "port: lines split across reads, two in one read, and a CR before the line end" {
+    let buf = bytes_of("one\ntwo\npart")
+    match move take_line(mut buf) {
+        .Line { text } => assert text == "one"
+        _ => assert false
+    }
+    match move take_line(mut buf) {
+        .Line { text } => assert text == "two"
+        _ => assert false
+    }
+    match move take_line(mut buf) {
+        .NeedMore => assert buf.len() == 4
+        _ => assert false
+    }
+    buf.push_str("ial\r\n")
+    match move take_line(mut buf) {
+        .Line { text } => assert text == "partial"
+        _ => assert false
+    }
+    assert buf.is_empty()
+    // An empty line is a line; the server answers it as malformed.
+    let empty = bytes_of("\n")
+    match move take_line(mut empty) {
+        .Line { text } => assert text == ""
+        _ => assert false
+    }
+    // A line that is not UTF-8 is taken out and reported.
+    let bad: Vec<u8> = []
+    bad.push_byte(0xff)
+    bad.push_byte('\n')
+    match move take_line(mut bad) {
+        .Bad { why } => assert why != ""
+        _ => assert false
+    }
+    assert bad.is_empty()
+}
+
+test "port: a line over 4 MiB is too long" {
+    let buf = bytes_of(std.text.repeat("a", MAX_LINE))
+    match move take_line(mut buf) {
+        .NeedMore => assert buf.len() == MAX_LINE
+        _ => assert false
+    }
+    buf.push_byte('x')
+    match move take_line(mut buf) {
+        .TooLong => assert buf.len() == MAX_LINE + 1
+        _ => assert false
+    }
+    buf.push_byte('\n')
+    match move take_line(mut buf) {
+        .TooLong => assert buf.len() == MAX_LINE + 2
+        _ => assert false
+    }
+}
+
+test "port: malformed requests are refused and a good one is read" {
+    for bad in [
+        "",
+        "{",
+        "null",
+        "[]",
+        "{\"tool\":\"x\"}",
+        "{\"tool\":\"\",\"args\":\"{}\"}",
+        "{\"tool\":\"x\",\"args\":\"[]\"}",
+        "{\"tool\":\"x\",\"args\":\"nope\"}",
+        "{\"tool\":\"x\",\"args\":\"null\"}",
+    ] {
+        match move parse_request(bad) {
+            .Bad { why } => assert why != ""
+            .Ask { .. } => assert false
+        }
+    }
+    match move parse_request("{\"tool\":\"get_song\",\"args\":\"{\\\"a\\\":1}\"}") {
+        .Ask { tool, args } => {
+            assert tool == "get_song"
+            assert args == "{\"a\":1}"
+        }
+        .Bad { .. } => assert false
+    }
+}
+
+test "port: an answer stays on one line and survives a newline in its text" {
+    let line = encode_reply(false, "no\nway \"there\"")
+    assert !std.text.contains(line, "\n")
+    let back = std.json.decode<WireAnswer>(line)?
+    assert !back.ok && back.text == "no\nway \"there\""
+}
+
+test "port: a call goes over a real socket and its answer comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, daw.port.Host } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let path = "$dir/p.sock"
+        let stale = "$dir/999999.sock"
+        std.sys.Fs.write(stale, std.bytes.of_str(""))?
+        let calls = std.sync.Channel.unbounded<Call>()
+        let answers = std.sync.Channel.unbounded<Answer>()
+        defer std.sync.Channel.release(move calls)
+        defer std.sync.Channel.release(move answers)
+        let bell = Bell.new()
+        defer bell.close()
+        scope {
+            let scalls: view std.sync.Channel<Call> = calls
+            let sanswers: view std.sync.Channel<Answer> = answers
+            let server = fork { run(path.clone(), scalls, sanswers, bell) }
+            // First call: a late answer with the wrong id is dropped, the right one is delivered.
+            let first = fork { ask_open(path.clone(), "get_song", "{}") }
+            let one = match move calls.recv_timeout(2_000_000_000) {
+                .Ok(c) => c
+                .Err(_) => Call { id: 0, tool: "", args: "" }
+            }
+            assert one.id == 1 && one.tool == "get_song" && one.args == "{}"
+            // A socket left by a dead drawblood is gone; the live one is not.
+            assert !(std.sys.Fs.exists(stale) catch { std.sys.IoError { .. } => true })
+            assert std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+            let _ = answers.send(Answer { id: one.id + 99, ok: true, text: "wrong" })
+            let _ = answers.send(Answer { id: one.id, ok: true, text: "right" })
+            match move first.join_ok() {
+                .Answered { ok, text } => {
+                    assert ok
+                    assert text == "right"
+                }
+                _ => assert false
+            }
+
+            // Second call, on a new connection: the window says no.
+            let second = fork { ask_open(path.clone(), "get_song", "{\"track\":0}") }
+            let two = match move calls.recv_timeout(2_000_000_000) {
+                .Ok(c) => c
+                .Err(_) => Call { id: 0, tool: "", args: "" }
+            }
+            assert two.id == 2 && two.tool == "get_song" && two.args == "{\"track\":0}"
+            let _ = answers.send(Answer { id: two.id, ok: false, text: "not yet" })
+            match move second.join_ok() {
+                .Answered { ok, text } => {
+                    assert !ok
+                    assert text == "not yet"
+                }
+                _ => assert false
+            }
+
+            bell.ring()
+            server.join_ok()
+        }
+        // The window took its socket away on the way out.
+        assert !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true })
+    }
+}
