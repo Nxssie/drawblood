@@ -98,7 +98,7 @@ taken yet: how contributions will be licensed has to be settled first.
 
 ## Licence
 
-Copyright (C) 2026 Nxssie
+Copyright (C) 2026 Carlos Sánchez (Nxssie)
 
 drawblood is free software: you can redistribute it and/or modify it under the terms of the GNU
 General Public License as published by the Free Software Foundation, either version 3 of the License,
