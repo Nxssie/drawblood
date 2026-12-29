@@ -1,0 +1,254 @@
+/// The mouse on every control of the mixer and of the instrument, and the meters.
+namespace daw.roll
+
+const NO_MODS: ui.Mods = ui.Mods {}
+
+priv fn say(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+/// Presses at a point of a part, goes `dy` down in steps, and lets go.
+priv fn pull(mut r: Roll, a: Area, x: f32, y: f32, dy: f32, mods: ui.Mods) {
+    let top = r.place(a).y
+    say(mut r, .Press { x, y: y + top, mods })
+    for i in 1..=10u64 { say(mut r, .Point { x, y: y + top + dy * i.to_f32() / 10.0, mods }) }
+    say(mut r, .Release)
+}
+
+priv fn double(mut r: Roll, a: Area, x: f32, y: f32) {
+    for clicks in [1u32, 2] {
+        say(mut r, .Press { x, y: y + r.place(a).y, mods: NO_MODS, clicks })
+        say(mut r, .Release)
+    }
+}
+
+priv fn wheel(mut r: Roll, a: Area, x: f32, y: f32, dy: f32, mods: ui.Mods) { say(mut r, .Wheel { x, y: y + r.place(a).y, dx: 0.0, dy, mods }) }
+
+priv fn mixer(tracks: u64) -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Mixer }
+    for _ in 1..tracks { r.add_track() }
+    r.focus(0)
+    r.outbox = []
+    r.dirty = false
+    r
+}
+
+/// The middle of the place where a control of the mixer takes the mouse.
+priv fn find(r: Roll, a: Aim) -> (f32, f32) {
+    let p = r.place(.Mixer)
+    let (x0, x1, y0, y1) = (1.0e9f32, -1.0f32, 1.0e9f32, -1.0f32)
+    for i in 0..(p.w / 4.0).to_u64() {
+        for k in 0..(p.h / 4.0).to_u64() {
+            let (x, y) = (i.to_f32() * 4.0, k.to_f32() * 4.0)
+            if r.mixer_at(x, y) != (Mix.Turn { aim: a }) { continue }
+            x0 = std.num.min(x0, x)
+            x1 = std.num.max(x1, x)
+            y0 = std.num.min(y0, y)
+            y1 = std.num.max(y1, y)
+        }
+    }
+    assert x1 >= x0
+    ((x0 + x1) * 0.5, (y0 + y1) * 0.5)
+}
+
+test "every control of the mixer turns with a drag and the wheel, slowly with Shift, and a double click puts it back" {
+    let aims: Vec<Aim> = [.Level { track: 1 }, .Pan { track: 1 }, .Reverb { track: 1 }, .Delay { track: 1 }, .Master]
+    for i in 0..6u64 { aims.push(.Effect { index: i }) }
+    for a in aims {
+        let r = mixer(3)
+        let usual = r.aim_value(a)
+        // Somewhere it can go both ways.
+        r.set_aim(a, 400)
+        r.outbox = []
+        r.dirty = false
+        let (x, y) = find(r, a)
+        let start = r.aim_at(a)
+        // Pressing alone changes nothing.
+        pull(mut r, .Mixer, x, y, 0.0, NO_MODS)
+        assert r.aim_value(a) == 400 && r.outbox.len() <= 1
+        pull(mut r, .Mixer, x, y, -30.0, NO_MODS)
+        let way = if a is .Level { .. } | .Master { Strip.at(0.0, STRIP_W, r.place(.Mixer).h).way() } else { KNOB_WAY }
+        assert (r.aim_at(a) - start - 30.0 / way).abs() < 0.003 && r.dirty && r.twist is .None
+        pull(mut r, .Mixer, x, y, 30.0, NO_MODS)
+        assert (r.aim_at(a) - start).abs() < 0.003
+        pull(mut r, .Mixer, x, y, -30.0, ui.Mods { shift: true })
+        assert (r.aim_at(a) - start - 3.0 / way).abs() < 0.003
+        let was = r.aim_value(a)
+        wheel(mut r, .Mixer, x, y, -24.0, NO_MODS)
+        assert r.aim_value(a) > was
+        wheel(mut r, .Mixer, x, y, 24.0, NO_MODS)
+        assert r.aim_value(a) <= was + 1
+        // The least turn of a touchpad counts too.
+        let now = r.aim_value(a)
+        wheel(mut r, .Mixer, x, y, -0.1, ui.Mods { opt: true })
+        assert r.aim_value(a) == now + 1
+        double(mut r, .Mixer, x, y)
+        assert r.aim_value(a) == usual && r.held is .None
+        // None of this is for undo.
+        assert r.undo.len() == 2
+    }
+}
+
+test "what the mixer changes gets to the sound" {
+    let r = mixer(2)
+    for a in [Aim.Level { track: 1 }, .Pan { track: 1 }, .Reverb { track: 1 }, .Delay { track: 1 }, .Master] { r.set_aim(a, 250) }
+    assert r.outbox == [daw.song.Cmd.Level { track: 1, level: 250 }, .Pan { track: 1, pan: 250 }, .Reverb { track: 1, send: 250 }, .Delay { track: 1, send: 250 }, .Master { level: 250 }]
+}
+
+test "a control goes on from where it is when Shift goes down, and a knob turns back at once from its end" {
+    let r = mixer(1)
+    let a: Aim = .Pan { track: 0 }
+    r.grip(a, 100.0, 100.0)
+    r.twist_to(90.0, NO_MODS)
+    assert r.tracks[0].pan == 1200
+    r.twist_to(80.0, ui.Mods { shift: true })
+    assert r.tracks[0].pan == 1220
+    r.twist_to(-500.0, NO_MODS)
+    assert r.tracks[0].pan == 2000
+    r.twist_to(-490.0, NO_MODS)
+    assert r.tracks[0].pan == 1800
+    // The cap of a fader waits for the pointer instead.
+    r.twist = .None
+    r.grip(.Master, 100.0, 100.0)
+    r.twist_to(-100.0, NO_MODS)
+    r.twist_to(0.0, NO_MODS)
+    assert r.master == 1250
+    r.twist_to(100.0, NO_MODS)
+    assert r.master == 700
+}
+
+test "a click on a strip chooses its track, and its buttons silence it" {
+    let r = mixer(3)
+    let x = r.strip_x(2)
+    let s = Strip.at(x, STRIP_W, r.place(.Mixer).h)
+    pull(mut r, .Mixer, x + 20.0, 16.0, 0.0, NO_MODS)
+    assert r.cur == 2
+    pull(mut r, .Mixer, s.mute.x + 4.0, s.mute.y + 4.0, 0.0, NO_MODS)
+    assert r.tracks[2].mute && r.level_of(2) == 0
+    pull(mut r, .Mixer, s.mute.x + 4.0, s.mute.y + 4.0, 0.0, NO_MODS)
+    pull(mut r, .Mixer, s.solo.x + 4.0, s.solo.y + 4.0, 0.0, NO_MODS)
+    assert r.tracks[2].solo && r.level_of(0) == 0 && r.level_of(2) == 1000
+    pull(mut r, .Mixer, s.sound.x + 4.0, s.sound.y + 4.0, 0.0, NO_MODS)
+    assert r.menu is .Some(m) && m.what == .Instrument { track: 2 }
+}
+
+test "more tracks than fit scroll, and the button at the end adds one" {
+    let r = mixer(15)
+    let end = r.strips_all() - r.strips_w()
+    assert end > 0.0 && r.strip_x(0) == 0.0
+    // Over a name, not over a control.
+    wheel(mut r, .Mixer, 20.0, 16.0, 5000.0, NO_MODS)
+    assert r.mixer_x == end
+    pull(mut r, .Mixer, r.strips_w() - 10.0, 50.0, 0.0, NO_MODS)
+    assert r.tracks.len() == 16 && r.strip_x(15) + STRIP_W <= r.strips_w()
+    let h = r.place(.Mixer).h
+    pull(mut r, .Mixer, 2.0, h - 4.0, 0.0, NO_MODS)
+    assert r.mixer_x == 0.0 && !r.sliding
+    r.next_track(-1)
+    assert r.cur == 14 && r.strip_x(14) + STRIP_W <= r.strips_w()
+}
+
+test "the scale has 0 dB where the sound is left as it is" {
+    assert db(1000) == "0.0 dB" && db(1250) == "+1.9 dB" && db(501) == "-6.0 dB" && db(0) == "-inf dB" && db(1) == "-60.0 dB"
+    for v in [0u32, 1, 10, 500, 1000, 1250] { assert (level_at(place_of(v.to_f32())) + 0.5).to_u32() == v }
+}
+
+test "meters hold their peak, fall to nothing and then leave the window alone" {
+    let r = mixer(1)
+    let quiet: [f32; 17] = [0.0f32; 17]
+    let loud = quiet
+    loud[0] = 1.0
+    assert !r.hear(quiet, 0.01)
+    assert r.hear(loud, 0.01) && r.meters[0] == 1.0 && r.peaks[0] == 1.0
+    for _ in 0..50u64 { let _ = r.hear(quiet, 0.01) }
+    assert r.meters[0] < 0.5 && r.meters[0] > 0.0 && r.peaks[0] == 1.0
+    let frames: u64 = 0
+    for _ in 0..500u64 { if r.hear(quiet, 0.01) { frames += 1 } }
+    assert r.meters[0] == 0.0 && r.peaks[0] == 0.0 && frames < 300
+    assert !r.hear(quiet, 0.01)
+}
+
+priv fn made_up(names: Vec<str>) -> Vec<daw.inst.Param> { [daw.inst.Param { name: n.clone(), start: 0 } for n in names] }
+
+test "controls that share their first word go together" {
+    let all = groups(made_up(["Osc shape", "Osc mix", "Sub", "Noise", "Filter cutoff", "Filter drive", "Glide"]))
+    let said = ""
+    for g in all { said.push("${g.title}:${g.first}+${g.count} ") }
+    assert said == "Osc:0+2 :2+2 Filter:4+2 :6+1 "
+    assert capital("Osc shape", 4) == "Shape" && capital("Glide", 0) == "Glide"
+}
+
+test "24 controls fit in the panel without touching" {
+    let names: Vec<str> = []
+    for g in 0..6u64 { for k in 0..4u64 { names.push("G$g k$k") } }
+    for w in [1280.0f32, 2560.0] {
+        for h in [190.0f32, 340.0, 900.0] {
+            let b = Board.of(groups(made_up(names)), w, h)
+            assert b.knobs.len() == 24 && b.size >= 24.0
+            for i in 0..b.knobs.len() {
+                let c = b.knobs[i]
+                assert c.x >= TRACK_W && c.right() <= w && c.bottom() <= h
+                for k in 0..i { assert !b.knobs[k].contains(c.x + c.w * 0.5, c.y + c.h * 0.5) }
+            }
+        }
+    }
+}
+
+test "every control of our instruments turns, and presets go around" {
+    for path in ["", daw.inst.DRUMS, "a.wav"] {
+        let r = Roll { w: 1280.0, h: 800.0, detail: .Sound }
+        r.tracks[0].sound.path = path.clone()
+        let all = r.controls()
+        let b = Board.of(groups(all), r.w, r.place(.Sound).h)
+        for i in 0..all.len() {
+            r.set_param(0, i, 500)
+            let (x, y) = (b.knobs[i].x + 10.0, b.knobs[i].y + 10.0)
+            pull(mut r, .Sound, x, y, -15.0, NO_MODS)
+            assert r.param(0, i) == 600
+            wheel(mut r, .Sound, x, y, 24.0, NO_MODS)
+            assert r.param(0, i) == 580
+            double(mut r, .Sound, x, y)
+            assert r.param(0, i) == all[i].start
+        }
+        let n = presets_of(r, 0).len()
+        for i in 0..n {
+            r.set_preset(0, i)
+            pull(mut r, .Sound, NEXT_AT.x + 4.0, NEXT_AT.y + 4.0, 0.0, NO_MODS)
+            assert r.preset_of(0) == .Some(((i + 1) % n, true))
+            pull(mut r, .Sound, BACK_AT.x + 4.0, BACK_AT.y + 4.0, 0.0, NO_MODS)
+            assert r.preset_of(0) == .Some((i, true))
+        }
+    }
+}
+
+test "the panel of a plugin opens its window, and the name opens the list of instruments" {
+    let r = Roll { w: 1280.0, h: 800.0, detail: .Sound }
+    r.tracks[0].sound.path = "/b/B.vst3"
+    pull(mut r, .Sound, WINDOW_AT.x + 9.0, WINDOW_AT.y + 9.0, 0.0, NO_MODS)
+    assert r.editor && r.menu is .None
+    pull(mut r, .Sound, NAME_AT.x + 9.0, NAME_AT.y + 9.0, 0.0, NO_MODS)
+    assert r.menu is .Some(m) && m.what == .Instrument { track: 0 }
+}
+
+test "the window's own events reach a knob over its arc, and two quick clicks put it back" {
+    let r = mixer(2)
+    r.w = 800.0
+    r.h = 600.0
+    let (x, y) = find(r, .Pan { track: 1 })
+    let (px, py) = (x.to_i32() * 16, (y + BAR_H).to_i32() * 16)
+    let w = ui.Scene.open<Msg>(64, 800.0, 600.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+    provide { ui.WindowHost } {
+        send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, px, py)
+        send(mut sh, mut w, mut r, ui.engine.EV_MOVE, 0, px, py + 30 * 16)
+        send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, px, py + 30 * 16)
+        assert r.tracks[1].pan == 600 && r.cur == 1
+        for _ in 0..2u64 {
+            send(mut sh, mut w, mut r, ui.engine.EV_DOWN, 0, px, py)
+            send(mut sh, mut w, mut r, ui.engine.EV_UP, 0, px, py)
+        }
+        assert r.tracks[1].pan == 1000
+    }
+}

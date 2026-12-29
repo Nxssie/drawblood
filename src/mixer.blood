@@ -1,15 +1,271 @@
 /// The tracks side by side: volume, pan, what they send to the effects, and how loud they are.
+/// On the right, always in view, the master and the two effects.
 namespace daw.roll
 
+pub const STRIP_W: f32 = 88.0
+const MASTER_W: f32 = 96.0
+const EFFECTS_W: f32 = 176.0
+/// The button that adds a track, after the last one.
+const MORE_W: f32 = 36.0
+/// Where the bar that scrolls is, when there is one.
+const SLIDER_H: f32 = 10.0
+const EFFECTS: [str; 6] = ["Size", "Damp", "Level", "Time", "Repeat", "Level"]
+/// The reverb and the delay each have their own, wherever they show.
+const EFFECT_COLORS: [u32; 2] = [0x7fb4f0, 0xf0a37f]
+
+/// Where everything is in a strip. What does not fit has no height.
+@derive(Copy)
+struct Strip { card: ui.Rect, sound: ui.Rect, reverb: ui.Rect, delay: ui.Rect, pan: ui.Rect, size: f32, fader: ui.Rect, says: ui.Rect, mute: ui.Rect, solo: ui.Rect }
+
+/// A strip from `x`, in a mixer `h` tall.
+fn Strip.at(x: f32, w: f32, h: f32) -> Strip {
+    let card = ui.Rect.new(x + 2.0, 4.0, w - 4.0, h - 4.0 - SLIDER_H)
+    let none = ui.Rect.new(x, 0.0, 0.0, 0.0)
+    let s = Strip { card, sound: none, reverb: none, delay: none, pan: none, size: 30.0, fader: none, says: none, mute: none, solo: none }
+    let y = card.y + 26.0
+    if card.h >= 200.0 {
+        s.sound = ui.Rect.new(card.x + 4.0, y, card.w - 8.0, 18.0)
+        y += 24.0
+    }
+    if card.h >= 420.0 {
+        let half = (card.w - 4.0) * 0.5
+        s.reverb = ui.Rect.new(card.x + 2.0, y, half, 46.0)
+        s.delay = ui.Rect.new(card.x + 2.0 + half, y, half, 46.0)
+        s.pan = ui.Rect.new(card.x + half * 0.5 + 2.0, y + 50.0, half, 46.0)
+        y += 104.0
+    } else if card.h >= 170.0 {
+        let third = (card.w - 2.0) / 3.0
+        s.size = 24.0
+        s.reverb = ui.Rect.new(card.x + 1.0, y, third, 38.0)
+        s.delay = ui.Rect.new(card.x + 1.0 + third, y, third, 38.0)
+        s.pan = ui.Rect.new(card.x + 1.0 + third * 2.0, y, third, 38.0)
+        y += 44.0
+    }
+    let foot = card.bottom() - 25.0
+    let half = (card.w - 16.0) * 0.5
+    s.mute = ui.Rect.new(card.x + 6.0, foot, half, 19.0)
+    s.solo = ui.Rect.new(card.x + 10.0 + half, foot, half, 19.0)
+    s.says = ui.Rect.new(card.x + 4.0, foot - 21.0, card.w - 8.0, 17.0)
+    s.fader = ui.Rect.new(card.x, y, card.w, std.num.max(s.says.y - y - 4.0, 0.0))
+    s
+}
+
+/// The way of the cap: its ends leave half a cap.
+fn Strip.way(s: Strip) -> f32 { std.num.max(s.fader.h - 16.0, 1.0) }
+
+/// How much of the mixer the tracks get. A narrow window leaves the effects out.
+fn Roll.strips_w(r: Roll) -> f32 { std.num.max(r.w - MASTER_W - if r.w >= 640.0 { EFFECTS_W } else { 0.0 }, 0.0) }
+fn Roll.strips_all(r: Roll) -> f32 { r.cards().0.to_f32() * STRIP_W + MORE_W }
+fn Roll.strips_from(r: Roll) -> f32 { std.num.clamp(r.mixer_x, 0.0, std.num.max(r.strips_all() - r.strips_w(), 0.0)) }
+
+/// The left edge of a track's strip.
+pub fn Roll.strip_x(r: Roll, track: u64) -> f32 {
+    let before: u64 = 0
+    for i in 0..track { if r.is_alive(i) { before += 1 } }
+    before.to_f32() * STRIP_W - r.strips_from()
+}
+
+/// Scrolls as little as it takes to have track `i` in view.
+fn Roll.reveal(mut r: Roll, i: u64) {
+    let from = r.strips_from()
+    let x = r.strip_x(i) + from
+    r.mixer_x = std.num.clamp(from, std.num.max(x + STRIP_W + 8.0 - r.strips_w(), 0.0), x)
+}
+
+/// The knobs of the effects: which cell each one has.
+fn effect_cell(i: u64, x: f32, h: f32) -> ui.Rect {
+    let card = effect_card(i / 3, x, h)
+    let w = (card.w - 8.0) / 3.0
+    ui.Rect.new(card.x + 4.0 + (i % 3).to_f32() * w, card.y + 22.0, w, card.h - 24.0)
+}
+fn effect_card(k: u64, x: f32, h: f32) -> ui.Rect {
+    let tall = std.num.clamp((h - 12.0 - SLIDER_H) * 0.5, 52.0, 92.0)
+    ui.Rect.new(x + 2.0, 4.0 + k.to_f32() * (tall + 4.0), EFFECTS_W - 6.0, tall)
+}
+
+/// What is at a point of the mixer.
+@derive(Copy, Eq, Show)
+pub enum Mix { Nothing, Strip { track: u64 }, Instrument { track: u64 }, Mute { track: u64 }, Solo { track: u64 }, Turn { aim: Aim }, More, Slider }
+
+pub fn Roll.mixer_at(r: Roll, x: f32, y: f32) -> Mix {
+    let h = r.place(.Mixer).h
+    let right = r.strips_w()
+    if x >= right {
+        let m = Strip.at(right, MASTER_W, h)
+        if m.fader.contains(x, y) || m.says.contains(x, y) { return .Turn { aim: .Master } }
+        for i in 0..EFFECTS.len { if effect_cell(i, right + MASTER_W, h).contains(x, y) { return .Turn { aim: .Effect { index: i } } } }
+        return .Nothing
+    }
+    if y >= h - SLIDER_H { return if r.strips_all() > right { .Slider } else { .Nothing } }
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) { continue }
+        let left = r.strip_x(i)
+        if x < left || x >= left + STRIP_W { continue }
+        let s = Strip.at(left, STRIP_W, h)
+        if s.sound.contains(x, y) { return .Instrument { track: i } }
+        if s.reverb.contains(x, y) { return .Turn { aim: .Reverb { track: i } } }
+        if s.delay.contains(x, y) { return .Turn { aim: .Delay { track: i } } }
+        if s.pan.contains(x, y) { return .Turn { aim: .Pan { track: i } } }
+        if s.fader.contains(x, y) || s.says.contains(x, y) { return .Turn { aim: .Level { track: i } } }
+        if s.mute.contains(x, y) { return .Mute { track: i } }
+        if s.solo.contains(x, y) { return .Solo { track: i } }
+        return if s.card.contains(x, y) { .Strip { track: i } } else { .Nothing }
+    }
+    let end = r.strips_all() - r.strips_from()
+    if x >= end - MORE_W && x < end { .More } else { .Nothing }
+}
+
+fn Aim.track(a: Aim) -> Option<u64> { match a { .Level { track } | .Pan { track } | .Reverb { track } | .Delay { track } => .Some(track), _ => .None } }
+
 /// A button went down here. `right` is the right one.
-fn Roll.mixer_down(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods, _right: bool) {}
+fn Roll.mixer_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
+    if right { return }
+    match r.mixer_at(x, y) {
+        .Nothing => {}
+        .Strip { track } => r.focus(track)
+        .Instrument { track } => {
+            r.focus(track)
+            r.open_menu(.Instrument { track }, r.strip_x(track) + 2.0, r.place(.Mixer).y + Strip.at(0.0, STRIP_W, r.place(.Mixer).h).sound.bottom() + 2.0)
+        }
+        .Mute { track } => {
+            r.focus(track)
+            r.tracks[track].mute = !r.tracks[track].mute
+            r.dirty = true
+            r.push_levels()
+        }
+        .Solo { track } => {
+            r.focus(track)
+            r.tracks[track].solo = !r.tracks[track].solo
+            r.dirty = true
+            r.push_levels()
+        }
+        .Turn { aim } => {
+            if aim.track() is .Some(i) { r.focus(i) }
+            r.grip(aim, y, if aim is .Level { .. } | .Master { Strip.at(0.0, STRIP_W, r.place(.Mixer).h).way() } else { KNOB_WAY })
+        }
+        .More => {
+            r.add_track()
+            r.reveal(r.cur)
+        }
+        .Slider => {
+            r.sliding = true
+            r.slide(x)
+        }
+    }
+}
+
+/// Puts the middle of what is in view where the pointer is on the scroll bar.
+fn Roll.slide(mut r: Roll, x: f32) {
+    let w = r.strips_w()
+    r.mixer_x = x / std.num.max(w, 1.0) * r.strips_all() - w * 0.5
+    r.mixer_x = r.strips_from()
+}
 
 /// The pointer moved, with that button still down.
-fn Roll.mixer_move(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods) {}
+fn Roll.mixer_move(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
+    if r.sliding { r.slide(x) }
+    r.twist_to(y, mods)
+}
 
-fn Roll.mixer_up(mut _r: Roll) {}
+fn Roll.mixer_up(mut r: Roll) {
+    r.sliding = false
+    r.twist = .None
+}
 
-/// `dy` is negative away from the user.
-fn Roll.mixer_wheel(mut _r: Roll, _x: f32, _y: f32, _dx: f32, _dy: f32, _mods: ui.Mods) {}
+/// `dy` is negative away from the user. Ctrl scrolls over a control too.
+fn Roll.mixer_wheel(mut r: Roll, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
+    if !mods.cmd && dx.abs() < dy.abs() && r.mixer_at(x, y) is .Turn { aim } { r.spin_aim(aim, dy, mods) }
+    else if !r.busy() {
+        r.mixer_x = r.strips_from() + dx + dy * 2.0
+        r.mixer_x = r.strips_from()
+    }
+}
 
-fn mixer_paint(_r: Roll, mut _v: ui.View<Msg>, _w: f32, _h: f32) {}
+fn strip_paint(r: Roll, mut v: ui.View<Msg>, mut out: Vec<Dial>, i: u64, h: f32, px: f32, py: f32) {
+    let s = Strip.at(r.strip_x(i), STRIP_W, h)
+    let c = s.card
+    let mine = i == r.cur
+    let heard = r.level_of(i) > 0
+    let color = if heard { COLORS[i % 8] } else { 0x565b67 }
+    round(mut v, c.x, c.y, c.w, c.h, if mine { 0x2a2d35 } else { 0x1e2025 })
+    round(mut v, c.x, c.y, c.w, 5.0, color)
+    words(mut v, r.tracks[i].name, c.x + 6.0, c.y + 7.0, c.w - 12.0, 18.0, 12.0, if mine { 0xffffff } else { INK }, .Left)
+    if s.sound.h > 0.0 {
+        if r.held is .None && r.menu is .None && s.sound.contains(px, py) { round(mut v, s.sound.x, s.sound.y, s.sound.w, s.sound.h, 0x3a3e48) }
+        words(mut v, label(r.tracks[i].sound.path), c.x + 6.0, s.sound.y, c.w - 12.0, s.sound.h, 10.0, FAINT, .Left)
+    }
+    if s.pan.h > 0.0 {
+        let (rev, del, pan): (Aim, Aim, Aim) = (.Reverb { track: i }, .Delay { track: i }, .Pan { track: i })
+        knob(r, mut v, mut out, rev, "Rev", s.reverb, s.size, EFFECT_COLORS[0], r.shows(rev, s.reverb, px, py))
+        knob(r, mut v, mut out, del, "Dly", s.delay, s.size, EFFECT_COLORS[1], r.shows(del, s.delay, px, py))
+        knob(r, mut v, mut out, pan, "Pan", s.pan, s.size, INK, r.shows(pan, s.pan, px, py))
+    }
+    level_paint(r, mut v, s, .Level { track: i }, r.meters[i], r.peaks[i], color, px, py)
+    switch(mut v, "M", s.mute, r.tracks[i].mute, 0xf08f7f)
+    switch(mut v, "S", s.solo, r.tracks[i].solo, 0xe6d06a)
+}
+
+/// The fader with its scale and its meter, and what it says under them.
+fn level_paint(r: Roll, mut v: ui.View<Msg>, s: Strip, a: Aim, level: f32, peak: f32, color: u32, px: f32, py: f32) {
+    let (x, y, h) = (s.fader.x, s.fader.y + 8.0, s.way())
+    let shows = r.shows(a, s.fader, px, py) || r.shows(a, s.says, px, py)
+    if s.fader.h > 30.0 {
+        scale(mut v, x + 2.0, y, s.fader.w - 10.0, h)
+        fader(mut v, x + 42.0, y, h, r.aim_at(a), color, shows)
+        meter(mut v, x + s.fader.w - 20.0, y, 10.0, h, level, peak)
+    }
+    round(mut v, s.says.x, s.says.y, s.says.w, s.says.h, 0x101114)
+    words(mut v, r.aim_text(a), s.says.x, s.says.y, s.says.w, s.says.h, 11.0, if shows { 0xffffff } else { INK }, .Center)
+}
+
+fn strips_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, px: f32, py: f32) {
+    let out: Vec<Dial> = []
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) { continue }
+        let x = r.strip_x(i)
+        if x + STRIP_W > 0.0 && x < w { strip_paint(r, mut v, mut out, i, h, px, py) }
+    }
+    let all = r.strips_all()
+    let more = Strip.at(all - r.strips_from() - MORE_W, MORE_W, h).card
+    round(mut v, more.x, more.y, more.w, more.h, if r.held is .None && more.contains(px, py) { 0x2a2d35 } else { 0x1e2025 })
+    words(mut v, "+", more.x, more.y, more.w, more.h, 18.0, FAINT, .Center)
+    if all > w {
+        let (from, part) = (r.strips_from() / all * w, w / all * w)
+        round(mut v, from + 2.0, h - 8.0, part - 4.0, 5.0, if r.sliding { 0x7d828e } else { 0x3a3e48 })
+    }
+    dials(mut v, out, w, h)
+}
+
+fn master_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, px: f32, py: f32) {
+    let out: Vec<Dial> = []
+    fill(mut v, 0.0, 0.0, 1.0, h, rgb(LINE))
+    let s = Strip.at(0.0, MASTER_W, h)
+    round(mut v, s.card.x, s.card.y, s.card.w, s.card.h, 0x24262c)
+    round(mut v, s.card.x, s.card.y, s.card.w, 5.0, INK)
+    words(mut v, "Master", s.card.x + 6.0, s.card.y + 7.0, s.card.w - 12.0, 18.0, 12.0, INK, .Left)
+    level_paint(r, mut v, s, .Master, r.meters[16], r.peaks[16], INK, px, py)
+    if w > MASTER_W {
+        for k in 0..2u64 {
+            let c = effect_card(k, MASTER_W, h)
+            round(mut v, c.x, c.y, c.w, c.h, 0x1e2025)
+            words(mut v, if k == 0 { "Reverb" } else { "Delay" }, c.x + 8.0, c.y + 3.0, c.w - 16.0, 16.0, 11.0, EFFECT_COLORS[k], .Left)
+        }
+        for i in 0..EFFECTS.len {
+            let cell = effect_cell(i, MASTER_W, h)
+            let a: Aim = .Effect { index: i }
+            knob(r, mut v, mut out, a, EFFECTS[i], cell, std.num.clamp(cell.h - 15.0, 14.0, 34.0), EFFECT_COLORS[i / 3], r.shows(a, cell, px, py))
+        }
+    }
+    dials(mut v, out, w, h)
+}
+
+fn mixer_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
+    let (px, py) = (r.px, r.py - r.place(.Mixer).y)
+    let left = r.strips_w()
+    let cut = v.style(ui.Style { clip_children: true })
+    v.row("mixer", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.stack("strips", ui.Box { w: .Fixed(left), h: .Fixed(h), style: cut }) { mut v => strips_paint(r, mut v, left, h, if px < left { px } else { -1.0 }, py) }
+        v.stack("master", ui.Box { w: .Fixed(w - left), h: .Fixed(h), style: cut }) { mut v => master_paint(r, mut v, w - left, h, px - left, py) }
+    }
+}

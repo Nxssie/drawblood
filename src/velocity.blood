@@ -1,15 +1,227 @@
-/// How hard each note is played, under the piano roll.
+/// How hard each note is played, under the piano roll: a stem with a head for each note of the
+/// track, right under where it starts.
 namespace daw.roll
 
+/// The space over the loudest head and under the softest one.
+const HEAD_ROOM: f32 = 8.0
+const FOOT_ROOM: f32 = 5.0
+/// How close to a stem the pointer has to be.
+const REACH: f32 = 7.0
+const NO_SLOT: u64 = std.u64.MAX
+
+fn vel_y(vel: f32, h: f32) -> f32 { HEAD_ROOM + (1.0 - vel / 127.0) * (h - HEAD_ROOM - FOOT_ROOM) }
+fn vel_at(y: f32, h: f32) -> f32 { std.f32.floor((1.0 - (y - HEAD_ROOM) / (h - HEAD_ROOM - FOOT_ROOM)) * 127.0 + 0.5) }
+
+fn Roll.set_vel(mut r: Roll, slot: u64, vel: f32) {
+    let n = r.tracks[r.cur].notes[slot]
+    if n.len > 0 { r.set(r.cur, slot, daw.song.Note { vel: std.num.clamp(vel, 1.0, 127.0).to_u8(), ..n }) }
+}
+
+/// The note taken by a press at a point: the one whose head is under it, or else the nearest stem.
+/// Among those that start at once, a selected one goes first, and then the nearest head.
+pub fn Roll.stem_at(r: Roll, x: f32, y: f32, h: f32) -> Option<u64> {
+    let best = NO_SLOT
+    let least: f32 = 1.0e9
+    let t = r.cur
+    for i in 0..r.tracks[t].notes.len() {
+        let n = r.tracks[t].notes[i]
+        if n.len == 0 { continue }
+        let dx = (r.cam.x_of(n.start.to_f32()) - x).abs()
+        if dx > REACH { continue }
+        let dy = (vel_y(n.vel.to_f32(), h) - y).abs()
+        let far = if dx * dx + dy * dy < 25.0 { dx * dx + dy * dy } else { 1000.0 + dx * 1000.0 + dy }
+        if far < least || far == least && r.picked(i) {
+            least = far
+            best = i
+        }
+    }
+    if best == NO_SLOT { return .None }
+    if r.picked(best) { return .Some(best) }
+    let start = r.tracks[t].notes[best].start
+    let near: f32 = 1.0e9
+    for i in 0..r.sel.len() {
+        if !r.picked(i) || r.tracks[t].notes[i].start != start { continue }
+        let dy = (vel_y(r.tracks[t].notes[i].vel.to_f32(), h) - y).abs()
+        if dy < near {
+            near = dy
+            best = i
+        }
+    }
+    .Some(best)
+}
+
 /// A button went down here. `right` is the right one.
-fn Roll.velocity_down(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods, _right: bool) {}
+fn Roll.velocity_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
+    if right || x < KEYS_W || r.edit is .Some(_) { return }
+    let h = r.place(.Velocity).h
+    let e = Edit { tool: .Velocity { all: false, across: true, at: y }, slot: NO_SLOT, was: NOTHING, tick: r.cam.tick_at(x), row: 0.0, x, y }
+    let .Some(slot) = r.stem_at(x, y, h) else {
+        r.edit = .Some(e)
+        return
+    }
+    let was = r.tracks[r.cur].notes[slot]
+    let head = vel_y(was.vel.to_f32(), h)
+    let all = r.picked(slot)
+    if all { r.gather() } else { r.sel = [] }
+    // On its head, or moving many, it starts from where it is. Elsewhere it comes to the pointer.
+    let at = if all || (head - y).abs() < 5.0 { head } else { y }
+    if !all { r.set_vel(slot, vel_at(at, h)) }
+    r.edit = .Some(Edit { tool: .Velocity { all, across: false, at }, slot, was, ..e })
+}
 
 /// The pointer moved, with that button still down.
-fn Roll.velocity_move(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods) {}
+fn Roll.velocity_move(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
+    let .Some(e) = r.edit else { return }
+    let .Velocity { all, across, at: was } = e.tool else { return }
+    let h = r.place(.Velocity).h
+    let at = was + (y - e.y) * if mods.opt { FINE } else { 1.0 }
+    if all {
+        let by = vel_at(at, h) - e.was.vel.to_f32()
+        for i in 0..r.group.len() {
+            let b = r.group[i]
+            r.set_vel(b.slot, b.note.vel.to_f32() + by)
+        }
+        r.edit = .Some(Edit { tool: .Velocity { all, across, at }, x, y, ..e })
+        return
+    }
+    // A hand is not steady: the first points to the side still belong to the stem.
+    let from = if across { e.x } else { r.cam.x_of(e.tick) }
+    if !across && (x - from).abs() < 4.0 {
+        r.set_vel(e.slot, vel_at(at, h))
+        r.edit = .Some(Edit { tool: .Velocity { all, across, at }, x, y, ..e })
+        return
+    }
+    let last = r.paint_line(from, was, x, at, h) ?? e.slot
+    r.edit = .Some(Edit { tool: .Velocity { all, across: true, at }, slot: last, x, y, ..e })
+}
 
+/// Puts on the line from one point to another the notes that start between them, and says which
+/// one was the last. In a chord with something selected, only that changes.
+fn Roll.paint_line(mut r: Roll, x0: f32, y0: f32, x1: f32, y1: f32, h: f32) -> Option<u64> {
+    let last: Option<u64> = .None
+    let least: f32 = 1.0e9
+    let t = r.cur
+    let any = r.selected() > 0
+    for i in 0..r.tracks[t].notes.len() {
+        let n = r.tracks[t].notes[i]
+        if n.len == 0 { continue }
+        let x = r.cam.x_of(n.start.to_f32())
+        if x < std.num.min(x0, x1) - 0.5 || x > std.num.max(x0, x1) + 0.5 || x < KEYS_W - 0.5 { continue }
+        if any && !r.picked(i) && r.picked_at(n.start) { continue }
+        let f = if (x1 - x0).abs() < 0.5 { 1.0f32 } else { std.num.clamp((x - x0) / (x1 - x0), 0.0, 1.0) }
+        r.set_vel(i, vel_at(y0 + (y1 - y0) * f, h))
+        if (x - x1).abs() < least {
+            least = (x - x1).abs()
+            last = .Some(i)
+        }
+    }
+    last
+}
+
+/// Whether a selected note starts at a tick.
+fn Roll.picked_at(r: Roll, start: u32) -> bool {
+    for i in 0..r.sel.len() { if r.picked(i) && r.tracks[r.cur].notes[i].start == start { return true } }
+    false
+}
+
+/// `Roll.finish` ends it, as one step of undo.
 fn Roll.velocity_up(mut _r: Roll) {}
 
-/// `dy` is negative away from the user.
-fn Roll.velocity_wheel(mut _r: Roll, _x: f32, _y: f32, _dx: f32, _dy: f32, _mods: ui.Mods) {}
+/// `dy` is negative away from the user. It moves along time; with Ctrl it zooms, as over the notes.
+fn Roll.velocity_wheel(mut r: Roll, x: f32, _y: f32, dx: f32, dy: f32, mods: ui.Mods) {
+    let h = r.grid_h()
+    if mods.cmd { r.cam.zoom_x(x, std.f32.exp(-dy * 0.008)) } else { r.cam.pan(dx + dy * 2.0, 0.0, h) }
+}
 
-fn velocity_paint(_r: Roll, mut _v: ui.View<Msg>, _w: f32, _h: f32) {}
+/// A selected one has a white edge, like its note.
+fn stem(mut v: ui.View<Msg>, x: f32, vel: f32, h: f32, ink: ui.Color, picked: bool) {
+    let y = vel_y(vel, h)
+    let radius: f32 = if picked { 4.0 } else { 3.0 }
+    fill(mut v, x - 0.5, y, if picked { 1.5 } else { 1.0 }, h - FOOT_ROOM - y, ink)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - radius, y - radius, radius * 2.0, radius * 2.0), fill: ink, radius, border_w: if picked { 1.5 } else { 0.0 }, border_color: rgb(0xffffff) })
+}
+
+/// With more notes in view than this their heads would be a smear, and slow to draw.
+const CROWD: u64 = 600
+
+/// What the notes that start in a few points have in common: the softest and the loudest.
+@derive(Copy)
+struct Column { low: u8 = 255, high: u8 = 0, picked: bool = false }
+
+/// The stems of a crowd: one for each column, lit from its softest note to its loudest.
+fn crowd(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, ink: ui.Color, lit: ui.Color) {
+    let wide = std.num.max((w - KEYS_W) / CROWD.to_f32(), 2.0)
+    let all: Vec<Column> = Vec.filled(CROWD + 1, Column {})
+    for i in 0..r.tracks[r.cur].notes.len() {
+        let n = r.tracks[r.cur].notes[i]
+        let x = r.cam.x_of(n.start.to_f32())
+        if n.len == 0 || x < KEYS_W - 0.5 || x >= w { continue }
+        let k = std.num.min((std.num.max(x - KEYS_W, 0.0) / wide).to_u64(), CROWD)
+        let was = all[k]
+        all[k] = Column { low: std.num.min(was.low, n.vel), high: std.num.max(was.high, n.vel), picked: was.picked || i < r.sel.len() && r.sel[i] }
+    }
+    let faint = ui.Color.mix_srgb(rgb(0x1c1e23), ink, 0.45)
+    for k in 0..all.len() {
+        let one = all[k]
+        if one.high == 0 { continue }
+        let x = KEYS_W + k.to_f32() * wide
+        let (top, low) = (vel_y(one.high.to_f32(), h), vel_y(one.low.to_f32(), h))
+        fill(mut v, x, low, wide - 0.5, h - FOOT_ROOM - low, faint)
+        fill(mut v, x, top - 1.0, wide - 0.5, low - top + 2.0, if one.picked { lit } else { ink })
+    }
+}
+
+fn velocity_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let c = r.cam
+    fill(mut v, 0.0, 0.0, w, h, rgb(0x1c1e23))
+    for vel in [1.0f32, 64.0, 127.0] { fill(mut v, KEYS_W, vel_y(vel, h), w - KEYS_W, 1.0, rgb(0x272a31)) }
+    let step = if PPQ * c.per_tick >= 8.0 { PPQ } else { BAR }
+    let t = std.f32.floor(c.x / step) * step
+    while c.x_of(t) < w {
+        let x = c.x_of(t)
+        if x >= KEYS_W { fill(mut v, x, 0.0, 1.0, h, rgb(if std.f32.floor(t / BAR) * BAR == t { 0x434956 } else { 0x2a2d35 })) }
+        t += step
+    }
+    // Before the stems: the heads at the very start stick out over it.
+    fill(mut v, 0.0, 0.0, KEYS_W, h, rgb(PANEL))
+    fill(mut v, KEYS_W - 1.0, 0.0, 1.0, h, rgb(LINE))
+    fill(mut v, 0.0, 0.0, w, 1.0, rgb(LINE))
+    for vel in [1.0f32, 64.0, 127.0] { fill(mut v, KEYS_W - 5.0, vel_y(vel, h), 5.0, 1.0, rgb(FAINT)) }
+    words(mut v, "127", 0.0, vel_y(127.0, h) - 5.0, KEYS_W - 8.0, 12.0, 9.0, FAINT, .Right)
+    words(mut v, "1", 0.0, vel_y(1.0, h) - 8.0, KEYS_W - 8.0, 12.0, 9.0, FAINT, .Right)
+    words(mut v, "Velocity", 5.0, vel_y(64.0, h) - 8.0, KEYS_W - 10.0, 16.0, 10.0, INK, .Left)
+    let head = c.x_of(r.head)
+    if head >= KEYS_W - 1.0 && head < w { fill(mut v, head - 1.0, 0.0, 2.0, h, rgb(LIT)) }
+    let track = r.cur
+    let color = rgb(COLORS[track % 8])
+    let ink = ui.Color.mix_srgb(rgb(0x1c1e23), color, 0.8)
+    let seen: u64 = 0
+    for n in r.tracks[track].notes { if n.len > 0 && c.shows(n.start.to_f32(), w) { seen += 1 } }
+    if seen > CROWD { crowd(r, mut v, w, h, ink, rgb(0xffffff)) } else {
+        // The selected ones go over the rest.
+        for over in [false, true] {
+            if over && r.sel.is_empty() { continue }
+            for i in 0..r.tracks[track].notes.len() {
+                let n = r.tracks[track].notes[i]
+                if n.len == 0 || (i < r.sel.len() && r.sel[i]) != over { continue }
+                let x = c.x_of(n.start.to_f32())
+                if x >= KEYS_W - 0.5 && x < w + 4.0 { stem(mut v, x, n.vel.to_f32(), h, if over { color } else { ink }, over) }
+            }
+        }
+    }
+    let shade = ui.Color.from_rgb(0x0c0d10, 0.55)
+    let end = std.num.max(c.x_of(r.loop_from + r.loop_ticks), KEYS_W)
+    if end < w { fill(mut v, end, 0.0, w - end, h, shade) }
+    let start = std.num.min(c.x_of(r.loop_from), w)
+    if start > KEYS_W { fill(mut v, KEYS_W, 0.0, start - KEYS_W, h, shade) }
+    if r.edit is .Some(e) && e.tool is .Velocity { .. } && e.slot < r.tracks[track].notes.len() {
+        let n = r.tracks[track].notes[e.slot]
+        let x = c.x_of(n.start.to_f32())
+        stem(mut v, x, n.vel.to_f32(), h, rgb(0xffffff), true)
+        // To the side of the head, where the pointer is not.
+        let left = if x + 50.0 > w { x - 44.0 } else { x + 14.0 }
+        let top = std.num.clamp(vel_y(n.vel.to_f32(), h) - 9.0, 1.0, h - 19.0)
+        round(mut v, left, top, 30.0, 18.0, 0x434956)
+        words(mut v, "${n.vel}", left, top, 30.0, 18.0, 11.0, 0xffffff, .Center)
+    }
+}

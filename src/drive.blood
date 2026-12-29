@@ -4,6 +4,7 @@
 ///     size 1280 800
 ///     down X Y [ctrl|shift|alt]...     right X Y       move X Y [...]     up
 ///     click X Y [...]                  drag X0 Y0 X1 Y1 [...]             wheel X Y DX DY [...]
+///     double X Y
 ///     key CHAR|Tab|Enter|Escape|Delete|Left|Right|Up|Down|Space [...]
 ///     instrument TRACK PATH            meters LEVEL    play               head TICK
 ///     shot FILE.png                    save FILE.vein  time               say
@@ -54,6 +55,11 @@ pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.s
             send(mut r, .Point { x, y, mods: m })
             send(mut r, .Press { x, y, mods: m })
             send(mut r, .Release)
+        } else if o[0] == "double" {
+            for clicks in [1u32, 2] {
+                send(mut r, .Press { x, y, mods: m, clicks })
+                send(mut r, .Release)
+            }
         } else if o[0] == "drag" {
             let (x1, y1) = (number(o, 3), number(o, 4))
             send(mut r, .Press { x, y, mods: m })
@@ -73,7 +79,12 @@ pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.s
                 move cmds
             }
         } else if o[0] == "instrument" && o.len() > 2 { r.tracks[x.to_u64()].sound = daw.vein.Sound { path: o[2].clone() } }
-        else if o[0] == "meters" { for i in 0..17u64 { r.meters[i] = x * (1.0 - i.to_f32() * 0.04) } }
+        else if o[0] == "meters" {
+            for i in 0..17u64 {
+                r.meters[i] = x * (1.0 - i.to_f32() * 0.04)
+                r.peaks[i] = std.num.min(r.meters[i] * 1.25, 1.0)
+            }
+        }
         else if o[0] == "play" { daw.roll.play(mut r) }
         else if o[0] == "head" { r.head = x }
         else if o[0] == "save" { std.sys.Fs.write(o[1], std.bytes.of_str(daw.vein.write(r)))? }

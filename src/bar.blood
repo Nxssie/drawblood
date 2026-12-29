@@ -117,6 +117,7 @@ fn Roll.next_track(mut r: Roll, by: i64) {
         if r.is_alive(i) { break }
     }
     r.focus(i)
+    r.reveal(r.cur)
 }
 
 pub fn Roll.add_track(mut r: Roll) {
@@ -152,6 +153,31 @@ fn Roll.set_level(mut r: Roll, track: u64, level: f32) {
     r.dirty = true
     let heard = r.level_of(track)
     r.outbox.push(.Level { track: track.to_u8(), level: heard })
+}
+
+fn Roll.set_pan(mut r: Roll, track: u64, value: u32) {
+    let v = std.num.min(value, 2000)
+    if v == r.tracks[track].pan { return }
+    r.tracks[track].pan = v
+    r.dirty = true
+    r.outbox.push(.Pan { track: track.to_u8(), pan: v })
+}
+
+/// How much of a track goes to the reverb, or to the delay.
+fn Roll.set_send(mut r: Roll, track: u64, delay: bool, value: u32) {
+    let v = std.num.min(value, 1000)
+    if v == (if delay { r.tracks[track].delay } else { r.tracks[track].reverb }) { return }
+    if delay { r.tracks[track].delay = v } else { r.tracks[track].reverb = v }
+    r.dirty = true
+    r.outbox.push(if delay { .Delay { track: track.to_u8(), send: v } } else { .Reverb { track: track.to_u8(), send: v } })
+}
+
+fn Roll.set_master(mut r: Roll, value: u32) {
+    let v = std.num.min(value, LOUDEST.to_u32())
+    if v == r.master { return }
+    r.master = v
+    r.dirty = true
+    r.outbox.push(.Master { level: v })
 }
 
 /// What a path is called: the file's name, without its ending.

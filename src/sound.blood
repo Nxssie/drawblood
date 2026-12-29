@@ -1,15 +1,205 @@
-/// The controls of the instrument the track plays on.
+/// The controls of the instrument the track plays on, in groups, and its presets.
 namespace daw.roll
 
+/// The strip with the track, on the left.
+const TRACK_W: f32 = 168.0
+/// The title of a group, and the space around its knobs.
+const TITLE_H: f32 = 22.0
+const GROUP_GAP: f32 = 6.0
+const GROUP_PAD: f32 = 6.0
+/// A knob gets a cell no wider than this, and two rows if it would get less than `CLOSE`.
+const LOOSE: f32 = 92.0
+const CLOSE: f32 = 66.0
+
+const NAME_AT: ui.Rect = ui.Rect { x: 6.0, y: 8.0, w: 156.0, h: 52.0 }
+const BACK_AT: ui.Rect = ui.Rect { x: 6.0, y: 82.0, w: 24.0, h: 24.0 }
+const PRESET_AT: ui.Rect = ui.Rect { x: 32.0, y: 82.0, w: 104.0, h: 24.0 }
+const NEXT_AT: ui.Rect = ui.Rect { x: 138.0, y: 82.0, w: 24.0, h: 24.0 }
+const WINDOW_AT: ui.Rect = ui.Rect { x: 192.0, y: 58.0, w: 220.0, h: 44.0 }
+
+/// Controls that go together: `count` of them from `first`.
+pub struct Group { title: str, first: u64, count: u64 }
+
+/// The controls whose names start with the same word go together, and that word is their title.
+/// The rest stay as they come, without one.
+pub fn groups(all: Vec<daw.inst.Param>) -> Vec<Group> {
+    let out: Vec<Group> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let word = std.text.split(all[i].name, " ")[0].clone()
+        let n: u64 = 1
+        while i + n < all.len() && std.text.starts_with(all[i + n].name, "$word ") { n += 1 }
+        if n == 1 {
+            let k = out.len()
+            if k > 0 && out[k - 1].title.is_empty() { out[k - 1].count += 1 } else { out.push(Group { title: "", first: i, count: 1 }) }
+        } else { out.push(Group { title: word, first: i, count: n }) }
+        i += n
+    }
+    out
+}
+
+/// Where each group and each knob are.
+pub struct Board { groups: Vec<ui.Rect>, knobs: Vec<ui.Rect>, size: f32 }
+
+pub fn Board.of(all: Vec<Group>, w: f32, h: f32) -> Board {
+    let room = w - TRACK_W - 8.0 - all.len().to_f32() * (GROUP_GAP + GROUP_PAD * 2.0)
+    // As few rows as leave the names room, and no more than fit.
+    let rows: u64 = 1
+    let most = std.num.max((h - 16.0 - TITLE_H) / 62.0, 1.0).to_u64()
+    while rows < most && room / columns(all, rows).to_f32() < CLOSE { rows += 1 }
+    let cw = std.num.clamp(room / std.num.max(columns(all, rows), 1).to_f32(), 24.0, LOOSE)
+    let ch = std.num.min((h - 16.0 - TITLE_H - 4.0) / rows.to_f32(), 104.0)
+    let out = Board { groups: [], knobs: [], size: std.num.clamp(std.num.min(ch - 30.0, cw - 8.0), 16.0, 56.0) }
+    let x = TRACK_W + 8.0
+    for g in all {
+        let cols = (g.count + rows - 1) / rows
+        out.groups.push(ui.Rect.new(x, 8.0, cols.to_f32() * cw + GROUP_PAD * 2.0, TITLE_H + ch * rows.to_f32() + 4.0))
+        for k in 0..g.count { out.knobs.push(ui.Rect.new(x + GROUP_PAD + (k % cols).to_f32() * cw, 8.0 + TITLE_H + (k / cols).to_f32() * ch, cw, ch)) }
+        x += cols.to_f32() * cw + GROUP_PAD * 2.0 + GROUP_GAP
+    }
+    out
+}
+
+fn columns(all: Vec<Group>, rows: u64) -> u64 {
+    let n: u64 = 0
+    for g in all { n += (g.count + rows - 1) / rows }
+    n
+}
+
+fn Roll.kind(r: Roll) -> daw.inst.Kind { daw.inst.Kind.of(r.tracks[r.cur].sound.path) }
+
+/// The controls of the current track, unless it plays on a plugin.
+fn Roll.controls(r: Roll) -> Vec<daw.inst.Param> { if daw.inst.is_plugin(r.tracks[r.cur].sound.path) { [] } else { daw.inst.params(r.kind()) } }
+
+fn presets_of(r: Roll, track: u64) -> Vec<daw.inst.Preset> {
+    let path = r.tracks[track].sound.path.clone()
+    if daw.inst.is_plugin(path) { [] } else { daw.inst.presets(daw.inst.Kind.of(path)) }
+}
+
+/// The preset a track is on, and whether it still sounds like it.
+pub fn Roll.preset_of(r: Roll, track: u64) -> Option<(u64, bool)> {
+    let all = presets_of(r, track)
+    let same = all.find_index { p =>
+        let ok = true
+        for k in 0..p.params.len() { if r.param(track, k) != p.params[k] { ok = false } }
+        ok
+    }
+    if same is .Some(i) { return .Some((i, true)) }
+    if all.find_index({ p => p.name == r.tracks[track].preset }) is .Some(i) { return .Some((i, false)) }
+    .None
+}
+
+pub fn Roll.set_preset(mut r: Roll, track: u64, i: u64) {
+    let all = presets_of(r, track)
+    if i >= all.len() { return }
+    for k in 0..all[i].params.len() { r.set_param(track, k, all[i].params[k]) }
+    r.tracks[track].preset = all[i].name.clone()
+}
+
+/// The next preset, or the one before, around the ends.
+fn Roll.turn_preset(mut r: Roll, back: bool) {
+    let n = presets_of(r, r.cur).len()
+    if n == 0 { return }
+    let i = if r.preset_of(r.cur) is .Some(p) { if back { p.0 + n - 1 } else { p.0 + 1 } } else if back { n - 1 } else { 0 }
+    r.set_preset(r.cur, i % n)
+}
+
+/// The control at a point.
+pub fn Roll.sound_at(r: Roll, x: f32, y: f32) -> Option<Aim> {
+    let p = r.place(.Sound)
+    let b = Board.of(groups(r.controls()), p.w, p.h)
+    for i in 0..b.knobs.len() { if b.knobs[i].contains(x, y) { return .Some(.Param { track: r.cur, index: i }) } }
+    .None
+}
+
 /// A button went down here. `right` is the right one.
-fn Roll.sound_down(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods, _right: bool) {}
+fn Roll.sound_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
+    if right { return }
+    let top = r.place(.Sound).y
+    if NAME_AT.contains(x, y) { r.open_menu(.Instrument { track: r.cur }, NAME_AT.x, top + NAME_AT.bottom() + 2.0) }
+    else if BACK_AT.contains(x, y) { r.turn_preset(true) }
+    else if NEXT_AT.contains(x, y) { r.turn_preset(false) }
+    else if PRESET_AT.contains(x, y) && !presets_of(r, r.cur).is_empty() { r.open_menu(.Preset { track: r.cur }, BACK_AT.x, top + PRESET_AT.bottom() + 2.0) }
+    else if daw.inst.is_plugin(r.tracks[r.cur].sound.path) { if WINDOW_AT.contains(x, y) { r.editor = true } }
+    else if r.sound_at(x, y) is .Some(a) { r.grip(a, y, KNOB_WAY) }
+}
 
 /// The pointer moved, with that button still down.
-fn Roll.sound_move(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods) {}
+fn Roll.sound_move(mut r: Roll, _x: f32, y: f32, mods: ui.Mods) { r.twist_to(y, mods) }
 
-fn Roll.sound_up(mut _r: Roll) {}
+fn Roll.sound_up(mut r: Roll) { r.twist = .None }
 
 /// `dy` is negative away from the user.
-fn Roll.sound_wheel(mut _r: Roll, _x: f32, _y: f32, _dx: f32, _dy: f32, _mods: ui.Mods) {}
+fn Roll.sound_wheel(mut r: Roll, x: f32, y: f32, _dx: f32, dy: f32, mods: ui.Mods) {
+    if r.sound_at(x, y) is .Some(a) { r.spin_aim(a, dy, mods) }
+}
 
-fn sound_paint(_r: Roll, mut _v: ui.View<Msg>, _w: f32, _h: f32) {}
+/// The track, what it plays on, and its presets.
+fn track_paint(r: Roll, mut v: ui.View<Msg>, h: f32, px: f32, py: f32) {
+    let i = r.cur
+    let free = r.held is .None && r.menu is .None
+    fill(mut v, 0.0, 0.0, TRACK_W, h, rgb(PANEL))
+    fill(mut v, TRACK_W - 1.0, 0.0, 1.0, h, rgb(LINE))
+    let c = NAME_AT
+    round(mut v, c.x, c.y, c.w, c.h, if free && c.contains(px, py) { 0x3a3e48 } else { 0x2a2d35 })
+    fill(mut v, c.x, c.y + 4.0, 3.0, c.h - 8.0, rgb(COLORS[i % 8]))
+    words(mut v, r.tracks[i].name, c.x + 12.0, c.y + 6.0, c.w - 20.0, 20.0, 13.0, 0xffffff, .Left)
+    words(mut v, label(r.tracks[i].sound.path), c.x + 12.0, c.y + 26.0, c.w - 36.0, 18.0, 11.0, INK, .Left)
+    words(mut v, "...", c.x + c.w - 24.0, c.y + 24.0, 16.0, 18.0, 12.0, FAINT, .Right)
+    let all = presets_of(r, i)
+    if all.is_empty() { return }
+    words(mut v, "Preset", BACK_AT.x + 2.0, 65.0, 80.0, 15.0, 10.0, FAINT, .Left)
+    for b in [BACK_AT, PRESET_AT, NEXT_AT] { round(mut v, b.x, b.y, b.w, b.h, if free && b.contains(px, py) { 0x3a3e48 } else { 0x24262c }) }
+    words(mut v, "<", BACK_AT.x, BACK_AT.y, BACK_AT.w, BACK_AT.h, 13.0, INK, .Center)
+    words(mut v, ">", NEXT_AT.x, NEXT_AT.y, NEXT_AT.w, NEXT_AT.h, 13.0, INK, .Center)
+    let (name, same) = if r.preset_of(i) is .Some(p) { (all[p.0].name.clone(), p.1) } else { ("Your own", true) }
+    words(mut v, if same { name } else { "$name *" }, PRESET_AT.x + 8.0, PRESET_AT.y, PRESET_AT.w - 16.0, PRESET_AT.h, 11.0, INK, .Left)
+}
+
+fn sound_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let (px, py) = (r.px, r.py - r.place(.Sound).y)
+    fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
+    fill(mut v, 0.0, 0.0, w, 1.0, rgb(LINE))
+    track_paint(r, mut v, h, px, py)
+    let path = r.tracks[r.cur].sound.path.clone()
+    let x = WINDOW_AT.x
+    if daw.inst.is_plugin(path) {
+        words(mut v, label(path), x, 20.0, w - x - 12.0, 26.0, 18.0, INK, .Left)
+        let b = WINDOW_AT
+        round(mut v, b.x, b.y, b.w, b.h, if r.held is .None && r.menu is .None && b.contains(px, py) { 0x4a505e } else { 0x3a3e48 })
+        words(mut v, "Open its window", b.x, b.y, b.w, b.h, 14.0, 0xffffff, .Center)
+        words(mut v, "A plugin has its controls and presets in its own window. E opens and closes it.", x, 112.0, w - x - 12.0, 18.0, 11.0, FAINT, .Left)
+        return
+    }
+    let all = r.controls()
+    if all.is_empty() {
+        words(mut v, label(path), x, 20.0, w - x - 12.0, 26.0, 18.0, INK, .Left)
+        words(mut v, "It has no controls. Click on its name to play on something else.", x, 48.0, w - x - 12.0, 18.0, 11.0, FAINT, .Left)
+        return
+    }
+    let sets = groups(all)
+    let b = Board.of(sets, w, h)
+    let out: Vec<Dial> = []
+    for g in 0..sets.len() {
+        let c = b.groups[g]
+        round(mut v, c.x, c.y, c.w, c.h, 0x1e2025)
+        let title = sets[g].title.clone()
+        words(mut v, title, c.x + 8.0, c.y + 2.0, c.w - 12.0, 18.0, 11.0, INK, .Left)
+        for i in sets[g].first..sets[g].first + sets[g].count {
+            let a: Aim = .Param { track: r.cur, index: i }
+            let name = capital(all[i].name, if title.is_empty() { 0 } else { title.len() + 1 })
+            knob(r, mut v, mut out, a, name, b.knobs[i], b.size, COLORS[r.cur % 8], r.shows(a, b.knobs[i], px, py))
+        }
+    }
+    dials(mut v, out, w, h)
+}
+
+/// What is left of a name after its first `skip` letters, with a capital.
+fn capital(name: str, skip: u64) -> str {
+    let c = if skip < name.len() { name.byte(skip) } else { return name.clone() }
+    if c < 'a' || c > 'z' { return name[skip..].clone() }
+    let out = ""
+    std.text.push_scalar(mut out, (c - 32).to_u32())
+    out.push(name[skip + 1..])
+    out
+}

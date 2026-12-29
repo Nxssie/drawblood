@@ -36,6 +36,14 @@ pub fn params(k: Kind) -> Vec<Param> {
     }
 }
 
+/// What control `i` says when it is at `value`.
+pub fn text_of(_k: Kind, _i: u64, value: u32) -> str { "${(value + 5) / 10} %" }
+
+/// A sound to start from: a value for each control.
+pub struct Preset { name: str, params: Vec<u32> }
+
+pub fn presets(_k: Kind) -> Vec<Preset> { [] }
+
 /// A sound in memory for the sampler: `frames` interleaved stereo frames at 48 kHz. The plugins'
 /// thread owns the memory and frees it once the realtime thread has let go.
 @derive(Copy, Eq, Show)
