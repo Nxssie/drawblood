@@ -118,6 +118,8 @@ pub struct Roll {
     playing: bool = false
     /// Volume of everything, in thousandths.
     master: u32 = 700
+    /// The controls of the reverb and the delay, as `daw.mix.Effects.list` orders them.
+    effects: [u32; 6] = daw.mix.usual()
     /// The metronome.
     click: bool = false
     /// Keys played while the song plays become notes.
@@ -209,6 +211,7 @@ pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
         if r.tracks[i].sound.path.is_empty() { for c in r.params_of(i) { s.apply(c) } }
     }
     s.apply(.Master { level: r.master })
+    for k in 0..daw.mix.EFFECTS { s.apply(.Effect { index: k.to_u8(), value: r.effects[k] }) }
     s.apply(.Arm { track: r.cur.to_u8() })
     s.apply(.Click { on: r.click })
     s.apply(.Loop { from: r.loop_from.to_u32(), ticks: r.loop_ticks.to_u32() })
@@ -246,6 +249,16 @@ pub fn Roll.set_param(mut r: Roll, i: u64, k: u64, value: u32) {
     r.tracks[i].sound.params[k] = v
     r.dirty = true
     r.outbox.push(.Param { track: i.to_u8(), index: k.to_u8(), value: v })
+}
+
+/// Changes control `k` of the reverb and the delay.
+pub fn Roll.set_effect(mut r: Roll, k: u64, value: u32) {
+    if k >= daw.mix.EFFECTS { return }
+    let v = std.num.min(value, daw.mix.most(k))
+    if r.effects[k] == v { return }
+    r.effects[k] = v
+    r.dirty = true
+    r.outbox.push(.Effect { index: k.to_u8(), value: v })
 }
 
 /// A minor pentatonic, so random notes are bearable.

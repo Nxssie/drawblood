@@ -29,7 +29,8 @@ test "a note starts on its sample, and the cycle size does not change the sound"
     let first: u64 = 0
     while first < a.len() && a[first] == 0.0 { first += 1 }
     // 100 ticks are 2500 frames at 120 bpm; the attack may start from exact silence.
-    assert first / 2 >= 2500 && first / 2 < 2510
+    let at = first / 2 - daw.mix.LATENCY
+    assert at >= 2500 && at < 2510
     assert a == play(notes, 960, 30000, 100)
     assert a == play(notes, 960, 30000, 1024)
 }
@@ -74,7 +75,7 @@ test "commands come out as they went in, and a full queue says so" {
         assert l.pop() == .Some(c) && l.pop() == .Some(.Play) && l.pop() == .Some(.Seek { tick: 9 })
         assert l.pop() == .Some(.Preview { track: 3, pitch: 90, vel: 12 })
     }
-    for c in [Cmd.Tempo { tempo: 99900 }, .Loop { from: 3840, ticks: 9_984_000 }, .Level { track: 15, level: 1250 }, .Host { track: 7 }, .Pan { track: 2, pan: 2000 }, .Reverb { track: 3, send: 10 }, .Delay { track: 4, send: 999 }, .Master { level: 700 }, .Param { track: 15, index: 23, value: 1000 }, .Click { on: true }, .Arm { track: 9 }, .Key { pitch: 127, vel: 1, on: false }] {
+    for c in [Cmd.Tempo { tempo: 99900 }, .Loop { from: 3840, ticks: 9_984_000 }, .Level { track: 15, level: 1250 }, .Host { track: 7 }, .Pan { track: 2, pan: 2000 }, .Reverb { track: 3, send: 10 }, .Delay { track: 4, send: 999 }, .Master { level: 700 }, .Param { track: 15, index: 23, value: 1000 }, .Click { on: true }, .Arm { track: 9 }, .Key { pitch: 127, vel: 1, on: false }, .Effect { index: 5, value: 1000 }] {
         assert l.push(c) && l.pop() == .Some(c)
     }
     assert l.pop() is .None && l.idle()
@@ -184,11 +185,12 @@ test "a shorter loop starts over and the volume slides" {
     s.apply(.Loop { from: 0, ticks: 240 })
     assert s.pos() < 6000 && s.loop_len == 6000
     s.apply(.Level { track: 0, level: 0 })
-    s.render(mut mix, 128)
-    let _ = s.mix(mut mix, 128)
-    for i in 0..256u64 { mix[i] = 0.0 }
-    s.render(mut mix, 128)
-    let _ = s.mix(mut mix, 128)
+    // One cycle to slide, and one more for what the limiter still had.
+    for _ in 0..3u64 {
+        for i in 0..256u64 { mix[i] = 0.0 }
+        s.render(mut mix, 128)
+        let _ = s.mix(mut mix, 128)
+    }
     for x in mix { assert x == 0.0 }
 }
 

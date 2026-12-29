@@ -64,6 +64,8 @@ pub enum Cmd {
     Arm { track: u8 }
     /// A key of that keyboard, or of the window's. It sounds until it is let go.
     Key { pitch: u8, vel: u8, on: bool }
+    /// A control of the reverb or the delay, numbered as in `daw.mix.Effects.list`.
+    Effect { index: u8, value: u32 }
 }
 
 /// What a track plays on: one of our instruments, or a plugin. A plugin wants the notes of a whole cycle
@@ -313,6 +315,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
         .Master { level } => s.bus.level = level.to_f32() / 1000.0
         .Param { track, index, value } => s.parts[track.to_u64() % MAX_TRACKS].synth.own.set(index.to_u64(), value)
         .Host { .. } => {}
+        .Effect { index, value } => s.bus.set(index.to_u64(), value)
         .Click { on } => s.click.on = on
         .Arm { track } => {
             // The keys that are down stay with the track they started on.
@@ -530,6 +533,7 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .Click { on } => (14, if on { 1 } else { 0 })
         .Arm { track } => (15, track.to_u64())
         .Key { pitch, vel, on } => (16, key_word(pitch, vel, on))
+        .Effect { index, value } => (17, index.to_u64() << 32 | value.to_u64())
     }
     let i = tail % QUEUE * 2
     l.words[i].store(a, .Relaxed)
@@ -567,6 +571,7 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         14 => .Click { on: b == 1 }
         15 => .Arm { track: b.to_u8() }
         16 => key_of(b)
+        17 => .Effect { index: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
         _ => .Host { track: b.to_u8() }
     })
 }

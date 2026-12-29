@@ -1,0 +1,256 @@
+/// The reverb the tracks share: a hall of sixteen echoing lines that feed each other. What goes in
+/// is first smeared by a chain of allpasses, each line loses its highs a little faster than its
+/// lows, and their lengths drift slowly, so no pitch rings out.
+namespace daw.reverb
+
+const LINES: u64 = 16
+/// Room for each line, in samples. A line starts `STRIDE` after the one before: a little apart, so
+/// that writing to all of them at once does not fight for the same place in the cache.
+const SPAN: u64 = 4096
+const MASK: u64 = 4095
+const STRIDE: u64 = 4368
+/// Frames between two looks at the controls and at the drift.
+const STEP: u64 = 32
+/// How long each line is at full size.
+const LENGTHS: [f32; 16] = [911.0, 1427.0, 2203.0, 3371.0, 1693.0, 1009.0, 3089.0, 2399.0, 2609.0, 1847.0, 1097.0, 1301.0, 2011.0, 2843.0, 1553.0, 1201.0]
+/// The most a line drifts, in samples, and how fast each group of four does, in turns per second.
+const DRIFT: f32 = 7.0
+const RATES: [f32; 4] = [0.31, 0.43, 0.57, 0.73]
+/// The cosine of 6 kHz.
+const HIGH: f32 = 0.70710677
+/// Places between two samples that a line can be read at.
+const FINE: u64 = 512
+/// Four allpasses for the left and four for the right.
+const SMEAR: [u64; 8] = [229, 173, 613, 449, 241, 181, 587, 467]
+const SMEAR_SPAN: u64 = 1024
+/// Keeps the sums away from numbers so small that the processor slows down.
+const TINY: f32 = 1.0e-18
+/// Below this, 120 dB down, there is nothing left to hear.
+pub const QUIET: f32 = 1.0e-6
+
+pub struct Reverb {
+    lines: Vec<f32>
+    smear: Vec<f32>
+    /// How much of the four samples around it each of the `FINE` places takes.
+    between: Vec<f32>
+    head: u64 = 0
+    /// What was asked for, from 0 to 1, and where it is on its way there.
+    size: f32
+    damp: f32
+    size_now: f32
+    damp_now: f32
+    /// The size the lines have, which follows more slowly.
+    room: f32
+    /// Of each line: its length, what it keeps on each turn, and how much its highs are held back.
+    long: [f32; 16] = [0.0f32; 16]
+    keep: [f32; 16] = [0.0f32; 16]
+    dull: [f32; 16] = [0.0f32; 16]
+    low: [f32; 16] = [0.0f32; 16]
+    turn: [f32; 4] = [0.0, 0.13, 0.29, 0.41]
+    /// Where each line is read, behind the head, in 65536ths of a sample.
+    back: [i32; 16] = [0i32; 16]
+    /// The low cut before it all, two stages for each side.
+    cut: [f32; 4] = [0.0f32; 4]
+    /// Frames since there was anything to hear. Once every line is empty it sleeps.
+    still: u64 = SPAN
+}
+
+pub fn Reverb.new(size: f32, damp: f32) -> Reverb {
+    let between: Vec<f32> = []
+    for i in 0..FINE {
+        let t = i.to_f32() / FINE.to_f32()
+        between.push(t * (-0.5 + t * (1.0 - 0.5 * t)))
+        between.push(1.0 + t * t * (1.5 * t - 2.5))
+        between.push(t * (0.5 + t * (2.0 - 1.5 * t)))
+        between.push(t * t * (0.5 * t - 0.5))
+    }
+    let r = Reverb { lines: Vec.filled(LINES * STRIDE, 0.0), smear: Vec.filled(8 * SMEAR_SPAN, 0.0), between, size, damp, size_now: size, damp_now: damp, room: size }
+    r.fit()
+    for i in 0..LINES { r.back[i] = r.place(i) }
+    r
+}
+
+/// Forgets everything it was sounding.
+@budget(max_heap_allocs: 0)
+pub fn Reverb.clear(mut r: Reverb) {
+    for x in mut r.lines { x = 0.0 }
+    for x in mut r.smear { x = 0.0 }
+    r.low = [0.0f32; 16]
+    r.cut = [0.0f32; 4]
+    r.still = SPAN
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Reverb.asleep(r: Reverb) -> bool { r.still >= SPAN }
+
+/// Seconds the lows take to fade by 60 dB.
+@budget(max_heap_allocs: 0)
+fn seconds(size: f32) -> f32 { 0.4 * std.f32.exp(size * 3.2189) }
+
+/// Works out the lines from the size and the damping.
+@budget(max_heap_allocs: 0)
+fn Reverb.fit(mut r: Reverb) {
+    let lows = seconds(r.size_now)
+    let highs = lows * (0.95 - 0.8 * r.damp_now)
+    for i in 0..LINES {
+        r.long[i] = LENGTHS[i] * (0.55 + 0.65 * r.room)
+        let turn = -6.9078 * r.long[i] / daw.out.RATE.to_f32()
+        r.keep[i] = std.f32.exp(turn / lows)
+        // The one pole filter that turns 6 kHz down as much as `highs` asks for.
+        let ratio = std.num.max(std.f32.exp(turn / highs - turn / lows), 0.1)
+        let x = (1.0 - ratio * ratio * HIGH) / (1.0 - ratio * ratio)
+        r.dull[i] = 1.0 / (x + std.f32.sqrt(x * x - 1.0))
+    }
+}
+
+/// Where line `i` should be read now, its drift included.
+@budget(max_heap_allocs: 0)
+fn Reverb.place(r: Reverb, i: u64) -> i32 {
+    // Four lines share a speed, a quarter of a turn apart, so what one stretches another shortens.
+    let x = std.f32.sin((r.turn[i / 4] + (i % 4).to_f32() * 0.25) * 6.2831855)
+    ((r.long[i] + DRIFT * x) * 65536.0).to_i32()
+}
+
+/// Goes a little towards what was asked for: a jump would click, and a quick slide would howl.
+@budget(max_heap_allocs: 0)
+fn Reverb.settle(mut r: Reverb, frames: u64) {
+    if r.room == r.size && r.size_now == r.size && r.damp_now == r.damp { return }
+    let most = frames.to_f32() * 0.00005
+    r.size_now += std.num.clamp(r.size - r.size_now, -most, most)
+    r.damp_now += std.num.clamp(r.damp - r.damp_now, -most, most)
+    r.room += std.num.clamp(r.size - r.room, -most * 0.06, most * 0.06)
+    r.fit()
+}
+
+@inline(always) @overflow(wrap)
+fn smeared(mut ring: [f32], k: u64, head: u64, gain: f32, x: f32) -> f32 {
+    let old = ring[k * SMEAR_SPAN + ((head - SMEAR[k]) & (SMEAR_SPAN - 1))]
+    let new = x - gain * old
+    ring[k * SMEAR_SPAN + (head & (SMEAR_SPAN - 1))] = new
+    old + gain * new
+}
+
+/// Four of the lines, read where they are now.
+@inline(always) @overflow(wrap)
+fn taps(lines: [f32], between: [f32], back: [i32; 16], first: u64, head: u64) -> simd<f32, 4> {
+    let out: [f32; 4] = [0.0f32; 4]
+    for k in 0..4u64 {
+        let at = (head << 16) - back[first + k].to_u64()
+        let from = (first + k) * STRIDE + (((at >> 16) - 1) & MASK)
+        let four = std.simd.f32x4.load_slice(lines, from) * std.simd.f32x4.load_slice(between, (at >> 7 & (FINE - 1)) * 4)
+        out[k] = std.simd.f32x4.reduce_add(four)
+    }
+    std.simd.f32x4.from_array(out)
+}
+
+@inline(always) @overflow(wrap)
+fn put(mut lines: [f32], first: u64, head: u64, v: simd<f32, 4>) {
+    let x = std.simd.f32x4.to_array(v)
+    let at = head & MASK
+    for k in 0..4u64 {
+        lines[(first + k) * STRIDE + at] = x[k]
+        // The first samples again past the end, so that reading four never has to turn around.
+        if at < 4 { lines[(first + k) * STRIDE + at + SPAN] = x[k] }
+    }
+}
+
+@inline(always) @overflow(wrap)
+fn four(a: [f32; 16], i: u64) -> simd<f32, 4> { std.simd.f32x4.from_array([a[i], a[i + 1], a[i + 2], a[i + 3]]) }
+
+/// Takes half the sum of its four from each one: a turn that loses nothing.
+@inline(always)
+fn spun(v: simd<f32, 4>) -> simd<f32, 4> { v - std.simd.f32x4.splat(std.simd.f32x4.reduce_add(v) * 0.5) }
+
+/// Turns what was sent, in `mix`, into its reverb. `fed` says whether anything was.
+@budget(max_heap_allocs: 0)
+pub fn Reverb.render(mut r: Reverb, mut mix: [f32], frames: u64, fed: bool) {
+    if fed { r.still = 0 }
+    let done: u64 = 0
+    while done < frames {
+        let n = std.num.min(STEP, frames - done)
+        r.settle(n)
+        let peak = r.step(mut mix[done * 2..(done + n) * 2], n)
+        if fed || peak > QUIET { r.still = 0 } else { r.still += n }
+        done += n
+    }
+}
+
+@budget(max_heap_allocs: 0) @overflow(wrap)
+fn Reverb.step(mut r: Reverb, mut mix: [f32], frames: u64) -> f32 {
+    for k in 0..4u64 {
+        r.turn[k] += RATES[k] * frames.to_f32() / daw.out.RATE.to_f32()
+        if r.turn[k] >= 1.0 { r.turn[k] -= 1.0 }
+    }
+    let back = r.back
+    let slide: [i32; 16] = [0i32; 16]
+    for i in 0..LINES {
+        let to = r.place(i)
+        slide[i] = (to - back[i]) / frames.to_i32()
+        r.back[i] = to
+    }
+    let (ka, kb, kc, kd) = (four(r.keep, 0), four(r.keep, 4), four(r.keep, 8), four(r.keep, 12))
+    let (da, db, dc, dd) = (four(r.dull, 0), four(r.dull, 4), four(r.dull, 8), four(r.dull, 12))
+    let (la, lb, lc, ld) = (four(r.low, 0), four(r.low, 4), four(r.low, 8), four(r.low, 12))
+    let tiny = std.simd.f32x4.splat(TINY)
+    let half = std.simd.f32x4.splat(0.5)
+    let cut = r.cut
+    let head = r.head
+    let peak: f32 = 0.0
+    for i in 0..frames {
+        // The low cut, near 90 Hz.
+        cut[0] += (mix[i * 2] - cut[0]) * 0.0117
+        cut[1] += (mix[i * 2 + 1] - cut[1]) * 0.0117
+        let (x, y) = (mix[i * 2] - cut[0], mix[i * 2 + 1] - cut[1])
+        cut[2] += (x - cut[2]) * 0.0117
+        cut[3] += (y - cut[3]) * 0.0117
+        x = x - cut[2] + TINY
+        y = y - cut[3] + TINY
+        for k in 0..4u64 {
+            let gain: f32 = if k < 2 { 0.7 } else { 0.6 }
+            x = smeared(mut r.smear, k, head, gain, x)
+            y = smeared(mut r.smear, k + 4, head, gain, y)
+        }
+        let a = taps(r.lines, r.between, back, 0, head)
+        let b = taps(r.lines, r.between, back, 4, head)
+        let c = taps(r.lines, r.between, back, 8, head)
+        let d = taps(r.lines, r.between, back, 12, head)
+        for k in 0..LINES { back[k] += slide[k] }
+        la = a + (la - a) * da + tiny
+        lb = b + (lb - b) * db + tiny
+        lc = c + (lc - c) * dc + tiny
+        ld = d + (ld - d) * dd + tiny
+        // Two mixes of the lines with nothing in common, so left and right do not sound alike.
+        let l = std.simd.f32x4.to_array(la - lb + lc - ld)
+        let s = std.simd.f32x4.to_array(la + lb - lc - ld)
+        let left = (l[0] - l[1] + l[2] - l[3]) * 0.25
+        let right = (s[0] + s[1] - s[2] - s[3]) * 0.25
+        mix[i * 2] = left
+        mix[i * 2 + 1] = right
+        peak = std.num.max(peak, std.num.max(left.abs(), right.abs()))
+        a = la * ka
+        b = lb * kb
+        c = lc * kc
+        d = ld * kd
+        let all = (a + b + c + d) * half
+        // Every line goes on to all of them as loudly, and into the next group.
+        let send = std.simd.f32x4.from_array([x, y, -x, -y]) * half
+        put(mut r.lines, 4, head, spun(a - all) + send)
+        put(mut r.lines, 8, head, spun(b - all) + send)
+        put(mut r.lines, 12, head, spun(c - all) - send)
+        put(mut r.lines, 0, head, spun(d - all) + send)
+        head += 1
+    }
+    r.head = head
+    r.cut = cut
+    keep_low(mut r.low, 0, la)
+    keep_low(mut r.low, 4, lb)
+    keep_low(mut r.low, 8, lc)
+    keep_low(mut r.low, 12, ld)
+    peak
+}
+
+@inline(always) @overflow(wrap)
+fn keep_low(mut to: [f32; 16], first: u64, v: simd<f32, 4>) {
+    let x = std.simd.f32x4.to_array(v)
+    for k in 0..4u64 { to[first + k] = x[k] }
+}

@@ -1,0 +1,240 @@
+/// The mix, without PipeWire or a window.
+namespace daw.mix
+
+const N: u64 = 128
+
+priv fn silence() -> Vec<f32> { Vec.filled(N * 2, 0.0) }
+
+@overflow(wrap)
+priv fn noise(mut seed: u32) -> f32 {
+    seed = seed * 1664525 + 1013904223
+    (seed >> 8).to_f32() / 8388608.0 - 1.0
+}
+
+priv fn noisy(seed: u32, gain: f32) -> Vec<f32> {
+    let s = seed
+    let out: Vec<f32> = []
+    for _ in 0..N * 2 { out.push(noise(mut s) * gain) }
+    out
+}
+
+/// One cycle of a single track. Its memory was all there from the start.
+@budget(max_heap_allocs: 0)
+priv fn cycle(mut b: Bus, one: [f32], was: Strip, to: Strip, mut mix: [f32]) -> f32 {
+    for i in 0..mix.len { mix[i] = 0.0 }
+    b.start(N)
+    let _ = b.add(one, was, to, mut mix, N)
+    b.finish(mut mix, N, 12000)
+}
+
+/// The biggest step between two samples of one side.
+priv fn jump(xs: [f32], mut last: f32) -> f32 {
+    let top: f32 = 0.0
+    for i in 0..xs.len / 2 {
+        top = std.num.max(top, (xs[i * 2] - last).abs())
+        last = xs[i * 2]
+    }
+    top
+}
+
+test "a track in the middle at full volume goes in bit by bit as it is" {
+    let b = Bus.new()
+    let one = noisy(1, 0.9)
+    let mix = silence()
+    // Also when the cycle is not a whole number of vectors.
+    for frames in [128u64, 101, 3] {
+        for i in 0..N * 2 { mix[i] = 0.0 }
+        let peak = b.add(one, Strip {}, Strip {}, mut mix, frames)
+        assert peak == loudest(one[0..frames * 2])
+        for i in 0..frames * 2 { assert std.f32.to_bits(mix[i]) == std.f32.to_bits(one[i]) }
+    }
+}
+
+test "panned all the way one side is silent, and a stereo sound is not folded" {
+    let one = silence()
+    for i in 0..N {
+        one[i * 2] = 0.25
+        one[i * 2 + 1] = 0.5
+    }
+    for (pan, l, r) in [(-1.0f32, 0.35355338f32, 0.0f32), (1.0, 0.0, 0.70710677), (0.0, 0.25, 0.5)] {
+        let mix = silence()
+        let b = Bus.new()
+        let _ = b.add(one, Strip { pan }, Strip { pan }, mut mix, N)
+        for i in 0..N { assert (mix[i * 2] - l).abs() < 0.000001 && (mix[i * 2 + 1] - r).abs() < 0.000001 }
+        if pan != 0.0 { assert mix[if pan < 0.0 { 1u64 } else { 0u64 }] == 0.0 }
+    }
+}
+
+test "nothing clicks when volume, pan and sends jump" {
+    let one = silence()
+    for x in mut one { x = 0.5 }
+    let strips = [Strip {}, Strip { level: 0.0 }, Strip { pan: 1.0 }, Strip { pan: -1.0, reverb: 1.0 }, Strip { delay: 1.0 }, Strip { level: 0.3 }]
+    let b = Bus.new()
+    let mix = silence()
+    let was = Strip { level: 0.0 }
+    let last: f32 = 0.0
+    // A steady sound: any step is a click. Going from one side to the other in 128 frames takes 0.006.
+    for turn in 0..60u64 {
+        let to = strips[turn % 6]
+        let _ = cycle(mut b, one, was, to, mut mix)
+        assert jump(mix, mut last) < 0.02
+        was = to
+    }
+}
+
+test "the limiter leaves alone what fits" {
+    let b = Bus.new()
+    let mix = silence()
+    let before = silence()
+    for k in 0..200u64 {
+        let one = noisy(k.to_u32(), daw.limiter.CEILING)
+        let _ = cycle(mut b, one, Strip {}, Strip {}, mut mix)
+        for i in 0..N * 2 {
+            let was = if i < LATENCY * 2 { before[N * 2 - LATENCY * 2 + i] } else { one[i - LATENCY * 2] }
+            assert mix[i] == was
+        }
+        before = one
+    }
+}
+
+test "the limiter never lets anything past, and then goes back to leaving it alone" {
+    let b = Bus.new()
+    let mix = silence()
+    let seed: u32 = 5
+    for k in 0..2000u64 {
+        // Bursts of anything up to 38 dB too loud, single spikes, and square waves.
+        let one = noisy(k.to_u32(), if k % 7 < 3 { 80.0 * noise(mut seed).abs() } else { 0.5 })
+        if k % 11 == 0 { one[k % 256] = -99.0 }
+        if k % 13 == 0 { for i in 0..N * 2 { one[i] = if i / 40 % 2 == 0 { 3.0 } else { -3.0 } } }
+        let peak = cycle(mut b, one, Strip {}, Strip {}, mut mix)
+        assert peak <= daw.limiter.CEILING && loudest(mix) == peak
+    }
+    let quiet = noisy(1, 0.5)
+    for _ in 0..1500u64 { let _ = cycle(mut b, quiet, Strip {}, Strip {}, mut mix) }
+    for i in 0..N * 2 - LATENCY * 2 { assert mix[LATENCY * 2 + i] == quiet[i] }
+}
+
+test "the size of the cycle does not change what the limiter does" {
+    let whole: Vec<f32> = []
+    let seed: u32 = 9
+    for i in 0..12000u64 { whole.push(noise(mut seed) * if i % 5000 < 700 { 4.0 } else { 0.6 }) }
+    let a = whole.clone()
+    let b = whole.clone()
+    for (xs, n) in [(1u64, 1000u64), (2, 74)] {
+        let l = daw.limiter.Limiter.new()
+        let at: u64 = 0
+        while at < whole.len() {
+            let to = std.num.min(at + n, whole.len())
+            let peak = loudest(whole[at..to])
+            if xs == 1 { l.render(mut a[at..to], (to - at) / 2, peak) } else { l.render(mut b[at..to], (to - at) / 2, peak) }
+            at = to
+        }
+    }
+    assert a == b
+}
+
+test "a broken plugin is left out, and does not take the others with it" {
+    let wet = Strip { reverb: 1.0, delay: 1.0 }
+    for bad in [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY, 1.0e30] {
+        let b = Bus.new()
+        let mix = silence()
+        let good = noisy(1, 0.2)
+        let one = good.clone()
+        one[77] = bad
+        assert b.add(one, wet, wet, mut mix, N) == 0.0
+        assert b.add(good, Strip {}, Strip {}, mut mix, N) > 0.0
+        assert mix == good && loudest(b.reverb) == 0.0 && loudest(b.delay) == 0.0
+    }
+}
+
+test "a bad sample in the mix itself never comes out nor stays" {
+    let b = Bus.new()
+    let wet = Strip { reverb: 1.0, delay: 1.0 }
+    let good = noisy(1, 0.2)
+    let mix = silence()
+    for _ in 0..200u64 { let _ = cycle(mut b, good, wet, wet, mut mix) }
+    b.start(N)
+    for i in 0..N * 2 { mix[i] = if i == 100 { std.f32.NAN } else { 0.1 } }
+    let _ = b.add(good, wet, wet, mut mix, N)
+    assert b.finish(mut mix, N, 12000) <= 1.0
+    for _ in 0..10u64 {
+        assert loudest(mix) <= 1.0
+        let _ = cycle(mut b, good, Strip {}, Strip {}, mut mix)
+    }
+    for i in 0..N * 2 - LATENCY * 2 { assert mix[LATENCY * 2 + i] == good[i] }
+}
+
+test "the effects sleep once their tails have died, and wake up again" {
+    let b = Bus.new()
+    b.set(0, 300)
+    b.set(4, 600)
+    let mix = silence()
+    assert b.hall.asleep() && b.echo.asleep()
+    let one = noisy(1, 0.5)
+    let none = silence()
+    let wet = Strip { reverb: 1.0, delay: 1.0 }
+    for _ in 0..3u64 {
+        let _ = cycle(mut b, one, wet, wet, mut mix)
+        assert !b.hall.asleep() && !b.echo.asleep()
+        let heard: f32 = 0.0
+        for _ in 0..500u64 { heard = std.num.max(heard, cycle(mut b, none, wet, wet, mut mix)) }
+        assert heard > 0.01 && !b.hall.asleep() && !b.echo.asleep()
+        for _ in 0..8000u64 { let _ = cycle(mut b, none, wet, wet, mut mix) }
+        assert b.hall.asleep() && b.echo.asleep() && loudest(mix) == 0.0
+    }
+}
+
+test "echoes come in time and change sides, and their controls are kept within reach" {
+    let b = Bus.new()
+    b.set(3, 99)
+    assert b.effects.delay_time == 7 && times().len() == daw.delay.TIMES
+    b.set(3, 0)
+    b.set(5, 1000)
+    let d = daw.delay.Delay.new()
+    let out: Vec<f32> = Vec.filled(40000, 0.0)
+    out[0] = 1.0
+    out[1] = 1.0
+    // A sixteenth at 120 bpm lasts 6000 frames.
+    for k in 0..80u64 { d.render(mut out[k * 500..(k + 1) * 500], 250, 0, 12000, 0.8, k == 0) }
+    assert out[12000] == 1.0 && out[12001].abs() < 0.000001 && out[11998] == 0.0
+    assert out[24001] > 0.2 && out[24000].abs() < 0.000001
+}
+
+test "another tempo does not make the delay click" {
+    let d = daw.delay.Delay.new()
+    let last: f32 = 0.0
+    let mix = silence()
+    let tempo: u64 = 12000
+    let turn: f32 = 0.0
+    for k in 0..3000u64 {
+        for i in 0..N {
+            // 200 Hz, so at most 0.026 from one sample to the next.
+            mix[i * 2] = std.f32.sin(turn * 6.2831855)
+            mix[i * 2 + 1] = mix[i * 2]
+            turn += 200.0 / 48000.0
+            if turn >= 1.0 { turn -= 1.0 }
+        }
+        if k % 40 == 0 { tempo = 6000 + k * 7919 % 14000 }
+        d.render(mut mix, N, 4, tempo, 0.0, true)
+        // The first echo starts at once.
+        assert jump(mix, mut last) < 0.03
+    }
+}
+
+test "an echo from before it slept does not come back" {
+    let d = daw.delay.Delay.new()
+    let one = noisy(1, 0.5)
+    let mix = one.clone()
+    d.render(mut mix, N, 0, 12000, 0.0, true)
+    for _ in 0..200u64 {
+        for x in mut mix { x = 0.0 }
+        d.render(mut mix, N, 0, 12000, 0.0, false)
+    }
+    assert d.asleep()
+    // A half note reaches further back than all of that.
+    for k in 0..400u64 {
+        for x in mut mix { x = 0.0 }
+        d.render(mut mix, N, 7, 12000, 0.0, k == 0)
+        assert loudest(mix) == 0.0
+    }
+}

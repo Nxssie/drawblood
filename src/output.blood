@@ -195,7 +195,8 @@ fn cycle(mut st: RtState) needs { std.Unsafe, daw.pw.Rt, daw.vst3.Sys } {
     let delay: u64 = if t.delay > 0 { t.delay.to_u64() } else { 0 }
     let clock = st.voice.song.clock()
     clock.when = if t.now > 0 { t.now.to_u64() } else { start }
-    clock.delay = delay
+    // The limiter keeps the sound a little longer.
+    clock.delay = delay + daw.mix.LATENCY
     let frames = fill(mut st.voice, s, t.size)
     let peaks: [f32; 17] = [st.voice.peak; 17]
     for i in 0..daw.song.MAX_TRACKS {
