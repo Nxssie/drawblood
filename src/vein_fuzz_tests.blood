@@ -1,0 +1,241 @@
+/// Deterministic fuzz tests for the `.vein` reader.
+namespace daw.vein
+
+priv fn fuzz_rnd(mut seed: u64, n: u64) -> u64 {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+    seed % n
+}
+
+priv fn fuzz_range(mut seed: u64, lo: u64, hi: u64) -> u64 {
+    lo + fuzz_rnd(mut seed, hi - lo + 1)
+}
+
+priv const FUZZ_NAMES: [str; 6] = ["Track", "My bass", "Café ñandú", "Batería y bajo", "Lead 2", "ÉCOLE"]
+priv const FUZZ_PATHS: [str; 5] = ["", "/plugins/A B.vst3", "builtin:drums", "/sounds/kick.wav", "/plugins/Café.vst3"]
+
+priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
+    let count = fuzz_range(mut seed, 1, daw.song.MAX_TRACKS)
+    let tracks: Vec<daw.roll.Track> = []
+    for ti in 0..count {
+        let notes: Vec<daw.song.Note> = []
+        let how_many = fuzz_rnd(mut seed, 13)
+        for _ in 0..how_many {
+            let start = fuzz_range(mut seed, 0, MAX_TICK.to_u64())
+            notes.push(daw.song.Note {
+                start: start.to_u32()
+                len: fuzz_range(mut seed, 1, MAX_TICK.to_u64() - start + 1).to_u32()
+                pitch: fuzz_range(mut seed, 0, 127).to_u8()
+                vel: fuzz_range(mut seed, 1, 127).to_u8()
+            })
+        }
+        let params: Vec<u32> = []
+        let how_params = fuzz_rnd(mut seed, daw.inst.PARAMS + 1)
+        for _ in 0..how_params { params.push(fuzz_range(mut seed, 0, 1000).to_u32()) }
+        let path = FUZZ_PATHS[fuzz_rnd(mut seed, FUZZ_PATHS.len())].clone()
+        let state = if path.is_empty() || fuzz_rnd(mut seed, 2) == 0 { "" } else {
+            let bytes: Vec<u8> = []
+            let n = fuzz_rnd(mut seed, 9)
+            for _ in 0..n { bytes.push(fuzz_rnd(mut seed, 256).to_u8()) }
+            text_of(bytes)
+        }
+        tracks.push(daw.roll.Track {
+            name: FUZZ_NAMES[fuzz_rnd(mut seed, FUZZ_NAMES.len())].clone()
+            notes
+            level: fuzz_range(mut seed, 0, daw.roll.LOUDEST.to_u64()).to_u32()
+            pan: fuzz_range(mut seed, 0, 2000).to_u32()
+            reverb: fuzz_range(mut seed, 0, 1000).to_u32()
+            delay: fuzz_range(mut seed, 0, 1000).to_u32()
+            mute: fuzz_rnd(mut seed, 2) == 1
+            solo: fuzz_rnd(mut seed, 2) == 1
+            sound: Sound { path, state, params }
+        })
+    }
+    let effects: [u32; 6] = daw.mix.usual()
+    if fuzz_rnd(mut seed, 3) != 0 {
+        for k in 0..daw.mix.EFFECTS { effects[k] = fuzz_range(mut seed, 0, daw.mix.most(k).to_u64()).to_u32() }
+    }
+    let loop_from = if fuzz_rnd(mut seed, 4) == 0 { 0.0f32 } else { fuzz_range(mut seed, 1, 10_000_000).to_f32() }
+    daw.roll.Roll {
+        tracks
+        tempo: fuzz_range(mut seed, 2000, 99_900).to_u32()
+        loop_from
+        loop_ticks: fuzz_range(mut seed, 240, 10_000_000).to_f32()
+        alive: ((1u64 << count) - 1).to_u32()
+        master: fuzz_range(mut seed, 0, daw.roll.LOUDEST.to_u64()).to_u32()
+        effects
+    }
+}
+
+test "random songs survive two writes and a read" {
+    let seed: u64 = 0x1234_5678
+    for _ in 0..200 {
+        let r = fuzz_song(mut seed)
+        let first = write(r)
+        let back = read(first)?
+        let second = write(back)
+        assert second == first
+    }
+}
+
+priv fn fuzz_join(ls: Vec<str>) -> str {
+    let s = std.text.join(ls, "\n")
+    s.push("\n")
+    s
+}
+
+priv const FUZZ_BAD_NUMBERS: [str; 7] = ["-1", "4294967296", "99999999999999999999", "nan", "1e9", "", "x"]
+priv const FUZZ_EXTRA_LINES: [str; 11] = [
+    "note 0 240 60 100", "track X", "bpm nan", "level -1", "plugin", "state %%%",
+    "", "effects", "garbage", "note 1 2 3 4 5", "track",
+]
+
+priv fn fuzz_cut(mut seed: u64, text: str) -> str {
+    let at = std.text.floor_char_boundary(text, fuzz_rnd(mut seed, text.len() + 1))
+    text[0..at].clone()
+}
+
+priv fn fuzz_delete(mut seed: u64, text: str) -> str {
+    let ls = text.lines()
+    if ls.len() == 0 { return text.clone() }
+    let gone = fuzz_rnd(mut seed, ls.len())
+    let out: Vec<str> = []
+    for i in 0..ls.len() {
+        if i != gone { out.push(ls[i].clone()) }
+    }
+    fuzz_join(out)
+}
+
+priv fn fuzz_repeat_line(mut seed: u64, text: str) -> str {
+    let ls = text.lines()
+    if ls.len() == 0 { return text.clone() }
+    let at = fuzz_rnd(mut seed, ls.len())
+    let out: Vec<str> = []
+    for i in 0..ls.len() {
+        out.push(ls[i].clone())
+        if i == at { out.push(ls[i].clone()) }
+    }
+    fuzz_join(out)
+}
+
+priv fn fuzz_swap_words(mut seed: u64, text: str) -> str {
+    let ls = text.lines()
+    if ls.len() == 0 { return text.clone() }
+    let start = fuzz_rnd(mut seed, ls.len())
+    let at = ls.len()
+    for off in 0..ls.len() {
+        let i = (start + off) % ls.len()
+        if std.text.split(ls[i], " ").len() >= 2 { at = i; break }
+    }
+    if at == ls.len() { return text.clone() }
+    let w = std.text.split(ls[at], " ")
+    let i = fuzz_rnd(mut seed, w.len())
+    let k = (i + 1 + fuzz_rnd(mut seed, w.len() - 1)) % w.len()
+    let tmp = w[i].clone()
+    w[i] = w[k].clone()
+    w[k] = tmp
+    let out: Vec<str> = []
+    for n in 0..ls.len() {
+        if n == at { out.push(std.text.join(w, " ")) } else { out.push(ls[n].clone()) }
+    }
+    fuzz_join(out)
+}
+
+priv fn fuzz_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+priv fn fuzz_replace_number(mut seed: u64, text: str) -> str {
+    let ls = text.lines()
+    let count: u64 = 0
+    for i in 0..ls.len() {
+        let w = std.text.split(ls[i], " ")
+        for k in 0..w.len() { if fuzz_digits(w[k]) { count += 1 } }
+    }
+    if count == 0 { return text.clone() }
+    let pick = fuzz_rnd(mut seed, count)
+    let rep = FUZZ_BAD_NUMBERS[fuzz_rnd(mut seed, FUZZ_BAD_NUMBERS.len())]
+    let out: Vec<str> = []
+    let seen: u64 = 0
+    for i in 0..ls.len() {
+        let w = std.text.split(ls[i], " ")
+        for k in 0..w.len() {
+            if fuzz_digits(w[k]) {
+                if seen == pick { w[k] = rep.clone() }
+                seen += 1
+            }
+        }
+        out.push(std.text.join(w, " "))
+    }
+    fuzz_join(out)
+}
+
+priv fn fuzz_insert_line(mut seed: u64, text: str) -> str {
+    let ls = text.lines()
+    let at = fuzz_rnd(mut seed, ls.len() + 1)
+    let add = FUZZ_EXTRA_LINES[fuzz_rnd(mut seed, FUZZ_EXTRA_LINES.len())]
+    let out: Vec<str> = []
+    for i in 0..ls.len() {
+        if i == at { out.push(add.clone()) }
+        out.push(ls[i].clone())
+    }
+    if at == ls.len() { out.push(add.clone()) }
+    fuzz_join(out)
+}
+
+priv fn fuzz_damage(mut seed: u64, base: str) -> str {
+    let op = fuzz_rnd(mut seed, 6)
+    if op == 0 { fuzz_cut(mut seed, base) }
+    else if op == 1 { fuzz_delete(mut seed, base) }
+    else if op == 2 { fuzz_repeat_line(mut seed, base) }
+    else if op == 3 { fuzz_swap_words(mut seed, base) }
+    else if op == 4 { fuzz_replace_number(mut seed, base) }
+    else { fuzz_insert_line(mut seed, base) }
+}
+
+/// 0 refused, 1 read and written back, 2 a song whose write is unreadable.
+priv fn fuzz_outcome(text: str) -> u8 {
+    let r = try { read(text)? } catch { Bad { .. } => return 0 }
+    let again = write(r)
+    try {
+        let _ = read(again)?
+    } catch { Bad { .. } => return 2 }
+    1
+}
+
+test "damaged songs are refused or read back, never trap" {
+    let seed: u64 = 0x9E37_79B9
+    let base = write(fuzz_song(mut seed))
+    let accepted: u64 = 0
+    let refused: u64 = 0
+    for _ in 0..2000 {
+        let text = fuzz_damage(mut seed, base)
+        let outcome = fuzz_outcome(text)
+        assert outcome != 2
+        if outcome == 0 { refused += 1 } else { accepted += 1 }
+    }
+    assert accepted > 0 && refused > 0
+}
+
+test "a track holds exactly as many notes as the song allows" {
+    let r = daw.roll.Roll {}
+    let notes: Vec<daw.song.Note> = []
+    for i in 0..daw.song.MAX_NOTES {
+        notes.push(daw.song.Note { start: (i % 100).to_u32(), len: 1, pitch: (i % 128).to_u8(), vel: 100 })
+    }
+    r.tracks[0].notes = notes
+    let text = write(r)
+    let back = read(text)?
+    assert back.tracks[0].notes.len() == daw.song.MAX_NOTES
+    let more = text.clone()
+    more.push("note 0 1 60 100\n")
+    let refused = try {
+        let _ = read(more)?
+        false
+    } catch { Bad { .. } => true }
+    assert refused
+}
