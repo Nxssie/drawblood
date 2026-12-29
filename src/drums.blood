@@ -35,19 +35,23 @@ const LENS: [u64; 6] = [1, 7, 11, 15, 18, 24]
 const VOLUMES: [u64; 6] = [5, 9, 13, 16, 19, 20]
 
 const NAMES: [str; 24] = [
-    "Kick tune", "Kick len", "Punch", "Click", "Kick dirt", "Kick vol"
-    "Snr tune", "Snr len", "Snap", "Snr vol"
-    "Hat tune", "Hat len", "Hat metal", "Hat vol"
-    "Tom tune", "Tom len", "Tom vol"
-    "Cym tune", "Cym len", "Cym vol"
-    "Perc vol", "Room", "Drive", "Crush"
+    "Tune", "Length", "Punch", "Click", "Dirt", "Volume"
+    "Tune", "Length", "Snap", "Volume"
+    "Tune", "Length", "Metal", "Volume"
+    "Tune", "Length", "Volume"
+    "Tune", "Length", "Volume"
+    "Percus.", "Room", "Drive", "Crush"
 ]
 const STUDIO: [u32; 24] = [500, 500, 500, 500, 300, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 250, 200, 0]
 
 pub fn params() -> Vec<daw.inst.Param> {
     let out: Vec<daw.inst.Param> = []
-    for i in 0..24u64 { out.push(daw.inst.Param { name: NAMES[i].clone(), start: STUDIO[i] }) }
+    for i in 0..24u64 { out.push(daw.inst.Param { name: NAMES[i].clone(), start: STUDIO[i], group: group_of(i) }) }
     out
+}
+
+fn group_of(i: u64) -> str {
+    if i < 6 { "Kick" } else if i < 10 { "Snare" } else if i < 14 { "Hats" } else if i < 17 { "Toms" } else if i < 20 { "Cymbals" } else { "Kit" }
 }
 
 pub fn text_of(i: u64, value: u32) -> str {
@@ -60,16 +64,15 @@ pub fn text_of(i: u64, value: u32) -> str {
     daw.knob.percent(daw.knob.part(value))
 }
 
-pub struct Preset { name: str, params: Vec<u32> }
 
-pub fn presets() -> Vec<Preset> {
+pub fn presets() -> Vec<daw.inst.Preset> {
     [
-        Preset { name: "Studio", params: std.slice.to_vec(STUDIO) }
-        Preset { name: "808", params: [380, 860, 260, 180, 180, 500, 480, 420, 420, 480, 470, 560, 900, 470, 420, 700, 480, 430, 560, 460, 540, 60, 180, 0] }
-        Preset { name: "909", params: [540, 440, 760, 680, 520, 500, 540, 520, 640, 500, 560, 520, 760, 500, 540, 520, 500, 560, 520, 500, 480, 120, 260, 0] }
-        Preset { name: "Tight", params: [560, 300, 700, 620, 420, 510, 580, 280, 600, 500, 600, 320, 380, 470, 560, 320, 480, 580, 330, 440, 480, 60, 220, 0] }
-        Preset { name: "Big room", params: [460, 640, 600, 480, 460, 500, 440, 660, 560, 510, 480, 560, 440, 460, 440, 660, 510, 450, 640, 480, 480, 700, 200, 0] }
-        Preset { name: "Lo-fi", params: [440, 420, 380, 260, 620, 500, 400, 440, 380, 500, 380, 420, 300, 440, 420, 440, 490, 360, 420, 420, 460, 300, 420, 520] }
+        daw.inst.Preset { name: "Studio", params: std.slice.to_vec(STUDIO) }
+        daw.inst.Preset { name: "808", params: [380, 860, 260, 180, 180, 500, 480, 420, 420, 480, 470, 560, 900, 470, 420, 700, 480, 430, 560, 460, 540, 60, 180, 0] }
+        daw.inst.Preset { name: "909", params: [540, 440, 760, 680, 520, 500, 540, 520, 640, 500, 560, 520, 760, 500, 540, 520, 500, 560, 520, 500, 480, 120, 260, 0] }
+        daw.inst.Preset { name: "Tight", params: [560, 300, 700, 620, 420, 510, 580, 280, 600, 500, 600, 320, 380, 470, 560, 320, 480, 580, 330, 440, 480, 60, 220, 0] }
+        daw.inst.Preset { name: "Big room", params: [460, 640, 600, 480, 460, 500, 440, 660, 560, 510, 480, 560, 440, 460, 440, 660, 510, 450, 640, 480, 480, 700, 200, 0] }
+        daw.inst.Preset { name: "Lo-fi", params: [440, 420, 380, 260, 620, 500, 400, 440, 380, 500, 380, 420, 300, 440, 420, 440, 490, 360, 420, 420, 460, 300, 420, 520] }
     ]
 }
 

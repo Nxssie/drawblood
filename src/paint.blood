@@ -96,8 +96,26 @@ fn notes(r: Roll, mut v: ui.View<Msg>, track: u64, w: f32, h: f32) {
     }
 }
 
+/// The drum kit's keys say what they play.
+fn pads(r: Roll, mut v: ui.View<Msg>, h: f32) {
+    let c = r.cam
+    fill(mut v, 0.0, TOP, KEYS_W, h - TOP, rgb(PANEL))
+    for p in 0..128u64 {
+        let pitch = p.to_u8()
+        let y = c.y_of(pitch)
+        let name = daw.drums.pad(pitch)
+        if name.is_empty() || y + c.row < TOP || y > h { continue }
+        fill(mut v, 0.0, y, KEYS_W, c.row - 1.0, rgb(0x2a2d35))
+        if c.row >= 10.0 && y >= TOP { words(mut v, name, 4.0, y, KEYS_W - 6.0, c.row - 1.0, std.num.min(c.row * 0.7, 10.0), INK, .Left) }
+    }
+}
+
 fn keyboard(r: Roll, mut v: ui.View<Msg>, h: f32) {
     let c = r.cam
+    if r.tracks[r.cur].sound.path == daw.inst.DRUMS {
+        pads(r, mut v, h)
+        return
+    }
     fill(mut v, 0.0, TOP, KEYS_W, h - TOP, rgb(0xd9dbe0))
     for p in 0..128u64 {
         let pitch = p.to_u8()

@@ -42,7 +42,7 @@ const STARTS: [u32; 13] = [472, 500, 0, 1000, 0, 0, 0, 500, 1000, 370, 1000, 700
 
 pub fn params() -> Vec<daw.inst.Param> {
     let out: Vec<daw.inst.Param> = []
-    for i in 0..CONTROLS { out.push(daw.inst.Param { name: NAMES[i].clone(), start: STARTS[i] }) }
+    for i in 0..CONTROLS { out.push(daw.inst.Param { name: NAMES[i].clone(), start: STARTS[i], group: if i < ATTACK { "Sample" } else if i < CUTOFF { "Amp" } else { "Tone" } }) }
     out
 }
 

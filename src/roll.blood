@@ -205,6 +205,13 @@ pub fn Roll.follow(mut r: Roll, head: f32, w: f32) {
     if was && r.grab is .None && r.edit is .None && !r.cam.shows(head, w) { r.cam.x = head }
 }
 
+/// Brings the kick to the bottom of the piano roll.
+pub fn Roll.show_pads(mut r: Roll) {
+    let h = r.grid_h()
+    r.cam.y = 127.0 - 34.0 - h / r.cam.row
+    r.cam.fit(h)
+}
+
 /// The volume track `i` should be heard at, in thousandths.
 pub fn Roll.level_of(r: Roll, i: u64) -> u32 {
     if !r.is_alive(i) || r.tracks[i].mute { return 0 }

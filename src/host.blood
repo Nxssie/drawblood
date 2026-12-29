@@ -241,6 +241,7 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
                     r.tracks[track].past.push(move old)
                 }
                 r.dirty = true
+                if track == r.cur && r.tracks[track].sound.path == daw.inst.DRUMS { r.show_pads() }
             } else { k.moves.push(Move { track, plugin, sample, kind: daw.inst.Kind.of(path) }) }
             if r.tracks[track].sound.state.is_empty() { r.tracks[track].sound.state = heard.clone() }
             r.tracks[track].heard = heard

@@ -41,14 +41,15 @@ pub fn params(k: Kind) -> Vec<Param> {
 pub fn text_of(k: Kind, i: u64, value: u32) -> str {
     match k {
         .Synth => daw.synth.text_of(i, value)
-        _ => "${(value + 5) / 10} %"
+        .Drums => daw.drums.text_of(i, value)
+        .Sampler => daw.sampler.text_of(i, value)
     }
 }
 
 /// A sound to start from: a value for each control.
 pub struct Preset { name: str, params: Vec<u32> }
 
-pub fn presets(k: Kind) -> Vec<Preset> { if k == .Synth { daw.synth.presets() } else { [] } }
+pub fn presets(k: Kind) -> Vec<Preset> { match k { .Synth => daw.synth.presets(), .Drums => daw.drums.presets(), .Sampler => [] } }
 
 /// A sound in memory for the sampler: `frames` interleaved stereo frames at 48 kHz. The plugins'
 /// thread owns the memory and frees it once the realtime thread has let go.
