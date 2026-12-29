@@ -185,13 +185,25 @@ pub enum Aid { Humanise, Swing, Chord, Scale, Root }
 
 const AIDS: [(Aid, f32); 5] = [(.Humanise, 60.0), (.Swing, 72.0), (.Chord, 64.0), (.Scale, 104.0), (.Root, 28.0)]
 
-/// Where each one is in the strip, in a window with room for it.
+const FIRST: [Aid; 4] = [.Scale, .Chord, .Swing, .Humanise]
+
+/// Where each one is in the strip. In a narrow window the last ones of `FIRST` are left out.
 fn Roll.aids(r: Roll) -> Vec<(Aid, ui.Rect)> {
-    let out: Vec<(Aid, ui.Rect)> = []
     let x = r.place(.Title).w - 4.0 - if r.layout == .Split { OTHERS_W + APART } else { 0.0 }
+    let room = x - CHIP_W - 8.0
+    let shown: Vec<Aid> = []
+    // The key and the scale go together.
+    for one in FIRST {
+        let wide: f32 = 0.0
+        for a in AIDS { if a.0 == one || one == .Scale && a.0 == .Root { wide += a.1 + 5.0 } }
+        if wide > room { break }
+        room -= wide
+        shown.push(one)
+        if one == .Scale { shown.push(.Root) }
+    }
+    let out: Vec<(Aid, ui.Rect)> = []
     for a in AIDS {
-        // The key and the scale go together.
-        if x - a.1 < CHIP_W + 8.0 + if a.0 == .Scale { AIDS[4].1 + 1.0 } else { 0.0 } { break }
+        if !shown.contains(a.0) { continue }
         x -= a.1
         out.push((a.0, ui.Rect.new(x, 1.0, a.1, HEADER_H - 3.0)))
         x -= if a.0 == .Scale { 1.0 } else { 5.0 }

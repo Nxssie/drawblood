@@ -102,7 +102,7 @@ def section(bar):
 
 
 class Track:
-    def __init__(self, name, level, pan=1000, reverb=0, delay=0, plugin=None, preset=None):
+    def __init__(self, name, level, pan=1000, reverb=0, delay=0, plugin=None, preset=None, drive=0, duck=0):
         self.name = name
         self.level = level
         self.pan = pan
@@ -110,6 +110,8 @@ class Track:
         self.delay = delay
         self.plugin = plugin
         self.preset = preset
+        self.drive = drive
+        self.duck = duck
         self.notes = []
 
 
@@ -355,12 +357,12 @@ def add_motif(tr, start_bar, bars, vel):
 def build():
     tracks = [
         Track("Drums", 820, pan=1000, reverb=120, delay=0, plugin="builtin:drums"),
-        Track("Bass", 760, pan=1000, reverb=0, delay=0, preset="Round Bass"),
-        Track("Chords", 600, pan=1120, reverb=300, delay=120, preset="Warm Keys"),
-        Track("Pad", 470, pan=1000, reverb=650, delay=180, preset="Air Pad"),
+        Track("Bass", 760, pan=1000, reverb=0, delay=0, preset="Round Bass", drive=250, duck=500),
+        Track("Chords", 600, pan=1120, reverb=300, delay=120, preset="Warm Keys", duck=450),
+        Track("Pad", 470, pan=1000, reverb=650, delay=180, preset="Air Pad", duck=700),
         Track("Pluck", 560, pan=820, reverb=320, delay=420, preset="Pluck"),
         Track("Lead", 720, pan=1000, reverb=380, delay=320, preset="Saw Lead"),
-        Track("Arp", 520, pan=1180, reverb=280, delay=350, preset="Muted Pluck"),
+        Track("Arp", 520, pan=1180, reverb=280, delay=350, preset="Muted Pluck", duck=250),
         Track("Bell", 460, pan=880, reverb=600, delay=380, preset="Bell"),
     ]
     drums, bass, chords, pad, pluck, lead, arp, bell = tracks
@@ -441,7 +443,7 @@ def check(tracks):
 
 
 def write(tracks, path):
-    lines = ["vein 3", f"bpm {BPM}", f"loop {TOTAL}", f"master {MASTER}"]
+    lines = ["vein 4", f"bpm {BPM}", f"loop {TOTAL}", f"master {MASTER}", "scale A Minor"]
     for t in tracks:
         lines.append(f"track {t.name}")
         lines.append(f"level {t.level}")
@@ -451,6 +453,10 @@ def write(tracks, path):
             lines.append(f"reverb {t.reverb}")
         if t.delay > 0:
             lines.append(f"delay {t.delay}")
+        if t.drive > 0:
+            lines.append(f"drive {t.drive}")
+        if t.duck > 0:
+            lines.append(f"duck {t.duck}")
         if t.plugin:
             lines.append(f"plugin {t.plugin}")
         if t.preset:
@@ -473,13 +479,15 @@ def read_back(text, tracks):
             continue
         w = line.split(" ")
         if w[0] == "vein":
-            assert len(w) == 2 and w[1] == "3"
+            assert len(w) == 2 and w[1] == "4"
         elif w[0] == "bpm":
             head["bpm"] = float(w[1])
         elif w[0] == "loop":
             head["loop"] = int(w[1])
         elif w[0] == "master":
             head["master"] = int(w[1])
+        elif w[0] == "scale":
+            assert line == "scale A Minor"
         elif w[0] == "track":
             seen.append({"name": line[6:], "notes": [], "params": None, "plugin": None})
         elif w[0] == "params":
@@ -489,7 +497,7 @@ def read_back(text, tracks):
         elif w[0] == "note":
             assert len(w) == 5
             seen[-1]["notes"].append(tuple(int(x) for x in w[1:]))
-        elif w[0] in ("level", "pan", "reverb", "delay"):
+        elif w[0] in ("level", "pan", "reverb", "delay", "drive", "duck"):
             assert len(w) == 2 and 0 <= int(w[1]) <= 2000
         else:
             raise AssertionError(line)
