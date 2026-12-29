@@ -1,0 +1,317 @@
+/// The browser through the mouse and the keyboard, and the folders it reads.
+namespace daw.roll
+
+const PLAIN: ui.Mods = ui.Mods {}
+
+/// Two tracks, 1280 by 800. The lanes are at 68 and 132, and lines start at 68 too.
+priv fn desk() -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Closed, browser: Browser { split: true, home: "/me" }, instruments: [daw.inst.DRUMS.clone(), "/v/Zeta.vst3", "/v/Alpha Bass.vst3"] }
+    r.tracks.push(Track { name: "Two" })
+    r.alive = 3
+    r.settle()
+    let _ = r.browser_ready()
+    r
+}
+
+priv fn hey(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+/// The lines that show: "- " for each step in.
+priv fn lines_of(r: Roll) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in r.browser.rows { out.push(if w.says { "(${r.browser.nodes[w.node].says})" } else { r.browser.nodes[w.node].name.clone() }) }
+    out
+}
+
+/// The middle of a line, in the window.
+priv fn line_y(r: Roll, name: str) -> f32 {
+    let i = lines_of(r).find_index({ l => l == name }) ?? 9999
+    assert i != 9999
+    BAR_H + FIND_H + (i.to_f32() + 0.5) * LINE_H - r.browser.y
+}
+
+priv fn tap(mut r: Roll, x: f32, name: str, times: u32) {
+    let y = line_y(r, name)
+    for clicks in 1..=times {
+        hey(mut r, .Press { x, y, mods: PLAIN, clicks })
+        hey(mut r, .Release)
+    }
+}
+
+/// Takes a line and leaves it held over a point.
+priv fn lift(mut r: Roll, name: str, x: f32, y: f32) {
+    hey(mut r, .Press { x: 100.0, y: line_y(r, name), mods: PLAIN })
+    hey(mut r, .Point { x: 120.0, y: line_y(r, name), mods: PLAIN })
+    hey(mut r, .Point { x, y, mods: PLAIN })
+}
+
+priv fn swapped(r: Roll) -> str { if r.swap is .Some(s) { "${s.track} ${s.path}" } else { "" } }
+
+test "sections and instruments open and close, and only what plays goes to a track" {
+    let r = desk()
+    assert lines_of(r) == ["Instruments", "Synth", "Drum kit", "Plugins", "Zeta", "Alpha Bass", "Samples", "Music", "Samples", "Add a folder..."]
+    tap(mut r, 60.0, "Plugins", 2)
+    assert lines_of(r).len() == 8 && r.swap is .None
+    // The arrow of the kit opens it; its name only chooses it.
+    tap(mut r, 60.0, "Drum kit", 1)
+    assert lines_of(r).len() == 8 && r.swap is .None && r.browser.focus
+    tap(mut r, 22.0, "Drum kit", 1)
+    assert lines_of(r)[3] == "Studio"
+    tap(mut r, 60.0, "Drum kit", 2)
+    assert swapped(r) == "0 builtin:drums" && r.undo.is_empty()
+}
+
+test "a preset waits for its instrument, and what is chosen later wins" {
+    provide { std.sys.Stdio.Null } {
+        let r = desk()
+        let k = daw.host.Desk.new()
+        tap(mut r, 22.0, "Drum kit", 1)
+        tap(mut r, 22.0, "Synth", 1)
+        tap(mut r, 80.0, "808", 2)
+        assert swapped(r) == "0 builtin:drums" && r.tracks[0].sound.params.is_empty()
+        r.swap = .None
+        // Another preset of the same kit is not another load.
+        tap(mut r, 80.0, "909", 2)
+        assert r.swap is .None
+        r.outbox = []
+        k.hear(mut r, .Loaded { track: 0, ticket: 0, path: daw.inst.DRUMS.clone(), plugin: .None, sample: daw.inst.Sample {}, heard: "" })
+        assert r.tracks[0].sound.path == daw.inst.DRUMS && r.preset_of(0) == .Some((2, true)) && r.tracks[0].preset == "909"
+        // The old instrument is still playing: it must not get these.
+        assert r.coming.is_empty() && !r.outbox.any({ c => c is .Param { .. } })
+        // One of what it already plays on is there at once.
+        tap(mut r, 80.0, "808", 2)
+        assert r.preset_of(0) == .Some((1, true)) && r.swap is .None
+        // Off to a plugin, and back before it comes.
+        tap(mut r, 60.0, "Zeta", 2)
+        assert swapped(r) == "0 /v/Zeta.vst3"
+        r.swap = .None
+        tap(mut r, 80.0, "Studio", 2)
+        assert swapped(r) == "0 builtin:drums" && r.coming.is_empty() && r.preset_of(0) == .Some((0, true))
+        // One that cannot be loaded leaves nothing waiting.
+        tap(mut r, 60.0, "Zeta", 2)
+        k.hear(mut r, .Failed { track: 0, ticket: 0, path: "/v/Zeta.vst3", why: "no" })
+        assert r.tracks[0].sound.path == daw.inst.DRUMS
+    }
+}
+
+test "a drag goes to the lane, the head or the strip under it, or makes a track" {
+    let r = desk()
+    lift(mut r, "Zeta", 500.0, 160.0)
+    assert r.drop_at(r.px, r.py) == .Track { track: 1 } && r.browser.carry is .Some(c) && c.moved
+    hey(mut r, .Release)
+    assert swapped(r) == "1 /v/Zeta.vst3" && r.cur == 1 && r.undo.is_empty() && r.browser.carry is .None
+    r.swap = .None
+    // On a head, and Escape leaves everything as it was.
+    lift(mut r, "Drum kit", 1200.0, 100.0)
+    assert r.drop_at(r.px, r.py) == .Track { track: 0 }
+    hey(mut r, .Escape)
+    hey(mut r, .Release)
+    assert r.swap is .None && r.cur == 1 && r.held is .None
+    // Nowhere: the ruler, and the browser itself.
+    for (x, y) in [(500.0f32, 45.0f32), (100.0, 500.0)] {
+        lift(mut r, "Drum kit", x, y)
+        assert r.drop_at(r.px, r.py) == .Nowhere
+        hey(mut r, .Release)
+        assert r.swap is .None && r.tracks.len() == 2
+    }
+    // Under the tracks.
+    lift(mut r, "Alpha Bass", 500.0, 600.0)
+    assert r.drop_at(r.px, r.py) == .New
+    hey(mut r, .Release)
+    assert r.tracks.len() == 3 && r.tracks[2].name == "Alpha Bass" && swapped(r) == "2 /v/Alpha Bass.vst3" && r.undo.len() == 1
+    r.step_back(false)
+    assert !r.is_alive(2) && r.undo.is_empty()
+    r.step_back(true)
+    assert r.is_alive(2) && r.tracks[2].name == "Alpha Bass"
+    // The mixer.
+    r.view = .Mixer
+    let p = r.place(.Mixer)
+    lift(mut r, "Drum kit", p.x + STRIP_W * 1.5, 300.0)
+    assert r.drop_at(r.px, r.py) == .Track { track: 1 }
+    hey(mut r, .Release)
+    assert swapped(r) == "1 builtin:drums"
+    lift(mut r, "Synth", p.x + STRIP_W * 4.0, 300.0)
+    hey(mut r, .Release)
+    assert r.tracks.len() == 4 && r.tracks[3].name == "Synth"
+    lift(mut r, "Synth", 1270.0, 300.0)
+    assert r.drop_at(r.px, r.py) == .Nowhere
+    hey(mut r, .Release)
+    // The strip of the full layout.
+    r.layout = .Full
+    r.view = .Notes
+    r.browser.full = true
+    lift(mut r, "Zeta", r.browser_w() + r.card_x(2) + 20.0, 790.0)
+    hey(mut r, .Release)
+    assert swapped(r) == "2 /v/Zeta.vst3"
+}
+
+test "with every track taken a drag makes none, and nothing else changes" {
+    let r = desk()
+    while r.tracks.len() < daw.song.MAX_TRACKS { r.add_track() }
+    r.song.y = std.f32.INFINITY
+    r.song_fit()
+    lift(mut r, "Zeta", 500.0, 790.0)
+    assert r.drop_at(r.px, r.py) == .New
+    hey(mut r, .Release)
+    assert r.tracks.len() == daw.song.MAX_TRACKS && r.swap is .None && !r.says.is_empty()
+}
+
+test "the search takes every word in any order and case, and typing does nothing else" {
+    let r = desk()
+    hey(mut r, .Find)
+    assert r.naming()
+    for ch in "BA al".chars() { hey(mut r, .Type { ch }) }
+    assert r.browser.query == "BA al" && lines_of(r) == ["Plugins", "Alpha Bass"]
+    for _ in 0..3u64 { hey(mut r, .Delete) }
+    // Presets are found though the synth is closed.
+    let all = lines_of(r)
+    assert all[0] == "Instruments" && all.contains("Acid Bass") && all.contains("Alpha Bass") && !all.contains("Synth") && !r.playing
+    // Down, and then Enter twice: to the list, and to the track.
+    let first = r.browser.sel
+    hey(mut r, .Nudge { ticks: 0, pitch: -1 })
+    assert r.browser.sel != first && r.naming()
+    hey(mut r, .Enter)
+    assert !r.naming() && r.browser.focus && r.tracks[0].preset.is_empty() && r.swap is .None
+    hey(mut r, .Enter)
+    assert !r.tracks[0].preset.is_empty() && r.swap is .None
+    hey(mut r, .Find)
+    hey(mut r, .Escape)
+    assert !r.naming() && r.browser.query.is_empty() && !r.browser.focus && lines_of(r).len() == 10
+    r.search("no such thing")
+    assert r.browser.rows.is_empty()
+    hey(mut r, .Find)
+    hey(mut r, .Enter)
+    hey(mut r, .Enter)
+    hey(mut r, .Nudge { ticks: 240, pitch: 0 })
+}
+
+test "arrows move, open and close, and leave the notes alone" {
+    let r = desk()
+    let _ = r.add(daw.song.Note { start: 960, len: 240, pitch: 60 })
+    r.finish()
+    r.select_all()
+    tap(mut r, 60.0, "Synth", 1)
+    hey(mut r, .Nudge { ticks: 240, pitch: 0 })
+    assert lines_of(r)[2] == "Warm Keys"
+    hey(mut r, .Nudge { ticks: 240, pitch: 0 })
+    assert r.browser.sel is .Some(i) && r.browser.nodes[i].name == "Warm Keys"
+    hey(mut r, .Nudge { ticks: -240, pitch: 0 })
+    hey(mut r, .Nudge { ticks: -240, pitch: 0 })
+    assert lines_of(r)[2] == "Drum kit"
+    hey(mut r, .Delete)
+    assert r.tracks[0].notes[0].start == 960 && r.tracks[0].notes[0].len == 240
+    // A click on the song takes the keys back.
+    hey(mut r, .Press { x: 600.0, y: 300.0, mods: PLAIN })
+    hey(mut r, .Release)
+    assert !r.browser.focus && r.clips_first()
+}
+
+/// Reads what was asked for, as the files' thread does.
+priv fn read_all(mut r: Roll) needs { std.sys.Fs } {
+    for f in std.mem.take(mut r.browser.asks) { r.browser_hear(f.node, f.path, read_folder(f.path)) }
+    let _ = r.browser_ready()
+}
+
+test "folders are read when they open, one at a time, and again the next time" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/me/Samples/kits/deep")?
+        for name in ["b.wav", "A.WAV", "notes.txt", ".hidden.wav", "kits/k.wav"] { std.sys.write_text("/me/Samples/$name", "x")? }
+        let r = desk()
+        assert r.browser.asks.is_empty()
+        tap(mut r, 60.0, "Music", 1)
+        // The section is called the same, and comes first.
+        let y = line_y(r, "Music") + LINE_H * 2.0
+        assert r.browser_row(y - BAR_H) is .Some(w) && r.browser.nodes[w.node].path == "/me/Samples"
+        hey(mut r, .Press { x: 60.0, y, mods: PLAIN })
+        hey(mut r, .Release)
+        assert r.browser.asks.len() == 2 && lines_of(r).contains("(Reading...)")
+        read_all(mut r)
+        let all = lines_of(r)
+        assert all[8] == "(There is no such folder)" && all.slice(10, 13) == ["kits", "A", "b"] && all.len() == 14
+        // Known but closed folders are searched, unread ones are not.
+        r.search("k")
+        assert lines_of(r).contains("kits") && !lines_of(r).contains("k")
+        r.search("")
+        std.sys.write_text("/me/Samples/c.wav", "x")?
+        for _ in 0..2u64 {
+            hey(mut r, .Press { x: 60.0, y, mods: PLAIN })
+            hey(mut r, .Release)
+        }
+        assert r.browser.asks.len() == 1 && lines_of(r).contains("b")
+        read_all(mut r)
+        assert lines_of(r).slice(10, 14) == ["kits", "A", "b", "c"]
+        tap(mut r, 80.0, "c", 2)
+        assert swapped(r) == "0 /me/Samples/c.wav"
+        // An answer for a browser that is no longer there.
+        r.browser_hear(99_999, "/me", Listing {})
+        r.browser_hear(0, "/me", Listing {})
+        assert lines_of(r)[0] == "Instruments"
+    }
+}
+
+test "of a huge folder the first 2,000 show" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/big")?
+        for i in 0..2010u64 { std.sys.Fs.write("/big/$i.wav", [])? }
+        let l = read_folder("/big")
+        assert l.found.len() == 2000 && l.total == 2010
+        let r = desk()
+        r.add_folder("/big/")
+        read_all(mut r)
+        assert r.browser.added == ["/big"]
+        assert lines_of(r).contains("(The first 2000 of 2010)")
+        // Its cross takes it away.
+        r.browser.y = 0.0
+        let y = line_y(r, "big")
+        hey(mut r, .Press { x: r.browser_w() - 12.0, y, mods: PLAIN })
+        hey(mut r, .Release)
+        assert r.browser.added.is_empty() && !lines_of(r).contains("big")
+    }
+}
+
+test "the edge changes the width, and everything else moves along" {
+    let r = desk()
+    hey(mut r, .Point { x: 218.0, y: 400.0, mods: PLAIN })
+    assert r.cursor == .ResizeEW
+    hey(mut r, .Press { x: 218.0, y: 400.0, mods: PLAIN })
+    hey(mut r, .Point { x: 300.0, y: 400.0, mods: PLAIN })
+    assert near_to(r.browser_w(), 302.5) && r.place(.Song).x == r.browser_w() && near_to(r.song_w(), 1280.0 - 302.5 - HEAD_W)
+    hey(mut r, .Point { x: 900.0, y: 400.0, mods: PLAIN })
+    assert r.browser_w() == BROWSER_MOST
+    hey(mut r, .Point { x: 5.0, y: 400.0, mods: PLAIN })
+    hey(mut r, .Release)
+    assert r.browser_w() == BROWSER_LEAST
+    hey(mut r, .Browse)
+    assert r.browser_w() == 0.0 && r.place(.Song).x == 0.0 && !r.browser.focus
+    // In the full layout it is shown apart.
+    hey(mut r, .Browse)
+    hey(mut r, .Relayout)
+    assert r.browser_w() == 0.0
+}
+
+priv fn near_to(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "clips and notes are where the pointer is, to the right of the browser" {
+    let r = desk()
+    r.tracks[0].notes.push(daw.song.Note { start: 3840, len: 480, pitch: 60 })
+    r.settle()
+    // The second bar of the first lane: 10 + 48 points from where the song starts.
+    hey(mut r, .Press { x: 220.0 + 70.0, y: 100.0, mods: PLAIN })
+    hey(mut r, .Release)
+    assert r.clips_picked() == 1
+    hey(mut r, .Point { x: 220.0 + 80.0, y: 100.0, mods: PLAIN })
+    assert r.pointed() is .Clip { .. }
+    r.detail = .Notes
+    let p = r.place(.Notes)
+    let before = r.tracks[0].notes.len()
+    let tick = r.cam.tick_at(300.0)
+    hey(mut r, .Press { x: p.x + 300.0, y: p.y + 100.0, mods: PLAIN })
+    hey(mut r, .Release)
+    assert r.tracks[0].notes.len() == before + 1 && (r.tracks[0].notes[before].start.to_f32() - tick).abs() <= SNAP
+    // The list of instruments opens on the head that was clicked.
+    hey(mut r, .Press { x: 1280.0 - HEAD_W + 30.0, y: 68.0 + 42.0, mods: PLAIN })
+    hey(mut r, .Release)
+    assert r.menu is .Some(m) && m.x == 1280.0 - HEAD_W + 6.0
+}

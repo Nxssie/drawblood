@@ -282,9 +282,11 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
             } else { k.moves.push(Move { track, plugin, sample, kind: daw.inst.Kind.of(path) }) }
             if r.tracks[track].sound.state.is_empty() { r.tracks[track].sound.state = heard.clone() }
             r.tracks[track].heard = heard
+            r.arrived(track)
         }
         .Failed { track, ticket, path, why } => {
             if ticket != 0 && ticket != k.seats[track].ticket { return }
+            if ticket != 0 { r.coming.retain() { c => c.track != track } }
             r.says = "${daw.roll.label(path)}: $why"
             std.sys.Stdio.eprintln("could not load $path: $why")
         }
@@ -306,15 +308,28 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
     }
 }
 
+/// Whether a track already has this instrument, and not only its name.
+fn Desk.holds(k: Desk, track: u64, path: str) -> bool { path.is_empty() || k.seats[track].plugin is .Some(_) || k.seats[track].sample.at != 0 }
+
+/// Starts loading another instrument for a track.
+fn Desk.fetch(mut k: Desk, mut r: daw.roll.Roll, s: daw.roll.Swap, asks: std.sync.Channel<Ask>) {
+    // The one that leaves says how it sounds first, in case the user comes back to it.
+    if k.seats[s.track].plugin is .Some(p) { k.ask_state(p.mem, s.track, asks) }
+    let state = if s.path == r.tracks[s.track].sound.path { r.tracks[s.track].sound.state.clone() } else { "" }
+    for old in r.tracks[s.track].past { if old.path == s.path { state = old.state.clone() } }
+    if !s.path.is_empty() { r.says = "Loading ${daw.roll.label(s.path)}..." }
+    k.load(s.track, s.path, state, true, asks)
+}
+
 /// Runs once per frame and never waits.
 pub fn Desk.step(mut k: Desk, mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { std.sys.Stdio } {
     if std.mem.replace(mut r.swap, .None) is .Some(s) {
-        // The one that leaves says how it sounds first, in case the user comes back to it.
-        if k.seats[s.track].plugin is .Some(p) { k.ask_state(p.mem, s.track, asks) }
-        let state = ""
-        for old in r.tracks[s.track].past { if old.path == s.path { state = old.state.clone() } }
-        if !s.path.is_empty() { r.says = "Loading ${daw.roll.label(s.path)}..." }
-        k.load(s.track, s.path, state, true, asks)
+        if s.path == r.tracks[s.track].sound.path && k.holds(s.track, s.path) {
+            // Back to what it still plays on: whatever is on its way no longer matters.
+            k.tickets += 1
+            k.seats[s.track].ticket = k.tickets
+            if std.text.starts_with(r.says, "Loading") { r.says = "" }
+        } else { k.fetch(mut r, s, asks) }
     }
     if r.editor {
         r.editor = false

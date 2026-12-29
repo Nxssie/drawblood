@@ -1,0 +1,687 @@
+/// The column on the left where sounds are found: instruments with their presets, plugins, and
+/// the WAV files of some folders. They go to a track with a double click, Enter or a drag.
+///
+/// What is known is a tree in `Browser.nodes`; `Browser.rows` is what of it can be seen now, and
+/// is only made again when something changes. Folders are read by the files' thread, one at a time,
+/// when they are opened.
+namespace daw.roll
+
+// Its colours.
+const B_PAPER: u32 = 0x17181c
+const B_FIELD: u32 = 0x24262c
+const B_SECTION: u32 = 0x1e2025
+const B_HOT: u32 = 0x23262d
+/// The chosen line, with and without the keys.
+const B_ON: u32 = 0x3a4150
+const B_ON_IDLE: u32 = 0x2a2d35
+const B_INK: u32 = 0xc9cdd6
+const B_BRIGHT: u32 = 0xffffff
+const B_FAINT: u32 = 0x7d828e
+const B_EDGE: u32 = 0x343842
+const B_LIT: u32 = 0xffb454
+
+const BROWSER_LEAST: f32 = 160.0
+const BROWSER_MOST: f32 = 400.0
+/// The strip with the search field.
+const FIND_H: f32 = 32.0
+pub const LINE_H: f32 = 20.0
+const STEP_IN: f32 = 12.0
+/// The right edge, which can be dragged.
+const RIM: f32 = 5.0
+/// The arrow of a line and the space around it.
+const ARROW_W: f32 = 16.0
+/// The cross at the end of a line, or of the search field.
+const CROSS_W: f32 = 20.0
+/// How many files of a folder show.
+const SHOWN_MOST: u64 = 2000
+
+/// The first three nodes.
+const INSTRUMENTS: u64 = 0
+const PLUGINS: u64 = 1
+const SAMPLES: u64 = 2
+
+@derive(Copy, Eq, Show)
+pub enum Item {
+    Section
+    /// Anything a track can play on: `path` is its name in `Track.sound`.
+    Instrument
+    /// Of the instrument in `path`.
+    Preset { index: u64 }
+    Folder
+    /// The line that adds a folder.
+    More
+}
+
+/// `key` is the name as it is searched, and `says` a line for the user under its `kids`.
+pub struct Node {
+    item: Item
+    name: str
+    key: str
+    path: str = ""
+    up: u64 = 0
+    kids: Vec<u64> = []
+    open: bool = false
+    says: str = ""
+    /// Its folder has been asked for and has not come yet.
+    waiting: bool = false
+}
+
+/// A line that can be seen: a node, or what it says.
+@derive(Copy, Eq, Show)
+pub struct Row { node: u64, depth: u64, says: bool = false }
+
+/// A line held since the pointer was at `x`, `y`.
+@derive(Copy)
+pub struct Carry { node: u64, x: f32, y: f32, moved: bool = false }
+
+/// Where what is dragged would go.
+@derive(Copy, Eq, Show)
+pub enum Drop { Nowhere, Track { track: u64 }, New }
+
+/// A folder to read for a node.
+pub struct Fetch { node: u64, path: str }
+
+/// An instrument chosen for a track that is still being loaded, and the preset it will get.
+pub struct Coming { track: u64, path: str, preset: Option<u64> }
+
+/// Something in a folder.
+pub struct Found { name: str, key: str, path: str, folder: bool }
+
+/// What there is in a folder, of `total`; or why it could not be read.
+pub struct Listing { found: Vec<Found> = [], total: u64 = 0, why: str = "" }
+
+pub struct Browser {
+    /// Whether it shows in each layout.
+    split: bool = false
+    full: bool = false
+    width: f32 = 220.0
+    /// The user's folder, and the one of the song.
+    home: str = ""
+    song: str = ""
+    /// The folders added by the user.
+    added: Vec<str> = []
+    /// Nodes are never removed, so their numbers hold.
+    nodes: Vec<Node> = []
+    rows: Vec<Row> = []
+    /// `Roll.instruments` when the plugins were last listed.
+    known: Vec<str> = []
+    /// The rows, and the places of samples, are out of date.
+    stale: bool = true
+    unplaced: bool = true
+    query: str = ""
+    sel: Option<u64> = .None
+    /// How far down it is, in points.
+    y: f32 = 0.0
+    /// It gets the arrows and Enter, because it was the last part clicked.
+    focus: bool = false
+    asks: Vec<Fetch> = []
+    sizing: bool = false
+    carry: Option<Carry> = .None
+}
+
+/// How wide it is now. Never more than half the window.
+pub fn Roll.browser_w(r: Roll) -> f32 {
+    if if r.layout == .Split { r.browser.split } else { r.browser.full } { std.num.min(r.browser.width, r.w * 0.5) } else { 0.0 }
+}
+
+/// How wide the parts to its right are.
+pub fn Roll.parts_w(r: Roll) -> f32 { std.num.max(r.w - r.browser_w(), 0.0) }
+
+fn Roll.show_browser(mut r: Roll, on: bool) {
+    if r.busy() { return }
+    if r.layout == .Split { r.browser.split = on } else { r.browser.full = on }
+    r.browser.focus = on
+    r.menu = .None
+    r.song_fit()
+    let _ = r.browser_ready()
+}
+
+/// The folder of the song that is open, if it has one.
+pub fn Roll.browse_song(mut r: Roll, dir: str) {
+    if dir == r.browser.song { return }
+    r.browser.song = dir.clone()
+    r.browser.unplaced = true
+}
+
+fn found(name: str, path: str, folder: bool) -> Found { Found { name: name.clone(), key: std.text.lower(name), path: path.clone(), folder } }
+
+/// What is in a folder that a track can play or that can be opened. Folders go first.
+pub fn read_folder(path: str) -> Listing needs { std.sys.Fs } {
+    let all = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { kind, .. } => return Listing { why: if kind is .NotFound { "There is no such folder" } else { "It could not be read" } }
+    }
+    let out: Vec<Found> = []
+    let inside = if std.text.ends_with(path, "/") { path.clone() } else { "$path/" }
+    for e in all {
+        if std.text.starts_with(e.name, ".") { continue }
+        let full = "$inside${e.name}"
+        // A link to a folder is as good as one.
+        let folder = e.kind is .Dir || !(e.kind is .File) && is_folder(full)
+        if folder { out.push(found(e.name, full, true)) }
+        else if daw.inst.Kind.of(full) == .Sampler { out.push(found(e.name[0..e.name.len() - 4].clone(), full, false)) }
+    }
+    out.sort_by { a, b => if a.folder != b.folder { if a.folder { std.Ordering.Less } else { std.Ordering.Greater } } else { a.key.cmp(b.key) } }
+    let total = out.len()
+    out.truncate(SHOWN_MOST)
+    Listing { found: out, total }
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+fn Browser.add(mut b: Browser, move n: Node) -> u64 {
+    let i = b.nodes.len()
+    let up = n.up
+    let top = n.item == .Section
+    b.nodes.push(move n)
+    if !top { b.nodes[up].kids.push(i) }
+    i
+}
+
+/// The sections and what drawblood brings.
+fn Browser.build(mut b: Browser) {
+    for name in ["Instruments", "Plugins", "Samples"] { let _ = b.add(Node { item: .Section, name: name.clone(), key: std.text.lower(name), open: true }) }
+    for path in ["", daw.inst.DRUMS] {
+        let kind = b.add(Node { item: .Instrument, name: label(path), key: std.text.lower(label(path)), path: path.clone(), up: INSTRUMENTS })
+        let all = daw.inst.presets(daw.inst.Kind.of(path))
+        for i in 0..all.len() { let _ = b.add(Node { item: .Preset { index: i }, name: all[i].name.clone(), key: std.text.lower(all[i].name), path: path.clone(), up: kind }) }
+    }
+}
+
+/// Puts these under a node. Those that were there already stay as they were.
+fn Browser.fill(mut b: Browser, up: u64, all: Vec<Found>) {
+    let had: Map<str, u64> = Map.new()
+    for k in b.nodes[up].kids { had.insert(b.nodes[k].path.clone(), k) }
+    b.nodes[up].kids = []
+    for f in all {
+        if had.lookup(f.path) is .Some(k) { b.nodes[up].kids.push(k) }
+        else { let _ = b.add(Node { item: if f.folder { .Folder } else { .Instrument }, name: f.name.clone(), key: f.key.clone(), path: f.path.clone(), up }) }
+    }
+    b.stale = true
+}
+
+/// The folders that are always there, the song's and the user's.
+fn Browser.place_folders(mut b: Browser) {
+    let all: Vec<Found> = []
+    if !b.home.is_empty() { for name in ["Music", "Samples"] { all.push(found(name, "${b.home}/$name", true)) } }
+    if !b.song.is_empty() { all.push(found("Song folder", b.song, true)) }
+    for path in b.added { all.push(found(label(path), path, true)) }
+    let some: Vec<Found> = []
+    for f in all { if !some.any({ s => s.path == f.path }) { some.push(found(f.name, f.path, true)) } }
+    b.fill(SAMPLES, some)
+    let _ = b.add(Node { item: .More, name: "Add a folder...", key: "", up: SAMPLES })
+    b.unplaced = false
+}
+
+/// Before each frame: brings the rows up to date. Returns whether there is something new to paint.
+pub fn Roll.browser_ready(mut r: Roll) -> bool {
+    if r.browser_w() == 0.0 { return false }
+    if r.browser.nodes.is_empty() { r.browser.build() }
+    if r.browser.unplaced { r.browser.place_folders() }
+    if r.browser.known != r.instruments {
+        r.browser.known = r.instruments.clone()
+        let all: Vec<Found> = []
+        for path in r.instruments { if daw.inst.is_plugin(path) { all.push(found(label(path), path, false)) } }
+        r.browser.nodes[PLUGINS].says = if all.is_empty() { "None are installed" } else { "" }
+        r.browser.fill(PLUGINS, all)
+    }
+    let stale = r.browser.stale
+    if stale { r.browser.list() }
+    let y = r.browser.y
+    r.browser.y = std.num.clamp(y, 0.0, r.browser_most())
+    stale || y != r.browser.y
+}
+
+fn Roll.browser_view_h(r: Roll) -> f32 { std.num.max(r.place(.Browser).h - FIND_H, 1.0) }
+/// How far down it can go.
+fn Roll.browser_most(r: Roll) -> f32 { std.num.max(r.browser.rows.len().to_f32() * LINE_H - r.browser_view_h(), 0.0) }
+
+fn Browser.list(mut b: Browser) {
+    b.stale = false
+    b.rows = []
+    let words: Vec<str> = []
+    for w in std.text.split(std.text.lower(b.query), " ") { if !w.is_empty() { words.push(w.clone()) } }
+    for s in INSTRUMENTS..=SAMPLES {
+        if words.is_empty() {
+            b.walk(s, 0)
+            continue
+        }
+        let from = b.rows.len()
+        b.rows.push(Row { node: s, depth: 0 })
+        b.matches(s, words)
+        // A section with nothing to show does not show either.
+        if b.rows.len() == from + 1 { b.rows.truncate(from) }
+    }
+}
+
+/// A node and, if it is open, what is under it.
+fn Browser.walk(mut b: Browser, i: u64, depth: u64) {
+    b.rows.push(Row { node: i, depth })
+    if !b.nodes[i].open { return }
+    for k in 0..b.nodes[i].kids.len() { b.walk(b.nodes[i].kids[k], depth + 1) }
+    if !b.nodes[i].says.is_empty() { b.rows.push(Row { node: i, depth: depth + 1, says: true }) }
+}
+
+/// What is under a node, open or not, with every word in its name.
+fn Browser.matches(mut b: Browser, up: u64, words: Vec<str>) {
+    for k in 0..b.nodes[up].kids.len() {
+        let i = b.nodes[up].kids[k]
+        let all = b.nodes[i].item != .More
+        for w in words { if !std.text.contains(b.nodes[i].key, w) { all = false; break } }
+        if all { b.walk(i, 1) }
+        if !all || !b.nodes[i].open { b.matches(i, words) }
+    }
+}
+
+/// Opens a node or closes it. A folder is read again each time: it may have changed.
+fn Browser.turn(mut b: Browser, i: u64, open: bool) {
+    if b.nodes[i].open == open || !b.opens(i) { return }
+    b.nodes[i].open = open
+    b.stale = true
+    if !open || b.nodes[i].item != .Folder || b.nodes[i].waiting { return }
+    b.nodes[i].waiting = true
+    if b.nodes[i].kids.is_empty() { b.nodes[i].says = "Reading..." }
+    b.asks.push(Fetch { node: i, path: b.nodes[i].path.clone() })
+}
+
+/// Whether a node has an arrow.
+fn Browser.opens(b: Browser, i: u64) -> bool { b.nodes[i].item is .Section | .Folder || !b.nodes[i].kids.is_empty() }
+/// Whether a track can take it.
+fn Browser.plays(b: Browser, i: u64) -> bool { b.nodes[i].item is .Instrument | .Preset { .. } }
+
+/// The answer to a `Fetch`.
+pub fn Roll.browser_hear(mut r: Roll, node: u64, path: str, l: Listing) {
+    // Another song may have brought another browser.
+    if node >= r.browser.nodes.len() || r.browser.nodes[node].path != path { return }
+    r.browser.nodes[node].waiting = false
+    r.browser.nodes[node].says = if !l.why.is_empty() { l.why.clone() } else if l.total > l.found.len() { "The first ${l.found.len()} of ${l.total}" } else if l.total == 0 { "No WAV files here" } else { "" }
+    r.browser.fill(node, l.found)
+}
+
+fn Roll.search(mut r: Roll, query: str) {
+    if query == r.browser.query { return }
+    r.browser.query = query.clone()
+    r.browser.y = 0.0
+    r.browser.stale = true
+    let _ = r.browser_ready()
+    if query.is_empty() {
+        r.browser_reveal()
+        return
+    }
+    // The first thing that can be used is chosen.
+    r.browser.sel = .None
+    for w in r.browser.rows { if !w.says && r.browser.plays(w.node) { r.browser.sel = .Some(w.node); break } }
+}
+
+/// Shows the browser and starts typing in its search.
+fn Roll.find(mut r: Roll) {
+    if r.busy() { return }
+    if r.browser_w() == 0.0 { r.show_browser(true) }
+    r.menu = .None
+    r.browser.focus = true
+    r.typing = .Some(Typing { field: .Search, text: r.browser.query.clone(), fresh: !r.browser.query.is_empty() })
+}
+
+/// Adds a folder, and opens it.
+pub fn Roll.add_folder(mut r: Roll, chosen: str) {
+    // Some dialogs leave a bar at the end.
+    let path = if chosen.len() > 1 && std.text.ends_with(chosen, "/") { chosen[0..chosen.len() - 1].clone() } else { chosen.clone() }
+    if !r.browser.added.contains(path) { r.browser.added.push(path.clone()) }
+    r.browser.unplaced = true
+    let _ = r.browser_ready()
+    for k in r.browser.nodes[SAMPLES].kids.clone() {
+        if r.browser.nodes[k].path != path { continue }
+        r.browser.sel = .Some(k)
+        r.browser.turn(k, true)
+    }
+    let _ = r.browser_ready()
+    r.browser_reveal()
+}
+
+/// Whether the user added this folder, so it can be taken away.
+fn Browser.is_added(b: Browser, i: u64) -> bool { b.nodes[i].item == .Folder && b.nodes[i].up == SAMPLES && b.added.contains(b.nodes[i].path) }
+
+/// The line at a height of the browser.
+pub fn Roll.browser_row(r: Roll, y: f32) -> Option<Row> {
+    if y < FIND_H { return .None }
+    let i = ((y - FIND_H + r.browser.y) / LINE_H).to_u64()
+    if i < r.browser.rows.len() { .Some(r.browser.rows[i]) } else { .None }
+}
+
+fn arrow_x(depth: u64) -> f32 { 4.0 + depth.to_f32() * STEP_IN }
+
+/// A button went down here. `right` is the right one.
+fn Roll.browser_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
+    if right { return }
+    let _ = r.browser_ready()
+    let w = r.browser_w()
+    if x >= w - RIM {
+        r.browser.sizing = true
+        return
+    }
+    if y < FIND_H {
+        if !r.browser.query.is_empty() && x >= w - CROSS_W - 8.0 { r.search("") } else {
+            r.held = .None
+            r.find()
+        }
+        return
+    }
+    let .Some(row) = r.browser_row(y) else { return }
+    let i = row.node
+    if row.says { return }
+    if r.browser.nodes[i].item == .More {
+        r.wish = .Some(.Folder)
+        return
+    }
+    if r.browser.is_added(i) && x >= w - CROSS_W - RIM {
+        let path = r.browser.nodes[i].path.clone()
+        r.browser.added.retain() { a => a != path }
+        r.browser.unplaced = true
+        r.browser.sel = .None
+        let _ = r.browser_ready()
+        return
+    }
+    r.browser.sel = .Some(i)
+    let arrow = x >= arrow_x(row.depth) && x < arrow_x(row.depth) + ARROW_W
+    if r.browser.opens(i) && (arrow || !r.browser.plays(i)) {
+        // The second click of two is not to close it again.
+        if r.clicks == 1 || arrow { r.browser.turn(i, !r.browser.nodes[i].open) }
+        let _ = r.browser_ready()
+    } else if r.clicks == 2 { r.use_node(i, r.cur) }
+    else { r.browser.carry = .Some(Carry { node: i, x, y }) }
+}
+
+/// The pointer moved, with that button still down.
+fn Roll.browser_move(mut r: Roll, x: f32, y: f32, _mods: ui.Mods) {
+    if r.browser.sizing {
+        r.browser.width = std.num.clamp(x + RIM * 0.5, BROWSER_LEAST, BROWSER_MOST)
+        r.song_fit()
+    }
+    if r.browser.carry is .Some(c) && ((x - c.x).abs() > 4.0 || (y - c.y).abs() > 4.0) { r.browser.carry = .Some(Carry { moved: true, ..c }) }
+}
+
+fn Roll.browser_up(mut r: Roll) {
+    r.browser.sizing = false
+    let .Some(c) = r.browser.carry else { return }
+    r.browser.carry = .None
+    if !c.moved { return }
+    match r.drop_at(r.px, r.py) {
+        .Nowhere => {}
+        .Track { track } => {
+            r.focus(track)
+            r.use_node(c.node, track)
+        }
+        .New => {
+            let n = r.tracks.len()
+            r.add_track()
+            // There may be no room for more.
+            if r.tracks.len() == n { return }
+            r.tracks[n].name = r.browser.nodes[c.node].name.clone()
+            r.use_node(c.node, n)
+            r.song.y = std.f32.INFINITY
+            r.song_fit()
+            r.reveal(n)
+        }
+    }
+}
+
+/// `dy` is negative away from the user.
+fn Roll.browser_wheel(mut r: Roll, _x: f32, _y: f32, _dx: f32, dy: f32, _mods: ui.Mods) { r.browser.y = std.num.clamp(r.browser.y + dy * 2.0, 0.0, r.browser_most()) }
+
+/// What the pointer should look like at a point.
+fn Roll.browser_cursor(r: Roll, x: f32, y: f32) -> ui.PointerCursor {
+    if r.browser.carry is .Some(c) { return if c.moved && r.drop_at(r.px, r.py) != .Nowhere { .Pointer } else { .Default } }
+    if r.browser.sizing || x >= r.browser_w() - RIM { return .ResizeEW }
+    if y < FIND_H && (r.browser.query.is_empty() || x < r.browser_w() - CROSS_W - 8.0) { .Text } else { .Default }
+}
+
+/// Which track gets what is let go at a point of the window.
+pub fn Roll.drop_at(r: Roll, x: f32, y: f32) -> Drop {
+    let a = r.area_at(x, y)
+    let p = r.place(a)
+    let (dx, dy) = (x - p.x, y - p.y)
+    match a {
+        .Song => if dy < SONG_TOP { .Nowhere } else if r.lane_at(dy) is .Some(track) { .Track { track } } else { .New }
+        .Mixer => {
+            if dx >= r.strips_w() { return .Nowhere }
+            for track in r.lanes() { if dx >= r.strip_x(track) && dx < r.strip_x(track) + STRIP_W { return .Track { track } } }
+            .New
+        }
+        .Rack => if r.card_at(dx, dy) is .Some(c) { .Track { track: c.0 } } else { .New }
+        _ => .Nowhere
+    }
+}
+
+/// The part of the window that `drop_at` speaks of.
+fn Roll.drop_rect(r: Roll, x: f32, y: f32, d: Drop) -> ui.Rect {
+    let a = r.area_at(x, y)
+    let p = r.place(a)
+    let track: Option<u64> = if d is .Track { track } { .Some(track) } else { .None }
+    if a == .Song {
+        let from = if track is .Some(t) { r.lane_y(t) } else { SONG_TOP - r.song.y + r.lanes_h() }
+        let to = from + if track is .Some(t) { r.tracks[t].lane - 1.0 } else { LANE_H }
+        let (top, end) = (std.num.max(from, SONG_TOP), std.num.min(to, p.h))
+        return ui.Rect.new(p.x, p.y + top, p.w, std.num.max(end - top, 0.0))
+    }
+    let (left, wide, most) = if a == .Mixer {
+        if track is .Some(t) { (r.strip_x(t), STRIP_W, r.strips_w()) } else { (r.strips_all() - r.strips_from() - MORE_W, STRIP_W, r.strips_w()) }
+    } else if track is .Some(t) { (r.card_x(t), r.cards().1, p.w) } else { (r.cards().0.to_f32() * r.cards().1, ADD_W, p.w) }
+    let (from, end) = (std.num.max(left, 0.0), std.num.min(left + wide, most))
+    ui.Rect.new(p.x + from, p.y, std.num.max(end - from, 0.0), p.h)
+}
+
+fn Roll.use_node(mut r: Roll, i: u64, track: u64) {
+    if !r.browser.plays(i) { return }
+    let path = r.browser.nodes[i].path.clone()
+    r.play_on(track, path, if r.browser.nodes[i].item is .Preset { index } { .Some(index) } else { .None })
+}
+
+/// Has a track play on an instrument, with one of its presets if there is one. When it has to be
+/// loaded first, `Roll.arrived` does the rest.
+pub fn Roll.play_on(mut r: Roll, track: u64, path: str, preset: Option<u64>) {
+    let already = r.coming.any({ c => c.track == track && c.path == path })
+    let other = !already && r.coming.any({ c => c.track == track })
+    r.coming.retain() { c => c.track != track }
+    let here = r.tracks[track].sound.path == path
+    if here {
+        if preset is .Some(k) { r.set_preset(track, k) }
+    } else { r.coming.push(Coming { track, path: path.clone(), preset }) }
+    // One it already has still has to be asked for if another is on its way.
+    if if here { other } else { !already } { r.swap = .Some(Swap { track, path: path.clone() }) }
+}
+
+/// The instrument of a track has just changed. Its controls are sent after this, all of them, so
+/// here nothing is: the old one is still playing.
+pub fn Roll.arrived(mut r: Roll, track: u64) {
+    for c in std.mem.take(mut r.coming) {
+        if c.track != track {
+            r.coming.push(Coming { track: c.track, path: c.path.clone(), preset: c.preset })
+            continue
+        }
+        let .Some(k) = c.preset else { continue }
+        let all = presets_of(r, track)
+        if c.path != r.tracks[track].sound.path || k >= all.len() { continue }
+        let params = all[k].params.clone()
+        for i in params.len()..r.tracks[track].sound.params.len() { params.push(r.tracks[track].sound.params[i]) }
+        r.tracks[track].sound.params = params
+        r.tracks[track].preset = all[k].name.clone()
+        r.dirty = true
+    }
+}
+
+/// Moves the choice `by` lines, over those that are only words.
+fn Roll.browser_step(mut r: Roll, by: i64) {
+    let n = r.browser.rows.len()
+    if n == 0 { return }
+    let at: i64 = if r.browser.sel is .Some(s) { (r.browser.rows.find_index({ w => w.node == s && !w.says }) ?? 0).to_i64() + by } else { 0 }
+    let i = std.num.clamp(at, 0, n.to_i64() - 1).to_u64()
+    while r.browser.rows[i].says && if by > 0 { i + 1 < n } else { i > 0 } { i = if by > 0 { i + 1 } else { i - 1 } }
+    if !r.browser.rows[i].says { r.browser.sel = .Some(r.browser.rows[i].node) }
+    r.browser_reveal()
+}
+
+/// Scrolls as little as it takes to have what is chosen in view.
+fn Roll.browser_reveal(mut r: Roll) {
+    let .Some(s) = r.browser.sel else { return }
+    let .Some(i) = r.browser.rows.find_index({ w => w.node == s && !w.says }) else { return }
+    let top = i.to_f32() * LINE_H
+    r.browser.y = std.num.clamp(r.browser.y, std.num.max(top + LINE_H - r.browser_view_h(), 0.0), top)
+}
+
+/// Left closes, or goes to what it is in. Right opens, or goes to the first thing inside.
+fn Roll.browser_side(mut r: Roll, right: bool) {
+    let .Some(s) = r.browser.sel else { return }
+    let open = r.browser.nodes[s].open
+    if right && open { if !r.browser.nodes[s].kids.is_empty() { r.browser_step(1) } }
+    else if right || open { r.browser.turn(s, right) }
+    else if r.browser.nodes[s].item != .Section {
+        let up = r.browser.nodes[s].up
+        if r.browser.rows.any({ w => w.node == up }) { r.browser.sel = .Some(up) }
+    }
+    let _ = r.browser_ready()
+    r.browser_reveal()
+}
+
+/// A key while the browser has them. False if it means what it means everywhere.
+fn Roll.browser_key(mut r: Roll, m: Msg) -> bool {
+    if m is .Escape && r.browser.carry is .Some(_) {
+        r.browser.carry = .None
+        return true
+    }
+    if r.typing is .Some(t) {
+        if t.field != .Search { return false }
+        match m {
+            .Escape => {
+                r.typing = .None
+                r.browser.focus = false
+                r.search("")
+            }
+            // To the list: from there Enter puts it on the track.
+            .Enter => {
+                r.typing = .None
+                r.browser.focus = true
+            }
+            .Nudge { pitch, .. } => r.browser_step(-pitch)
+            _ => return false
+        }
+        return true
+    }
+    if !r.browser.focus || r.menu is .Some(_) || r.browser_w() == 0.0 { return false }
+    if !(m is .Escape | .Enter | .Nudge { .. } | .Delete | .All | .Copy | .Cut | .Paste | .Again | .Split) { return false }
+    if r.busy() { return true }
+    let _ = r.browser_ready()
+    match m {
+        .Escape => if r.browser.query.is_empty() { r.browser.focus = false } else { r.search("") }
+        .Enter => if r.browser.sel is .Some(s) {
+            if r.browser.plays(s) { r.use_node(s, r.cur) }
+            else if r.browser.nodes[s].item == .More { r.wish = .Some(.Folder) }
+            else { r.browser_side(!r.browser.nodes[s].open) }
+        }
+        .Nudge { ticks, pitch } => if pitch != 0 { r.browser_step(-pitch) } else { r.browser_side(ticks > 0) }
+        // The rest is for notes and clips.
+        _ => {}
+    }
+    true
+}
+
+/// A small triangle, to the right or down.
+fn arrow(mut v: ui.View<Msg>, x: f32, y: f32, down: bool, c: u32) {
+    for i in 0..4u64 {
+        let k = i.to_f32()
+        if down { fill(mut v, x + k, y + 1.0 + k, 7.0 - k * 2.0, 1.0, rgb(c)) } else { fill(mut v, x + 1.0 + k, y + k, 1.0, 7.0 - k * 2.0, rgb(c)) }
+    }
+}
+
+fn browser_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let cut = v.style(ui.Style { clip_children: true })
+    let (px, py) = (r.px, r.py - r.place(.Browser).y)
+    let inside = r.held is .None && r.menu is .None && px >= 0.0 && px < w && py >= 0.0
+    let body = std.num.max(h - FIND_H, 0.0)
+    v.col("browser", ui.Box { w: .Fixed(w), h: .Fixed(h), style: cut }) { mut v =>
+        v.stack("find", ui.Box { w: .Fixed(w), h: .Fixed(FIND_H), style: cut }) { mut v => find_paint(r, mut v, w) }
+        v.stack("lines", ui.Box { w: .Fixed(w), h: .Fixed(body), style: cut }) { mut v => lines_paint(r, mut v, w, body, if inside && px < w - RIM { r.browser_row(py) } else { .None }, px) }
+    }
+    v.stack("rim", ui.Box { w: .Fixed(w), h: .Fixed(h), style: cut }) { mut v =>
+        if r.browser.sizing || inside && px >= w - RIM { fill(mut v, w - 2.0, 0.0, 2.0, h, rgb(B_LIT)) } else { fill(mut v, w - 1.0, 0.0, 1.0, h, rgb(B_EDGE)) }
+    }
+}
+
+fn find_paint(r: Roll, mut v: ui.View<Msg>, w: f32) {
+    fill(mut v, 0.0, 0.0, w, FIND_H, rgb(B_PAPER))
+    let (x, y, wide, tall) = (6.0f32, 5.0f32, w - 13.0, FIND_H - 11.0)
+    if r.typing is .Some(t) && t.field == .Search {
+        entry(mut v, t, x, y, wide, tall, 11.0)
+        return
+    }
+    fill(mut v, x, y, wide, tall, rgb(B_FIELD))
+    if r.browser.query.is_empty() {
+        words(mut v, "Search", x + 6.0, y, 60.0, tall, 11.0, B_FAINT, .Left)
+        words(mut v, "Ctrl+F", x + wide - 56.0, y, 50.0, tall, 9.5, B_FAINT, .Right)
+    } else {
+        words(mut v, r.browser.query, x + 6.0, y, wide - 28.0, tall, 11.0, B_INK, .Left)
+        words(mut v, "x", x + wide - CROSS_W, y, CROSS_W, tall, 11.0, B_FAINT, .Center)
+    }
+}
+
+fn lines_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, hot: Option<Row>, px: f32) {
+    fill(mut v, 0.0, 0.0, w, h, rgb(B_PAPER))
+    let b = r.browser.rows.len()
+    if b == 0 {
+        words(mut v, "Nothing with that name", 10.0, 6.0, w - 20.0, LINE_H, 11.0, B_INK, .Left)
+        words(mut v, "Folders are searched once opened", 10.0, 24.0, w - 20.0, LINE_H, 10.0, B_FAINT, .Left)
+        return
+    }
+    let first = (r.browser.y / LINE_H).to_u64()
+    let end = std.num.min(first + (h / LINE_H).to_u64() + 2, b)
+    for i in first..end { line_paint(r, mut v, r.browser.rows[i], i.to_f32() * LINE_H - r.browser.y, w, hot, px) }
+    let all = b.to_f32() * LINE_H
+    if all > h + 1.0 { fill(mut v, w - 5.0, r.browser.y / all * h, 3.0, std.num.max(h / all * h, 12.0), ui.Color.from_rgb(B_BRIGHT, 0.22)) }
+}
+
+fn line_paint(r: Roll, mut v: ui.View<Msg>, row: Row, y: f32, w: f32, hot: Option<Row>, px: f32) {
+    let i = row.node
+    let x = arrow_x(row.depth)
+    let left = x + ARROW_W
+    if row.says {
+        words(mut v, r.browser.nodes[i].says, left, y, w - left - 8.0, LINE_H, 10.0, B_FAINT, .Left)
+        return
+    }
+    let item = r.browser.nodes[i].item
+    let over = hot == .Some(row)
+    let on = r.browser.sel == .Some(i)
+    let back = if on { if r.browser.focus { B_ON } else { B_ON_IDLE } } else if over { B_HOT } else if item == .Section { B_SECTION } else { B_PAPER }
+    if back != B_PAPER { fill(mut v, 0.0, y, w, LINE_H, rgb(back)) }
+    if item == .Section { fill(mut v, 0.0, y, w, 1.0, rgb(B_EDGE)) }
+    if r.browser.opens(i) { arrow(mut v, x + 4.0, y + 6.5, r.browser.nodes[i].open, if over || on { B_INK } else { B_FAINT }) }
+    // What the current track plays on.
+    let mine = item == .Instrument && r.browser.nodes[i].path == r.tracks[r.cur].sound.path
+    if mine { fill(mut v, 0.0, y, 2.0, LINE_H, rgb(B_LIT)) }
+    let room = w - left - 10.0
+    if over && r.browser.is_added(i) {
+        room -= CROSS_W
+        words(mut v, "x", w - CROSS_W - RIM, y, CROSS_W, LINE_H, 11.0, if px >= w - CROSS_W - RIM { B_BRIGHT } else { B_FAINT }, .Center)
+    }
+    // Something found says where it is.
+    if !r.browser.query.is_empty() && row.depth == 1 && r.browser.nodes[i].up > SAMPLES {
+        words(mut v, r.browser.nodes[r.browser.nodes[i].up].name, left + room * 0.62, y, room * 0.38, LINE_H, 9.5, B_FAINT, .Right)
+        room *= 0.6
+    }
+    let ink = if on || mine { B_BRIGHT } else if item == .More { B_FAINT } else { B_INK }
+    words(mut v, r.browser.nodes[i].name, left, y, room, LINE_H, 11.0, ink, .Left)
+}
+
+/// What is being dragged, next to the pointer, and where it would go. Over everything.
+fn carry_paint(r: Roll, mut v: ui.View<Msg>, c: Carry) {
+    let d = r.drop_at(r.px, r.py)
+    if d != .Nowhere {
+        let p = r.drop_rect(r.px, r.py, d)
+        if p.w > 0.0 && p.h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: p, fill: ui.Color.from_rgb(B_LIT, 0.03), border_w: 1.0, border_color: rgb(B_LIT) }) }
+    }
+    let name = if d == .New { "New track: ${r.browser.nodes[c.node].name}" } else { r.browser.nodes[c.node].name.clone() }
+    let w = std.num.min(v.measure_text(name, ui.Font.aligned(11.0, ui.FACE_REGULAR, .Left)) + 17.0, 260.0)
+    let x = std.num.max(std.num.min(r.px + 12.0, r.w - w - 2.0), 0.0)
+    let y = std.num.max(std.num.min(r.py + 12.0, r.h - 24.0), 0.0)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, 22.0), fill: rgb(B_FIELD), border_w: 1.0, border_color: rgb(if d == .Nowhere { B_EDGE } else { B_LIT }) })
+    words(mut v, name, x + 8.0, y, w - 14.0, 22.0, 11.0, if d == .Nowhere { B_FAINT } else { B_BRIGHT }, .Left)
+}

@@ -119,7 +119,7 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: da
             scene.invalidate()
         }
         if live {
-            shake(mut r, ((start - first).to_f64() / 1.0e9).to_f32(), r.w)
+            shake(mut r, ((start - first).to_f64() / 1.0e9).to_f32(), r.parts_w())
             edit(mut r, mut m)
         }
         k.step(mut r, link, w.asks, w.told)
@@ -132,13 +132,14 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: da
         }
         if listen(mut r, link, hits, typed) { scene.invalidate() }
         // Stopped, the meters still have to fall.
-        let moving = sync(mut r, link, scene.slab.v.vw, ((start - synced).to_f64() / 1.0e9).to_f32())
+        let moving = sync(mut r, link, r.parts_w(), ((start - synced).to_f64() / 1.0e9).to_f32())
         synced = start
         if live || r.playing || moving || r.says != says || std.mem.replace(mut f.show, false) { scene.invalidate() }
         if r.says != says { says = r.says.clone() }
         // The window may have grown since the last frame.
         let h = r.grid_h()
         r.cam.fit(h)
+        if r.browser_ready() { scene.invalidate() }
         if r.song_ready(start) { scene.invalidate() }
         let kind = scene.step_host_with(r, mut sh, daw.roll.draw)
         let built = std.perf.now_ns()

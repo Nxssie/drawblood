@@ -1,12 +1,12 @@
 namespace daw.settings
 
 test "settings survive being written and read" {
-    let s = Settings { layout: .Full, w: 1900.0, h: 1000.0, detail_h: 200.0, buffer: 256, recent: ["/a b/c.vein", "/d.vein"] }
+    let s = Settings { layout: .Full, w: 1900.0, h: 1000.0, detail_h: 200.0, buffer: 256, recent: ["/a b/c.vein", "/d.vein"], browser_w: 300.0, browser: false, browser_full: true, folders: ["/my sounds", "/x"] }
     assert read(write(s)) == s
 }
 
 test "a line that makes no sense is as if it were not there" {
-    let s = read("window 900\nwindow a b\nwindow 1 1\ndetail -4\nbuffer 99999999999\nbuffer 32\nbuffer 2048\nrecent\nrecent \n\n\u{1}?? layout\nlayout round\nfuture thing 3\nbuffer 512\r\nrecent /x.vein\n")
+    let s = read("window 900\nwindow a b\nwindow 1 1\ndetail -4\nbuffer 99999999999\nbuffer 32\nbuffer 2048\nrecent\nrecent \n\n\u{1}?? layout\nlayout round\nfuture thing 3\nbuffer 512\r\nbrowser 90 on on\nbrowser 300\nfolder\nrecent /x.vein\n")
     assert s == Settings { buffer: 512, recent: ["/x.vein"] }
     assert read("") == Settings {}
 }

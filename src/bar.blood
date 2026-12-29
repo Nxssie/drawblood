@@ -3,7 +3,7 @@
 namespace daw.roll
 
 @derive(Copy, Eq)
-pub enum Field { Tempo, Loop, Name { track: u64 }, Clip { track: u64, start: u32 } }
+pub enum Field { Tempo, Loop, Name { track: u64 }, Clip { track: u64, start: u32 }, Search }
 
 @derive(Copy)
 pub enum What { Tempo, Loop, Seek, Level { track: u64 } }
@@ -76,7 +76,7 @@ fn Roll.push_levels(mut r: Roll) {
 pub fn Roll.cards(r: Roll) -> (u64, f32) {
     let n: u64 = 0
     for i in 0..r.tracks.len() { if r.is_alive(i) { n += 1 } }
-    (n, std.num.max(std.num.min(CARD_W, (r.w - ADD_W - 8.0) / n.to_f32()), 1.0))
+    (n, std.num.max(std.num.min(CARD_W, (r.parts_w() - ADD_W - 8.0) / n.to_f32()), 1.0))
 }
 
 /// The left edge of a track's card.
@@ -213,6 +213,7 @@ fn Roll.bar_down(mut r: Roll, x: f32, y: f32) {
         r.held = .None
         if tabs[i].1 is .Show { view } { r.show(view) }
         if tabs[i].1 is .Open { detail } { r.toggle(detail) }
+        if tabs[i].1 is .Browse { r.show_browser(!tabs[i].2) }
     }
 }
 
@@ -244,7 +245,7 @@ fn Roll.rack_down(mut r: Roll, x: f32, y: f32) {
         .Remove => r.remove_track(i)
         .Instrument => {
             r.focus(i)
-            r.open_menu(.Instrument { track: i }, r.card_x(i), r.h - RACK_H)
+            r.open_menu(.Instrument { track: i }, r.place(.Rack).x + r.card_x(i), r.h - RACK_H)
         }
         .Mute => {
             r.tracks[i].mute = !r.tracks[i].mute

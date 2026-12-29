@@ -107,11 +107,11 @@ pub fn Roll.sound_at(r: Roll, x: f32, y: f32) -> Option<Aim> {
 /// A button went down here. `right` is the right one.
 fn Roll.sound_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
     if right { return }
-    let top = r.place(.Sound).y
-    if NAME_AT.contains(x, y) { r.open_menu(.Instrument { track: r.cur }, NAME_AT.x, top + NAME_AT.bottom() + 2.0) }
+    let (left, top) = (r.place(.Sound).x, r.place(.Sound).y)
+    if NAME_AT.contains(x, y) { r.open_menu(.Instrument { track: r.cur }, left + NAME_AT.x, top + NAME_AT.bottom() + 2.0) }
     else if BACK_AT.contains(x, y) { r.turn_preset(true) }
     else if NEXT_AT.contains(x, y) { r.turn_preset(false) }
-    else if PRESET_AT.contains(x, y) && !presets_of(r, r.cur).is_empty() { r.open_menu(.Preset { track: r.cur }, BACK_AT.x, top + PRESET_AT.bottom() + 2.0) }
+    else if PRESET_AT.contains(x, y) && !presets_of(r, r.cur).is_empty() { r.open_menu(.Preset { track: r.cur }, left + BACK_AT.x, top + PRESET_AT.bottom() + 2.0) }
     else if daw.inst.is_plugin(r.tracks[r.cur].sound.path) { if WINDOW_AT.contains(x, y) { r.editor = true } }
     else if r.sound_at(x, y) is .Some(a) { r.grip(a, y, KNOB_WAY) }
 }
@@ -149,7 +149,7 @@ fn track_paint(r: Roll, mut v: ui.View<Msg>, h: f32, px: f32, py: f32) {
 }
 
 fn sound_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let (px, py) = (r.px, r.py - r.place(.Sound).y)
+    let (px, py) = (r.px - r.place(.Sound).x, r.py - r.place(.Sound).y)
     fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
     fill(mut v, 0.0, 0.0, w, 1.0, rgb(LINE))
     track_paint(r, mut v, h, px, py)

@@ -88,7 +88,7 @@ pub struct Hold {
     mods: ui.Mods = ui.Mods {}
 }
 
-pub fn Roll.song_w(r: Roll) -> f32 { std.num.max(r.w - HEAD_W, 100.0) }
+pub fn Roll.song_w(r: Roll) -> f32 { std.num.max(r.parts_w() - HEAD_W, 100.0) }
 
 fn Roll.lanes_h(r: Roll) -> f32 {
     let h: f32 = 0.0
@@ -243,7 +243,7 @@ fn Roll.head_down(mut r: Roll, track: u64, spot: Spot, hold: Hold) {
         .Instrument => {
             r.focus(track)
             let p = r.place(.Song)
-            r.open_menu(.Instrument { track }, r.song_w() + 6.0, p.y + std.num.max(r.lane_y(track) + 52.0, SONG_TOP))
+            r.open_menu(.Instrument { track }, p.x + r.song_w() + 6.0, p.y + std.num.max(r.lane_y(track) + 52.0, SONG_TOP))
         }
         .Mute => {
             r.tracks[track].mute = !r.tracks[track].mute
@@ -339,7 +339,7 @@ fn Roll.song_up(mut r: Roll) {
 /// Whether the box being drawn touches a clip.
 fn Roll.boxed(r: Roll, h: Hold, track: u64, i: u64) -> bool {
     if h.grip != .Box || !h.moved { return false }
-    let (x, y) = (r.px, r.py - r.place(.Song).y)
+    let (x, y) = (r.px - r.place(.Song).x, r.py - r.place(.Song).y)
     let t = r.song.tick_at(x)
     let row = y + r.song.y
     let top = r.lane_y(track) + r.song.y
@@ -426,7 +426,7 @@ fn Roll.song_creep(mut r: Roll, now: u64) -> bool {
     r.crept = now
     let .Some(h) = r.hold else { return false }
     if !h.moved || h.grip == .Scrub || h.grip == .Height || h.grip == .Level || h.grip == .Erase { return false }
-    let (x, y) = (r.px, r.py - r.place(.Song).y)
+    let (x, y) = (r.px - r.place(.Song).x, r.py - r.place(.Song).y)
     let w = r.song_w()
     let dx = if x > w - 24.0 { x - w + 24.0 } else if x < 24.0 { x - 24.0 } else { 0.0 }
     let bottom = SONG_TOP + r.song_view_h()
@@ -465,7 +465,7 @@ fn Roll.frame_clip(mut r: Roll, track: u64, i: u64) {
     }
     let h = r.grid_h()
     let len = c.len.to_f32()
-    r.cam.per_tick = std.num.clamp((r.w - KEYS_W) / (len * 1.04), 0.002, 2.0)
+    r.cam.per_tick = std.num.clamp((r.parts_w() - KEYS_W) / (len * 1.04), 0.002, 2.0)
     r.cam.x = std.num.max(c.start.to_f32() - len * 0.02, 0.0)
     r.cam.row = std.num.clamp(h / (high - low + 5).to_f32(), 8.0, 18.0)
     r.cam.y = 127.5 - (low + high).to_f32() * 0.5 - h / r.cam.row * 0.5
@@ -476,15 +476,15 @@ fn Roll.frame_clip(mut r: Roll, track: u64, i: u64) {
 fn Roll.show_clip(mut r: Roll, track: u64, i: u64) {
     if r.place(.Notes).h == 0.0 { return }
     let c = r.tracks[track].clips[i].clone()
-    if r.cam.x_of(c.end().to_f32()) <= KEYS_W || r.cam.x_of(c.start.to_f32()) >= r.w { r.frame_clip(track, i) }
+    if r.cam.x_of(c.end().to_f32()) <= KEYS_W || r.cam.x_of(c.start.to_f32()) >= r.parts_w() { r.frame_clip(track, i) }
 }
 
 /// Splits the clip under the pointer there or, if there is none, the selected ones at the playhead.
 fn Roll.split_clips(mut r: Roll) {
     if r.busy() || r.place(.Song).h == 0.0 { return }
     let done = false
-    let y = r.py - r.place(.Song).y
-    if y >= 0.0 && r.song_at(r.px, y) is .Clip { track, .. } { done = r.split_at(track, r.song.snap(r.song.tick_at(r.px), false).to_u32()) }
+    let (x, y) = (r.px - r.place(.Song).x, r.py - r.place(.Song).y)
+    if x >= 0.0 && y >= 0.0 && r.song_at(x, y) is .Clip { track, .. } { done = r.split_at(track, r.song.snap(r.song.tick_at(x), false).to_u32()) }
     else {
         for t in r.lanes() {
             let i = clip_in(r.tracks[t].clips, r.head.to_u32()) ?? continue
@@ -558,7 +558,7 @@ fn Roll.song_key(mut r: Roll, m: Msg) -> bool {
 }
 
 /// A name is being typed.
-pub fn Roll.naming(r: Roll) -> bool { r.typing is .Some(t) && t.field is .Name { .. } | .Clip { .. } }
+pub fn Roll.naming(r: Roll) -> bool { r.typing is .Some(t) && t.field is .Name { .. } | .Clip { .. } | .Search }
 
 fn Roll.rename_track(mut r: Roll, track: u64) {
     r.hold = .None
@@ -593,6 +593,7 @@ fn Roll.type_name(mut r: Roll, ch: u32) {
         for _ in text.chars() { n += 1 }
         if n < NAME_MOST { text.push(std.text.from_scalar(ch)) }
     }
+    if t.field == .Search { r.search(text) }
     r.typing = .Some(Typing { field: t.field, text })
 }
 
@@ -600,6 +601,7 @@ fn Roll.type_name(mut r: Roll, ch: u32) {
 fn Roll.take_name(mut r: Roll, field: Field, typed: str) {
     r.typing = .None
     let name = std.text.trim(typed).clone()
+    if field == .Search { return }
     if field is .Name { track } {
         if name.is_empty() || name == r.tracks[track].name { return }
         r.touch(track)

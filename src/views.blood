@@ -23,6 +23,8 @@ pub enum Detail { Closed, Notes, Sound }
 @derive(Copy, Eq, Show)
 pub enum Area {
     Bar
+    /// Where sounds are found, on the left: `src/browser.blood`.
+    Browser
     /// `src/arrange.blood`: every track along time.
     Song
     /// `src/mixer.blood`.
@@ -39,8 +41,8 @@ pub enum Area {
     Rack
 }
 
-/// From top to bottom. Never two at the same place.
-const AREAS: [Area; 8] = [.Bar, .Song, .Mixer, .Split, .Notes, .Velocity, .Sound, .Rack]
+/// From top to bottom, all but the browser one under another. Never two at the same place.
+const AREAS: [Area; 9] = [.Bar, .Browser, .Song, .Mixer, .Split, .Notes, .Velocity, .Sound, .Rack]
 
 /// Something the window's loop has to do: `src/files.blood`.
 @derive(Copy, Eq, Show)
@@ -56,6 +58,8 @@ pub enum Wish {
     ImportMidi
     ExportMidi
     Sample { track: u64 }
+    /// One more for the browser.
+    Folder
     Quit
 }
 
@@ -68,9 +72,11 @@ const LEAST: f32 = 150.0
 /// Where a part is in the window. A part that is not showing has no height.
 pub fn Roll.place(r: Roll, a: Area) -> ui.Rect {
     let floor = if r.layout == .Full && r.view == .Notes { r.h - RACK_H } else { r.h }
-    let none = ui.Rect.new(0.0, 0.0, r.w, 0.0)
+    let (x, w) = (r.browser_w(), r.parts_w())
+    let none = ui.Rect.new(x, 0.0, w, 0.0)
     if a == .Bar { return ui.Rect.new(0.0, 0.0, r.w, BAR_H) }
-    if a == .Rack { return ui.Rect.new(0.0, floor, r.w, r.h - floor) }
+    if a == .Browser { return ui.Rect.new(0.0, BAR_H, x, if x > 0.0 { std.num.max(r.h - BAR_H, 0.0) } else { 0.0 }) }
+    if a == .Rack { return ui.Rect.new(x, floor, w, r.h - floor) }
     // Where the main part ends, and the detail starts.
     let end = floor
     let start = floor
@@ -84,21 +90,21 @@ pub fn Roll.place(r: Roll, a: Area) -> ui.Rect {
         start = BAR_H
         end = BAR_H
     }
-    if a == main { return ui.Rect.new(0.0, BAR_H, r.w, std.num.max(end - BAR_H, 0.0)) }
-    if a == .Split { return ui.Rect.new(0.0, end, r.w, start - end) }
+    if a == main { return ui.Rect.new(x, BAR_H, w, std.num.max(end - BAR_H, 0.0)) }
+    if a == .Split { return ui.Rect.new(x, end, w, start - end) }
     let sound = if r.detail != .Sound { 0.0f32 } else if r.layout == .Split { floor - start } else if r.view == .Notes { SOUND_H } else { 0.0 }
-    if a == .Sound { return ui.Rect.new(0.0, floor - sound, r.w, sound) }
+    if a == .Sound { return ui.Rect.new(x, floor - sound, w, sound) }
     let notes = std.num.max(floor - start - sound, 0.0)
     let velocity = if r.velocity && notes > VELOCITY_H * 2.0 { VELOCITY_H } else { 0.0 }
-    if a == .Velocity { return ui.Rect.new(0.0, floor - sound - velocity, r.w, velocity) }
-    if a == .Notes { return ui.Rect.new(0.0, start, r.w, notes - velocity) }
+    if a == .Velocity { return ui.Rect.new(x, floor - sound - velocity, w, velocity) }
+    if a == .Notes { return ui.Rect.new(x, start, w, notes - velocity) }
     none
 }
 
-pub fn Roll.area_at(r: Roll, y: f32) -> Area {
+pub fn Roll.area_at(r: Roll, x: f32, y: f32) -> Area {
     for a in AREAS {
         let p = r.place(a)
-        if y >= p.y && y < p.y + p.h { return a }
+        if y >= p.y && y < p.y + p.h && (a != .Browser || x < p.right()) { return a }
     }
     .Bar
 }
@@ -136,6 +142,7 @@ pub fn Roll.tabs(r: Roll) -> Vec<(str, Msg, bool)> {
         out.push(("Mixer", .Show { view: .Mixer }, r.view == .Mixer))
     }
     out.push(("Sound", .Open { detail: .Sound }, r.detail == .Sound && (r.layout == .Split || r.view == .Notes)))
+    out.push(("Browser", .Browse, r.browser_w() > 0.0))
     out
 }
 
@@ -143,6 +150,7 @@ pub fn Roll.tabs(r: Roll) -> Vec<(str, Msg, bool)> {
 fn Roll.area_down(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods, right: bool) {
     match a {
         .Bar => if !right { r.bar_down(x, y) }
+        .Browser => r.browser_down(x, y, mods, right)
         .Song => r.song_down(x, y, mods, right)
         .Mixer => r.mixer_down(x, y, mods, right)
         .Split => {}
@@ -156,6 +164,7 @@ fn Roll.area_down(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods, right: bo
 fn Roll.area_move(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods) {
     match a {
         .Bar | .Rack => r.turn(x, y, mods.opt)
+        .Browser => r.browser_move(x, y, mods)
         .Song => r.song_move(x, y, mods)
         .Mixer => r.mixer_move(x, y, mods)
         .Split => {
@@ -172,6 +181,7 @@ fn Roll.area_move(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods) {
 /// The button went up. Afterwards everything done since it went down is one step of undo.
 fn Roll.area_up(mut r: Roll, a: Area) {
     match a {
+        .Browser => r.browser_up()
         .Song => r.song_up()
         .Mixer => r.mixer_up()
         .Velocity => r.velocity_up()
@@ -184,6 +194,7 @@ fn Roll.area_up(mut r: Roll, a: Area) {
 fn Roll.area_wheel(mut r: Roll, a: Area, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
     match a {
         .Bar => r.spin(x, dy, mods.opt)
+        .Browser => r.browser_wheel(x, y, dx, dy, mods)
         .Rack => r.rack_spin(x, y, dy)
         .Song => r.song_wheel(x, y, dx, dy, mods)
         .Mixer => r.mixer_wheel(x, y, dx, dy, mods)
@@ -198,6 +209,7 @@ fn Roll.area_wheel(mut r: Roll, a: Area, x: f32, y: f32, dx: f32, dy: f32, mods:
 fn area_paint(r: Roll, mut v: ui.View<Msg>, a: Area, w: f32, h: f32) {
     match a {
         .Bar => bar_paint(r, mut v, w)
+        .Browser => browser_paint(r, mut v, w, h)
         .Song => song_paint(r, mut v, w, h)
         .Mixer => mixer_paint(r, mut v, w, h)
         .Split => fill(mut v, 0.0, 0.0, w, h, rgb(if r.held == .Some(.Split) { LIT } else { 0x101114 }))

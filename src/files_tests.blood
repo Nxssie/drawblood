@@ -187,3 +187,28 @@ test "names get their ending, and dialogs get no shell" {
     assert z.args[2] == "--filename=/a/" && !z.args.contains("--save")
     assert dialog("zenity", .Song, "/a/b.wav").args.contains("--save")
 }
+
+test "another song keeps the browser as it was, with the folder of that song" {
+    let p = Program.new("/songs/a.vein")
+    p.r.layout = .Split
+    p.r.browser = daw.roll.Browser { split: true, home: "/me", width: 300.0, added: ["/kits"] }
+    p.f.adopt(mut p.r, daw.roll.Roll {})
+    let _ = p.r.browser_ready()
+    let folders = p.r.browser.nodes[2].kids.len()
+    p.r.search("bass")
+    p.f.doc.path = "/other/b.vein"
+    p.f.adopt(mut p.r, daw.roll.Roll {})
+    let _ = p.r.browser_ready()
+    assert p.r.browser.query == "bass" && p.r.browser_w() == 300.0 && p.r.browser.song == "/other" && p.r.browser.nodes[2].kids.len() == folders
+    // What goes to another thread does not take it away.
+    let _ = snapshot(mut p.r)
+    assert p.r.browser.query == "bass"
+    p.f.settings.buffer = 128
+    p.f.take_browser(p.r)
+    assert daw.settings.read(daw.settings.write(p.f.settings)) == p.f.settings && p.f.settings.folders == ["/kits"] && p.f.settings.browser_w == 300.0
+}
+
+test "folders are chosen with the desktop's own dialog" {
+    assert dialog("kdialog", .Folder, "/me/").args.contains("--getexistingdirectory")
+    assert dialog("zenity", .Folder, "/me/").args.contains("--directory")
+}

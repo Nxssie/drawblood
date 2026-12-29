@@ -144,7 +144,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let home = if ours { daw.settings.home("XDG_STATE_HOME", ".local/state") } else { "" }
     let f = daw.files.Files.new(daw.vein.Doc {}, if ours { daw.settings.load(kept) } else { daw.settings.Settings {} }, home, std.sys.Process.pid())
     f.settings_file = kept
-    let r = daw.roll.Roll { layout: f.settings.layout, detail_h: f.settings.detail_h, velocity: true, instruments: [daw.inst.DRUMS.clone()], w: f.settings.w, h: f.settings.h }
+    let browser = daw.roll.Browser {
+        split: f.settings.browser, full: f.settings.browser_full, width: f.settings.browser_w, added: f.settings.folders.clone()
+        home: std.sys.Env.var("HOME") ?? ""
+    }
+    let r = daw.roll.Roll { layout: f.settings.layout, detail_h: f.settings.detail_h, velocity: true, instruments: [daw.inst.DRUMS.clone()], w: f.settings.w, h: f.settings.h, browser }
     if r.layout == .Split {
         r.view = .Song
         r.detail = .Notes

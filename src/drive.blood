@@ -48,7 +48,8 @@ priv fn press(mut sh: ui.Window, mut scene: ui.Scene<daw.roll.Msg>, mut r: daw.r
 priv fn live(mut r: daw.roll.Roll, mut f: daw.files.Files, mut k: daw.host.Desk, mut v: daw.out.Voice, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires) -> bool needs { std.sys.Stdio, std.Unsafe, daw.vst3.Sys } {
     k.step(mut r, link, w.asks, w.told)
     let going = daw.files.step(mut f, mut r, mut k, link, w)
-    let _ = daw.win.sync(mut r, link, r.w, 0.007)
+    let _ = daw.win.sync(mut r, link, r.parts_w(), 0.007)
+    let _ = r.browser_ready()
     for _ in 0..2u64 {
         v.obey(link)
         let clock = v.song.clock()
@@ -81,6 +82,7 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
     scene.reserve_paint(4096)
     r.w = w
     r.h = h
+    let _ = r.browser_ready()
     // As if the window had been clicked, or letters would not reach it.
     let _ = scene.step_host_with(r, mut sh, daw.roll.draw)
     for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
@@ -188,6 +190,7 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
             let start = std.perf.now_ns()
             for _ in 0..200u64 {
                 scene.invalidate()
+                let _ = r.browser_ready()
                 let _ = r.song_ready(1)
                 let _ = scene.step_host_with(r, mut sh, daw.roll.draw)
             }
@@ -200,13 +203,14 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
             }
             std.sys.Stdio.eprintln("the miniatures take ${(std.perf.now_ns() - start) / 200_000} us")
         } else if o[0] == "shot" {
+            let _ = r.browser_ready()
             let _ = r.song_ready(1)
             scene.invalidate()
             let kind = scene.step_host_with(r, mut sh, daw.roll.draw)
             let _ = sh.present(mut scene, kind, true)
             if !sh.screenshot(o[1]) { std.sys.Stdio.eprintln("could not take ${o[1]}") }
         }
-        let _ = daw.win.sync(mut r, link, w, 0.007)
+        let _ = daw.win.sync(mut r, link, r.parts_w(), 0.007)
         voice.obey(link)
     }
     0

@@ -5,7 +5,7 @@ namespace daw.files
 
 /// What a file is chosen for.
 @derive(Copy, Eq, Show)
-pub enum Want { Open, SaveAs, Song, Loop, MidiIn, MidiOut, Sample { track: u64 } }
+pub enum Want { Open, SaveAs, Song, Loop, MidiIn, MidiOut, Sample { track: u64 }, Folder }
 
 pub enum Pick {
     /// Opens the desktop's dialog at `start`, a file or a folder.
@@ -31,6 +31,8 @@ pub enum Job {
     Read { kind: Kind, path: str, mine: str }
     Remove { path: str }
     Settings { path: str, text: str }
+    /// Lists a folder for line `node` of the browser.
+    Folder { node: u64, path: str }
     Quit
 }
 
@@ -41,6 +43,7 @@ pub enum News {
     /// An empty `why` if all went well, here and below.
     Written { kind: Kind, path: str, why: str }
     Read { kind: Kind, path: str, found: Found }
+    Folder { node: u64, path: str, listing: daw.roll.Listing }
     Rendering { part: u32 }
     Rendered { path: str, why: str, missing: str }
 }
@@ -191,6 +194,10 @@ pub fn run(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { st
             }
             .Remove { path } => remove(path)
             .Settings { path, text } => keep(path, text)
+            .Folder { node, path } => {
+                let listing = daw.roll.read_folder(path)
+                let _ = news.send(.Folder { node, path, listing })
+            }
             .Quit => break
         }
     }
@@ -223,6 +230,7 @@ fn about(w: Want) -> (str, str, str) {
         .MidiIn => (".mid", "MIDI files", "Import a MIDI file")
         .MidiOut => (".mid", "MIDI files", "Export a MIDI file")
         .Sample { .. } => (".wav", "WAV files", "Choose a WAV file")
+        .Folder => ("", "", "Add a folder of samples")
     }
 }
 
@@ -232,6 +240,10 @@ fn writes(w: Want) -> bool { w == .SaveAs || w == .Song || w == .Loop || w == .M
 pub fn dialog(tool: str, w: Want, start: str) -> std.sys.Command {
     let (end, name, title) = about(w)
     let c = std.sys.command(tool)
+    if w == .Folder {
+        c.args = if tool == "kdialog" { ["--title", title, "--getexistingdirectory", start.clone()] } else { ["--file-selection", "--directory", "--title=$title", "--filename=$start"] }
+        return c
+    }
     let globs = "*$end *${std.text.ascii_upper_str(end)}"
     if end == ".mid" { globs.push(" *.midi") }
     c.args = if tool == "kdialog" { ["--title", title, if writes(w) { "--getsavefilename" } else { "--getopenfilename" }, start.clone(), "$name ($globs)"] }
@@ -360,6 +372,7 @@ pub fn Files.new(move doc: daw.vein.Doc, move settings: daw.settings.Settings, h
 pub fn Files.adopt(mut f: Files, mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     carry(mut r, move song)
     r.recent = f.settings.recent.clone()
+    r.browse_song(daw.vein.folder(f.doc.path))
 }
 
 /// Changes the song and leaves the window as it is.
@@ -381,6 +394,7 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     song.scrap = std.mem.take(mut r.scrap)
     song.recent = std.mem.take(mut r.recent)
     song.instruments = std.mem.take(mut r.instruments)
+    song.browser = std.mem.replace(mut r.browser, daw.roll.Browser {})
     for i in 0..song.tracks.len() {
         let path = song.tracks[i].sound.path.clone()
         if !path.is_empty() && !song.instruments.contains(path) { song.instruments.push(path) }
@@ -390,10 +404,13 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     r = move song
 }
 
-/// The song as it is now, for another thread. What undo remembers stays here.
+/// The song as it is now, for another thread. What undo remembers and
+/// the browser stay here.
 fn snapshot(mut r: daw.roll.Roll) -> daw.roll.Roll {
     let (undo, redo) = (std.mem.take(mut r.undo), std.mem.take(mut r.redo))
+    let browser = std.mem.replace(mut r.browser, daw.roll.Browser {})
     let song = r.clone()
+    r.browser = move browser
     r.undo = move undo
     r.redo = move redo
     song
@@ -429,6 +446,7 @@ pub fn step(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, link: std.
     f.note(mut r)
     if std.mem.replace(mut r.answer, .None) is .Some(i) { f.answered(mut r, i, w) }
     f.wished(mut r, w)
+    for a in std.mem.take(mut r.browser.asks) { let _ = w.jobs.send(.Folder { node: a.node, path: a.path.clone() }) }
     let now = std.perf.now_ns()
     if (f.changed || k.touched()) && now - f.copied_at >= EVERY && !f.saving && f.coming is .None { f.copy = true }
     f.gather(mut r, mut k, now, w)
@@ -479,6 +497,7 @@ fn Files.wished(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
         .ExportLoop => if r.exporting is .None { f.choose(r, .Loop, w) }
         .ExportMidi => f.choose(r, .MidiOut, w)
         .Sample { track } => f.choose(r, .Sample { track }, w)
+        .Folder => f.choose(r, .Folder, w)
         .StopExport => {}
     }
 }
@@ -494,7 +513,7 @@ fn Files.choose(mut f: Files, r: daw.roll.Roll, want: Want, w: Wires) {
     let near = if !f.doc.path.is_empty() { f.doc.path.clone() } else if !r.recent.is_empty() { r.recent[0].clone() } else { "" }
     let dir = daw.vein.folder(near)
     if !dir.is_empty() && !std.text.ends_with(dir, "/") { dir.push("/") }
-    let start = if want is .Sample { track } && daw.inst.Kind.of(r.tracks[track].sound.path) == .Sampler { r.tracks[track].sound.path.clone() } else { dir }
+    let start = if want is .Sample { track } && daw.inst.Kind.of(r.tracks[track].sound.path) == .Sampler { r.tracks[track].sound.path.clone() } else if want == .Folder { "${r.browser.home}/" } else { dir }
     if writes(want) {
         let name = if f.doc.path.is_empty() { "untitled" } else { name_of(f.doc.path) }
         if std.text.ends_with(name, ".vein") { name = name[0..name.len() - 5].clone() }
@@ -668,7 +687,15 @@ pub fn Files.close(mut f: Files, r: daw.roll.Roll, w: Wires) {
     f.settings.detail_h = r.detail_h
     f.settings.w = r.w
     f.settings.h = r.h
+    f.take_browser(r)
     f.keep(w)
+}
+
+fn Files.take_browser(mut f: Files, r: daw.roll.Roll) {
+    f.settings.browser_w = r.browser.width
+    f.settings.browser = r.browser.split
+    f.settings.browser_full = r.browser.full
+    f.settings.folders = r.browser.added.clone()
 }
 
 /// The user has chosen `path`, and may replace it.
@@ -680,7 +707,12 @@ fn Files.chosen(mut f: Files, mut r: daw.roll.Roll, want: Want, path: str, w: Wi
         .Song => f.render = .Some((path.clone(), true))
         .Loop => f.render = .Some((path.clone(), false))
         .MidiOut => { let _ = w.jobs.send(.Write { song: snapshot(mut r), kind: .Midi, path: path.clone(), drop: "" }) }
-        .Sample { track } => if track < r.tracks.len() { r.swap = .Some(daw.roll.Swap { track, path: path.clone() }) }
+        .Sample { track } => if track < r.tracks.len() { r.play_on(track, path, .None) }
+        .Folder => {
+            r.add_folder(path)
+            f.take_browser(r)
+            f.keep(w)
+        }
     }
 }
 
@@ -718,10 +750,12 @@ fn Files.hear(mut f: Files, mut r: daw.roll.Roll, move n: News, w: Wires) {
             f.doc.path = path
             f.remember(f.doc.path.clone(), w)
             r.recent = f.settings.recent.clone()
+            r.browse_song(daw.vein.folder(f.doc.path))
             // Something may have changed while it was being written.
             if f.next is .Some(_) { f.check = true }
         }
         .Read { kind, path, found } => f.arrived(mut r, kind, path, move found, w)
+        .Folder { node, path, listing } => r.browser_hear(node, path, listing)
         .Rendering { part } => if r.exporting is .Some(_) { r.exporting = .Some(part) }
         .Rendered { path, why, missing } => {
             r.exporting = .None
