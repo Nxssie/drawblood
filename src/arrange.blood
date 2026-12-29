@@ -422,7 +422,7 @@ pub fn Roll.song_ready(mut r: Roll, now: u64) -> bool {
         for c in r.tracks[t].clips { inked += std.num.max(std.num.min(r.song.x_of(c.end().to_f32()), r.song_w()) - std.num.max(r.song.x_of(c.start.to_f32()), 0.0), 0.0) }
     }
     let dense: f32 = 1.0
-    while dense * inked > DASHES { dense *= 0.75 }
+    while dense * inked > DASHES * std.num.clamp(r.song_w() / 1200.0, 1.0, 1.8) { dense *= 0.75 }
     for t in r.lanes() {
         let y = r.lane_y(t)
         if y > p.h || y + r.tracks[t].lane < SONG_TOP { continue }
