@@ -1,9 +1,10 @@
 # What drawblood's AppImage is built in: old enough for its result to run elsewhere, new enough for Blood.
 FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates curl unzip file patchelf clang lld pkg-config git xvfb squashfs-tools desktop-file-utils shared-mime-info zsync \
+    ca-certificates curl unzip file patchelf clang-19 lld-19 pkg-config git xvfb squashfs-tools desktop-file-utils shared-mime-info zsync \
     libpipewire-0.3-dev libasound2-dev libx11-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libwayland-dev wayland-protocols \
     libharfbuzz-dev libfontconfig-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
+    && for t in clang clang++ ld.lld llvm-ar; do if [ -e /usr/lib/llvm-19/bin/$t ]; then ln -s /usr/lib/llvm-19/bin/$t /usr/local/bin/$t; fi; done \
     && rm -rf /var/lib/apt/lists/*
 # Blood only looks for wgpu-native among the system's libraries. With the static one alone, it ends up
 # inside the program.

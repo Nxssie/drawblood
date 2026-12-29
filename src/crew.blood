@@ -158,7 +158,6 @@ priv fn release(move s: std.sync.Shared<State>) {
     }
 }
 
-/// The workers, as the thread that opened them sees them.
 /// How PipeWire makes threads: the functions of its `spa_thread_utils`, and what they work on.
 @derive(Copy)
 struct Makers { this: u64 = 0, create: u64 = 0, join: u64 = 0, acquire_rt: u64 = 0 }
@@ -174,6 +173,7 @@ fn Makers.find() -> Makers needs { Sys, std.Unsafe } {
     Makers { this: std.ffi.MutPtr.from_raw<u64>(at + 24).read(), create: f.read_at(1), join: f.read_at(2), acquire_rt: f.read_at(4) }
 }
 
+/// The workers, as the thread that opened them sees them.
 pub linear struct Crew {
     priv state: std.sync.Shared<State>
     /// One for each worker there can be, and the last for the realtime thread.

@@ -59,7 +59,7 @@ priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, 
     r.give(mut song)
     let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), f.settings.buffer, sink, link, hands)? } catch {
         e => {
-            fault("drawblood could not open the audio output: ${e}. Is PipeWire running?", secs == 0)
+            fault("drawblood could not open the audio output. Is PipeWire running? ($e)", secs == 0)
             return 1
         }
     }
