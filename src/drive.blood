@@ -145,7 +145,6 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
             if r.tap(x.to_u32(), o[0] == "tap", 0) is .Some(h) { r.played(h, y) }
         } else if o[0] == "midi" { std.sys.Fs.write(o[1], daw.smf.write(r))? }
         else if o[0] == "import" {
-            let (w0, h0) = (r.w, r.h)
             let song = try { daw.smf.read(std.sys.Fs.read(o[1])?)? } catch {
                 daw.smf.Bad { why } => {
                     std.sys.Stdio.eprintln("${o[1]}: $why")
@@ -153,9 +152,7 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
                 }
                 e => fail e
             }
-            r = move song
-            r.w = w0
-            r.h = h0
+            f.adopt(mut r, move song)
         }
         else if o[0] == "save" { std.sys.Fs.write(o[1], std.bytes.of_str(daw.vein.write(r)))? }
         else if o[0] == "say" {

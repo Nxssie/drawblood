@@ -16,13 +16,13 @@ priv fn frames_in(wav: Vec<u8>) -> u64 { (wav.len() - HEADER) / FRAME }
 priv fn word(b: Vec<u8>, at: u64) -> u64 { b[at].to_u64() | b[at + 1].to_u64() << 8 | b[at + 2].to_u64() << 16 | b[at + 3].to_u64() << 24 }
 
 /// Renders `r` and gives back the file.
-priv fn made(r: daw.roll.Roll, dir: str, whole: bool) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, daw.vst3.Sys } fails { Error, std.sys.IoError } {
+priv fn made(r: daw.roll.Roll, dir: str, whole: bool) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, daw.vst3.Sys, daw.crew.Sys } fails { Error, std.sys.IoError } {
     let asks = std.sync.Channel.unbounded<daw.host.Ask>()
     defer std.sync.Channel.release(move asks)
     let loans = std.sync.Channel.unbounded<daw.host.Loan>()
     defer std.sync.Channel.release(move loans)
     let missing = ""
-    let n = render(r, "$dir/out.wav", whole, asks, loans, mut missing) { _ => true }? ?? 0
+    let n = render(r, "$dir/out.wav", whole, asks, loans, 2, mut missing) { _ => true }? ?? 0
     let wav = std.sys.Fs.read("$dir/out.wav")?
     assert n == frames_in(wav) && missing.is_empty()
     assert std.sys.Fs.list(dir)?.len() == 1
@@ -30,7 +30,7 @@ priv fn made(r: daw.roll.Roll, dir: str, whole: bool) -> Vec<u8> needs { std.sys
 }
 
 test "an export is as long as its song and fades away, and twice is the same" {
-    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys } {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.crew.Sys } {
         let t = std.test.TempDir.with_prefix("drawblood")?
         defer std.test.TempDir.close_quiet(move t)
         let r = small(1920)
@@ -47,7 +47,7 @@ test "an export is as long as its song and fades away, and twice is the same" {
 }
 
 test "the loop is exported exactly, from where it starts" {
-    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys } {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.crew.Sys } {
         let t = std.test.TempDir.with_prefix("drawblood")?
         defer std.test.TempDir.close_quiet(move t)
         let r = small(5760)
@@ -59,7 +59,7 @@ test "the loop is exported exactly, from where it starts" {
 }
 
 test "an export that is stopped, or has nothing to say, leaves no file" {
-    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys } {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.crew.Sys } {
         let t = std.test.TempDir.with_prefix("drawblood")?
         defer std.test.TempDir.close_quiet(move t)
         let asks = std.sync.Channel.unbounded<daw.host.Ask>()
@@ -67,9 +67,9 @@ test "an export that is stopped, or has nothing to say, leaves no file" {
         let loans = std.sync.Channel.unbounded<daw.host.Loan>()
         defer std.sync.Channel.release(move loans)
         let missing = ""
-        assert render(small(19200), "${t.path()}/a.wav", true, asks, loans, mut missing) { _ => false }? is .None
+        assert render(small(19200), "${t.path()}/a.wav", true, asks, loans, 2, mut missing) { _ => false }? is .None
         let why = try {
-            let _ = render(daw.roll.Roll {}, "${t.path()}/a.wav", true, asks, loans, mut missing) { _ => true }?
+            let _ = render(daw.roll.Roll {}, "${t.path()}/a.wav", true, asks, loans, 2, mut missing) { _ => true }?
             ""
         } catch { Error { why } => why }
         assert why == "there is nothing to hear in this song"

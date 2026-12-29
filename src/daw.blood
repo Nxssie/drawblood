@@ -1,6 +1,6 @@
 /// The command line; `HELP` says what it takes. For ourselves there are also `drawblood bench SECONDS NOTES [SINK
 /// [GAIN]]`, which measures the drawing, playing on SINK too if there is one, `drawblood probe` for the
-/// audio output alone, `drawblood vst PATH` to try out a plugin without a window, `drawblood sync`, one
+/// audio output alone, `drawblood load` for the engine without a sound card, `drawblood vst PATH` to try out a plugin without a window, `drawblood sync`, one
 /// note per beat, and `drawblood drive` (`src/drive.blood`).
 namespace daw
 
@@ -23,13 +23,13 @@ const HELP: str = """
 
     """
 
-priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, gain: f32, w: daw.files.Wires, link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<daw.midi.Hit>, keys: u64) -> u8 needs { std.sys.Stdio, ui.WindowHost, daw.pw.Client, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
+priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, gain: f32, w: daw.files.Wires, link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<daw.midi.Hit>, keys: u64, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, ui.WindowHost, daw.pw.Client, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
     let notes = r.tracks[0].notes.len()
     let b = daw.win.Bench.new(secs)
     let k = daw.host.Desk.new()
     let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
     r.give(mut song)
-    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), f.settings.buffer, sink, link)? } catch {
+    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), f.settings.buffer, sink, link, hands)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not open the audio output: ${e}")
             return 1
@@ -48,7 +48,7 @@ priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, 
 }
 
 /// Writes a song to a WAV file from the command line.
-priv fn export(song: str, to: str, whole: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.Unsafe, std.tasks.Tasks, daw.vst3.Sys, daw.editor.X } {
+priv fn export(song: str, to: str, whole: bool, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.Unsafe, std.tasks.Tasks, daw.vst3.Sys, daw.editor.X } {
     let found = daw.files.look(song, "")
     let .Some(r) = found.song else {
         std.sys.Stdio.eprintln(if found.absent { "there is no file $song" } else { "$song: ${found.why}" })
@@ -65,7 +65,7 @@ priv fn export(song: str, to: str, whole: bool) -> u8 needs { std.sys.Stdio, std
         let loans: view std.sync.Channel<daw.host.Loan> = w.loans
         let plugins = fork { daw.host.run(asks, told, loans) }
         let why = try {
-            let frames = daw.export.render(r, to, whole, w.asks, w.loans, mut missing) { _ => true }? ?? 0
+            let frames = daw.export.render(r, to, whole, w.asks, w.loans, hands, mut missing) { _ => true }? ?? 0
             let ms = frames * 1000 / daw.out.RATE.to_u64()
             let took = std.num.max((std.perf.now_ns() - start) / 1_000_000, 1)
             std.sys.Stdio.eprintln("$to: ${ms / 1000}.${ms % 1000 / 100} s, written in ${took / 1000}.${took % 1000 / 100} s")
@@ -117,12 +117,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     if args.len() > 2 && what == "probe" && args[1] == "midi" {
         return provide { std.tasks.PoolTasks, daw.midi.Seq, std.Unsafe } { daw.probe.midi(std.num.parse_u64(args[2])?)? }
     }
-    if what == "probe" { return provide { daw.pw.Client, std.Unsafe } { daw.probe.run(args[1..args.len()])? } }
+    let hands = daw.crew.hands()
+    if what == "probe" { return provide { std.Unsafe } { provide { daw.pw.Client, daw.crew.Sys, daw.vst3.Sys } { daw.probe.run(args[1..args.len()], hands)? } } }
+    if what == "load" { return provide { std.Unsafe } { provide { daw.crew.Sys, daw.vst3.Sys, daw.editor.X } { daw.probe.busy(args[1..args.len()], hands)? } } }
     if args.len() > 1 && what == "vst" {
         return provide { std.Unsafe } { provide { daw.vst3.Sys, daw.editor.X } { daw.probe.plugin(args[1])? } }
     }
     if what == "export" && (args.len() == 3 || args.len() == 4 && args[3] == "--loop") {
-        return provide { std.Unsafe } { provide { std.tasks.PoolTasks, daw.vst3.Sys, daw.editor.X } { export(args[1], args[2], args.len() == 3) } }
+        return provide { std.Unsafe } { provide { std.tasks.PoolTasks, daw.crew.Sys, daw.vst3.Sys, daw.editor.X } { export(args[1], args[2], args.len() == 3, hands) } }
     }
     if what == "export" || std.text.starts_with(what, "-") {
         std.sys.Stdio.eprintln(HELP)
@@ -206,7 +208,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     defer std.sync.Shared.release(move link)
     defer std.sync.Channel.release(move hits)
     provide { std.tasks.PoolTasks, std.Unsafe } {
-        provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X, daw.midi.Seq, daw.wl.Wl } {
+        provide { ui.WindowHost, daw.pw.Client, daw.crew.Sys, daw.vst3.Sys, daw.editor.X, daw.midi.Seq, daw.wl.Wl } {
             let keys = daw.wl.prepare()
             let bell = daw.midi.Bell.new()
             defer bell.close()
@@ -222,10 +224,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
                 let plugins = fork { daw.host.run(asks, told, loans) }
                 let files = fork { daw.files.run(jobs, news) }
                 let dialogs = fork { daw.files.dialogs(picks, news, kde) }
-                let exports = fork { daw.export.run(orders, news, asks, loans) }
+                let exports = fork { daw.export.run(orders, news, asks, loans, hands) }
                 let keyboards = fork { daw.midi.run(link, hits, bell) }
                 // Whatever happens to the window, the threads have to hear that it is over.
-                let code = try { if drive.is_empty() { app(mut r, mut f, secs, sink, gain, w, link, hits, keys)? } else { daw.drive.run(std.sys.Fs.read_text(drive)?, mut r, mut f, w)? } } catch {
+                let code = try { if drive.is_empty() { app(mut r, mut f, secs, sink, gain, w, link, hits, keys, hands)? } else { daw.drive.run(std.sys.Fs.read_text(drive)?, mut r, mut f, w)? } } catch {
                     _ => {
                         std.sys.Stdio.eprintln("drawblood had to stop: something could not be read or written")
                         1u8

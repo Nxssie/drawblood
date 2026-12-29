@@ -1,0 +1,47 @@
+/// Where the notes of a track are in time, so that the realtime thread finds the ones that start
+/// now without looking at the rest. Slots are chained by the stretch of the song they start in; far
+/// apart stretches share a chain. Changing a note costs the same however many there are.
+namespace daw.index
+
+/// Ticks in a stretch. A cycle rarely sees more than two.
+const SPAN: u64 = 240
+const CHAINS: u64 = 4096
+/// The end of a chain.
+pub const NONE: u64 = 0xffff
+
+/// Slots are below `NONE`.
+pub struct Index { first: Vec<u16>, next: Vec<u16>, prev: Vec<u16> }
+
+pub fn Index.new(slots: u64) -> Index { Index { first: Vec.filled(CHAINS, 0xffffu16), next: Vec.filled(slots, 0xffffu16), prev: Vec.filled(slots, 0xffffu16) } }
+
+@budget(max_heap_allocs: 0)
+pub fn Index.add(mut x: Index, slot: u64, start: u64) {
+    let c = start / SPAN % CHAINS
+    let was = x.first[c]
+    x.next[slot] = was
+    x.prev[slot] = 0xffff
+    if was != 0xffff { x.prev[was.to_u64()] = slot.to_u16() }
+    x.first[c] = slot.to_u16()
+}
+
+/// `start` is the one it was added with.
+@budget(max_heap_allocs: 0)
+pub fn Index.remove(mut x: Index, slot: u64, start: u64) {
+    let (next, prev) = (x.next[slot], x.prev[slot])
+    if prev == 0xffff { x.first[start / SPAN % CHAINS] = next } else { x.next[prev.to_u64()] = next }
+    if next != 0xffff { x.prev[next.to_u64()] = prev }
+}
+
+/// The chains that can have notes starting in ticks `[lo, hi)`: from the first number up to the
+/// second, for `at`.
+@budget(max_heap_allocs: 0)
+pub fn chains(lo: u64, hi: u64) -> (u64, u64) {
+    let from = lo / SPAN
+    if hi <= lo { (from, from) } else { (from, std.num.min((hi - 1) / SPAN + 1, from + CHAINS)) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Index.at(x: Index, chain: u64) -> u64 { x.first[chain % CHAINS].to_u64() }
+
+@budget(max_heap_allocs: 0)
+pub fn Index.after(x: Index, slot: u64) -> u64 { x.next[slot].to_u64() }

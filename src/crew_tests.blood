@@ -1,0 +1,79 @@
+/// The crew against one thread, without PipeWire or a sound card.
+namespace daw.crew
+
+@budget(max_heap_allocs: 0)
+priv fn one_cycle(mut v: daw.out.Voice, mut lead: Lead, frames: u64) needs { Sys, daw.vst3.Sys, std.Unsafe } { v.perform(mut lead, frames) }
+
+/// Everything a song plays in `cycles` cycles, with edits, a change of tempo and a short loop, and how
+/// many cycles were shared out.
+priv fn played(hands: u64, cycles: u64) -> (Vec<f32>, u64) needs { Sys, daw.vst3.Sys, std.Unsafe } {
+    let v = daw.out.Voice.playing(.Song, 1.0, daw.probe.chords(16, 3))
+    let crew = Crew.open(hands)
+    defer crew.close()
+    crew.start()
+    let lead = crew.lead()
+    defer lead.drop()
+    let out: Vec<f32> = []
+    for i in 0..cycles {
+        if i == 20 { v.song.apply(.Tempo { tempo: 17_350 }) }
+        if i == 40 { v.song.apply(.Loop { from: 960, ticks: 700 }) }
+        if i % 7 == 3 { v.song.apply(.Set { track: (i % 16).to_u8(), slot: 2, note: daw.song.Note { start: (i * 9 % 1500).to_u32(), len: 90, pitch: 50 } }) }
+        if i == 60 { v.song.apply(.Click { on: true }) }
+        let frames = 64 + i % 3 * 64
+        one_cycle(mut v, mut lead, frames)
+        for k in 0..frames * 2 { out.push(v.mix[k]) }
+    }
+    (move out, lead.round)
+}
+
+test "many threads sound exactly like one" {
+    provide { std.Unsafe } {
+        provide { Sys, daw.vst3.Sys } {
+            let (alone, none) = played(0, 120)
+            assert none == 0
+            let peak: f32 = 0.0
+            for x in alone { peak = std.num.max(peak, x.abs()) }
+            assert peak > 0.01
+            for hands in [1u64, 3, 7] {
+                let (shared, rounds) = played(hands, 120)
+                assert rounds > 50
+                assert shared == alone
+            }
+        }
+    }
+}
+
+test "with nothing to share nobody is woken" {
+    provide { std.Unsafe } {
+        provide { Sys, daw.vst3.Sys } {
+            let crew = Crew.open(3)
+            defer crew.close()
+            crew.start()
+            for tracks in [0u64, 1] {
+                let v = daw.out.Voice.playing(.Song, 1.0, daw.probe.chords(tracks, 4))
+                let lead = crew.lead()
+                defer lead.drop()
+                for _ in 0..50u64 { one_cycle(mut v, mut lead, 128) }
+                assert lead.round == 0
+            }
+        }
+    }
+}
+
+test "crews come and go" {
+    provide { std.Unsafe } {
+        provide { Sys, daw.vst3.Sys } {
+            let v = daw.out.Voice.playing(.Song, 1.0, daw.probe.chords(3, 1))
+            for i in 0..300u64 {
+                let crew = Crew.open(i % 4)
+                // Some never start, and some never play.
+                if i % 5 > 0 { crew.start() }
+                let lead = crew.lead()
+                if i % 3 > 0 { one_cycle(mut v, mut lead, 64) }
+                lead.drop()
+                crew.close()
+            }
+            assert v.frame == 200 * 64
+        }
+    }
+}

@@ -272,14 +272,6 @@ test "every control says what it does" {
     assert text_of(START, 125) == "12.5%" && text_of(ATTACK, 0) == "0.0 ms" && text_of(CUTOFF, 1000) == "Off"
 }
 
-@budget(max_heap_allocs: 0)
-priv fn cycle(mut v: daw.out.Voice) -> f32 needs { daw.vst3.Sys, std.Unsafe } {
-    let before = v.song.clock()
-    v.render(128)
-    v.host(before, 128)
-    v.finish(128)
-}
-
 test "a track plays the file it is given, and leaves it when it is given something else" {
     provide { std.Unsafe } { provide { daw.vst3.Sys } {
         let s = from(wav(48000, sine(300.0, 48000.0, 48000))?)?
@@ -288,12 +280,12 @@ test "a track plays the file it is given, and leaves it when it is given somethi
         v.song.apply(.Set { track: 2, slot: 0, note: daw.song.Note { start: 0, len: 960, pitch: 60 } })
         v.song.apply(.Play)
         let top: f32 = 0.0
-        for _ in 0..40u64 { top = std.num.max(top, cycle(mut v)) }
+        for _ in 0..40u64 { top = std.num.max(top, v.cycle(128)) }
         assert top > 0.1
         v.rehost(2, .None, .Drums, daw.inst.Sample {})
         close(s.at)
         // What the limiter still had.
-        let _ = cycle(mut v)
-        for _ in 0..10u64 { assert cycle(mut v) == 0.0 }
+        let _ = v.cycle(128)
+        for _ in 0..10u64 { assert v.cycle(128) == 0.0 }
     } }
 }

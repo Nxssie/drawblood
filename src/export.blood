@@ -104,7 +104,7 @@ fn prepare(r: daw.roll.Roll, from: u64, asks: std.sync.Channel<daw.host.Ask>, lo
 /// Renders into `path`, which is only touched once all of it is ready. `go` hears how much is
 /// done, in thousandths, and says whether to go on. Returns the frames written, or nothing if it
 /// was told to stop; `missing` says which instrument could not be had.
-pub fn render(r: daw.roll.Roll, path: str, whole: bool, asks: std.sync.Channel<daw.host.Ask>, loans: std.sync.Channel<daw.host.Loan>, mut missing: str, go: u32 -> bool) -> Option<u64> needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, daw.vst3.Sys } fails { Error } {
+pub fn render(r: daw.roll.Roll, path: str, whole: bool, asks: std.sync.Channel<daw.host.Ask>, loans: std.sync.Channel<daw.host.Loan>, hands: u64, mut missing: str, go: u32 -> bool) -> Option<u64> needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, daw.vst3.Sys, daw.crew.Sys } fails { Error } {
     let from: u64 = if whole { 0 } else { r.loop_from.to_u64() }
     let to = if whole { last_tick(r) } else { from + r.loop_ticks.to_u64() }
     if whole && to == 0 { fail Error { why: "there is nothing to hear in this song" } }
@@ -113,8 +113,13 @@ pub fn render(r: daw.roll.Roll, path: str, whole: bool, asks: std.sync.Channel<d
     if body + TAIL > MOST { fail Error { why: "it is too long for a WAV file" } }
     let lent: Vec<u64> = []
     let v = prepare(r, from, asks, loans, mut lent, mut missing)
+    let crew = daw.crew.Crew.open(hands)
+    defer crew.close()
+    crew.start(false)
+    let lead = crew.lead()
+    defer lead.drop()
     let part = "$path.part"
-    let done = try { Option.Some(write(mut v, part, body, whole, go)?) } catch { std.sys.IoError { .. } => .None }
+    let done = try { Option.Some(write(mut v, mut lead, part, body, whole, go)?) } catch { std.sys.IoError { .. } => .None }
     // Nothing plays on them any more.
     for id in lent { let _ = asks.send(.Drop { id }) }
     let frames = done ?? .None
@@ -128,9 +133,9 @@ pub fn render(r: daw.roll.Roll, path: str, whole: bool, asks: std.sync.Channel<d
 }
 
 /// `body` frames from where the song is, and then the tail if there is one.
-fn write(mut v: daw.out.Voice, path: str, body: u64, tail: bool, go: u32 -> bool) -> Option<u64> needs { std.sys.Fs, std.Unsafe, daw.vst3.Sys } fails { std.sys.IoError } {
+fn write(mut v: daw.out.Voice, mut lead: daw.crew.Lead, path: str, body: u64, tail: bool, go: u32 -> bool) -> Option<u64> needs { std.sys.Fs, std.Unsafe, daw.vst3.Sys, daw.crew.Sys } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Truncate)?
-    let out = try { fill(mut v, fd, body, tail, go)? } catch { e => {
+    let out = try { fill(mut v, mut lead, fd, body, tail, go)? } catch { e => {
         std.sys.Fs.close(move fd)?
         fail e
     } }
@@ -138,8 +143,8 @@ fn write(mut v: daw.out.Voice, path: str, body: u64, tail: bool, go: u32 -> bool
     out
 }
 
-fn fill(mut v: daw.out.Voice, fd: std.os.Fd, body: u64, tail: bool, go: u32 -> bool) -> Option<u64> needs { std.sys.Fs, std.Unsafe, daw.vst3.Sys } fails { std.sys.IoError } {
-    for _ in 0..SETTLE / BLOCK { let _ = v.cycle(BLOCK) }
+fn fill(mut v: daw.out.Voice, mut lead: daw.crew.Lead, fd: std.os.Fd, body: u64, tail: bool, go: u32 -> bool) -> Option<u64> needs { std.sys.Fs, std.Unsafe, daw.vst3.Sys, daw.crew.Sys } fails { std.sys.IoError } {
+    for _ in 0..SETTLE / BLOCK { v.perform(mut lead, BLOCK) }
     let dither = Dither {}
     let bytes = header(0)
     let at: u64 = 0
@@ -147,7 +152,7 @@ fn fill(mut v: daw.out.Voice, fd: std.os.Fd, body: u64, tail: bool, go: u32 -> b
     let heard: u64 = 0
     v.song.apply(.Play)
     // The limiter hands everything over a little later: the file starts with the song.
-    let _ = v.cycle(daw.mix.LATENCY)
+    v.perform(mut lead, daw.mix.LATENCY)
     loop {
         if at == body {
             if !tail { break }
@@ -155,7 +160,8 @@ fn fill(mut v: daw.out.Voice, fd: std.os.Fd, body: u64, tail: bool, go: u32 -> b
         }
         if at >= body && (at >= body + TAIL || at >= std.num.max(heard, body) + QUIET) { break }
         let n = if at < body { std.num.min(BLOCK, body - at) } else { BLOCK }
-        if v.cycle(n) > SILENCE { heard = at + n }
+        v.perform(mut lead, n)
+        if v.peak > SILENCE { heard = at + n }
         for i in 0..n * 2 {
             let s = dither.round(v.mix[i])
             bytes.push_byte((s & 0xff).to_u8())
@@ -178,7 +184,7 @@ fn fill(mut v: daw.out.Voice, fd: std.os.Fd, body: u64, tail: bool, go: u32 -> b
 }
 
 /// The export's thread, until it is asked to quit.
-pub fn run(orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.News>, asks: std.sync.Channel<daw.host.Ask>, loans: std.sync.Channel<daw.host.Loan>) needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, daw.vst3.Sys } {
+pub fn run(orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.News>, asks: std.sync.Channel<daw.host.Ask>, loans: std.sync.Channel<daw.host.Loan>, hands: u64) needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, daw.vst3.Sys, daw.crew.Sys } {
     let quit = false
     while !quit {
         let next = orders.recv() catch { std.sync.ChannelClosed { .. } => .Quit }
@@ -187,7 +193,7 @@ pub fn run(orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.New
                 let missing = ""
                 let said: u32 = 0
                 let why = try {
-                    let n = render(song, path, whole, asks, loans, mut missing) { part =>
+                    let n = render(song, path, whole, asks, loans, hands, mut missing) { part =>
                         if part != said {
                             said = part
                             let _ = news.send(.Rendering { part: std.num.min(part, 999) })

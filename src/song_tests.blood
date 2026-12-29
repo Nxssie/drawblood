@@ -239,7 +239,7 @@ test "a key that is down outlives a change of tempo and the note it is recording
     s.apply(.Tempo { tempo: 99900 })
     s.apply(.Set { track: 0, slot: 0, note: Note { len: 901, ..n } })
     s.render(mut mix, 128)
-    assert s.parts[0].held(60)
+    assert s.parts[0].keyed(60)
     s.apply(.Key { pitch: 60, vel: 0, on: false })
     assert s.parts[0].left[60] == 0
 }

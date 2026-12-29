@@ -1,0 +1,335 @@
+/// Renders the tracks on several cores. The realtime thread hands out the tracks that sound and works on
+/// them too; a few realtime threads of our own, asleep until then, take whichever nobody has started.
+/// With little to do it does everything itself and wakes nobody.
+///
+/// A worker that is taken off its core halfway through a track is the one thing that can hold the
+/// realtime thread back. Each holds a lock with priority inheritance while it works: after a short
+/// spin the realtime thread waits on that lock, and the kernel lends the worker its priority.
+namespace daw.crew
+
+pub shareable extern service Sys {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(p: u64) = "free"
+    fn sem_init(sem: u64, shared: i32, value: u32) -> i32 = "sem_init"
+    fn sem_post(sem: u64) -> i32 = "sem_post"
+    fn sem_wait(sem: u64) -> i32 = "sem_wait"
+    fn attr_init(attr: u64) -> i32 = "pthread_mutexattr_init"
+    fn attr_protocol(attr: u64, protocol: i32) -> i32 = "pthread_mutexattr_setprotocol"
+    fn mutex_init(m: u64, attr: u64) -> i32 = "pthread_mutex_init"
+    fn lock(m: u64) -> i32 = "pthread_mutex_lock"
+    fn unlock(m: u64) -> i32 = "pthread_mutex_unlock"
+    fn me() -> u64 = "pthread_self"
+    fn name(thread: u64, name: std.ffi.CStr) -> i32 = "pthread_setname_np"
+    fn schedule(thread: u64, policy: i32, priority: u64) -> i32 = "pthread_setschedparam"
+    fn get_env(at: u64) -> i32 = "fegetenv"
+    fn set_env(at: u64) -> i32 = "fesetenv"
+    /// PipeWire's threads: its realtime module knows how to ask for the priority.
+    fn create(props: u64, start: std.ffi.CFn<fn(u64) -> u64>, data: u64) -> u64 = "pw_thread_utils_create"
+    fn join(thread: u64, out: u64) -> i32 = "pw_thread_utils_join"
+    fn acquire_rt(thread: u64, priority: i32) -> i32 = "pw_thread_utils_acquire_rt"
+    @c_symbol("daw_crew_work") fn on_work() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+pub const MOST: u64 = 7
+/// Handing tracks out has to spare the realtime thread at least this many nanoseconds.
+const PAYS: u64 = 60_000
+/// One more worker is woken for each stretch of work this long.
+const SHARE: u64 = 40_000
+/// How long the realtime thread spins for the last tracks before it lends its priority.
+const SPIN: u64 = 100_000
+/// What PipeWire gives its own threads.
+const PRIORITY: u64 = 83
+/// `SCHED_FIFO | SCHED_RESET_ON_FORK`
+const FIFO: i32 = 0x4000_0001
+
+// Each thread has a block of C memory: its semaphore, its lock and its floating point state.
+const BLOCK: u64 = 192
+const LOCK: u64 = 64
+const ENV: u64 = 128
+
+/// A track on loan, and the cycle it has to play. Between cycles `part` is only a stand-in.
+struct Job { part: daw.song.Part, at: daw.song.Walk, clock: daw.song.Clock, frames: u64 }
+
+/// What all the threads share.
+pub struct State {
+    jobs: Vec<std.sync.Mutex<Job>>
+    /// The round, the next job to take and how many there are, in one word: a worker that wakes
+    /// up late can never take a job of another round by mistake.
+    turn: std.sync.Atomic<u64>
+    done: std.sync.Atomic<u64>
+    /// How many workers there are.
+    hands: std.sync.Atomic<u64>
+    quit: std.sync.Atomic<u64>
+}
+
+/// Takes a job nobody has started.
+@budget(max_heap_allocs: 0)
+fn State.take(s: State) -> Option<u64> {
+    let turn = s.turn.load(.Acquire)
+    while turn >> 8 & 0xff < turn & 0xff {
+        let (seen, ok) = s.turn.compare_exchange(turn, turn + 0x100, .AcqRel, .Acquire)
+        if ok { return .Some(turn >> 8 & 0xff) }
+        turn = seen
+    }
+    .None
+}
+
+/// Works until there is nothing left to take.
+@budget(max_heap_allocs: 0)
+fn State.work(s: State) needs { std.Unsafe, daw.vst3.Sys } {
+    while s.take() is .Some(i) {
+        s.jobs[i].with() { mut j => j.part.perform(j.at, j.clock, j.frames) }
+        let _ = s.done.fetch_add(1, .Release)
+    }
+}
+
+/// Plays one cycle of a track, on its plugin if it has one, into its `one`.
+@budget(max_heap_allocs: 0)
+pub fn daw.song.Part.perform(mut p: daw.song.Part, at: daw.song.Walk, clock: daw.song.Clock, frames: u64) needs { std.Unsafe, daw.vst3.Sys } {
+    let start = std.perf.now_ns()
+    p.walk(at, frames)
+    if p.synth.own.kind == .Sampler {
+        p.synth.own.sampler.play(p.synth.notes, p.synth.count, mut p.one, frames)
+        p.synth.handed()
+    } else if p.plugin is .Some(v) {
+        v.render(p.synth.notes, p.synth.count, clock, mut p.one, frames)
+        p.synth.handed()
+    }
+    let spent = std.perf.now_ns() - start
+    // Up at once and down slowly, so that the next chord finds the workers ready.
+    p.cost = if spent > p.cost { spent } else { p.cost - (p.cost - spent) / 256 }
+}
+
+/// Numbers too small to hear are slow to compute: from now on this thread takes them for 0. `env`
+/// is room for a `fenv_t`, whose last word is the processor's MXCSR.
+@budget(max_heap_allocs: 0)
+fn flush_denormals(env: u64) needs { Sys, std.Unsafe } {
+    let _ = Sys.get_env(env)
+    let mxcsr = std.ffi.MutPtr.from_raw<u32>(env + 28)
+    mxcsr.write(mxcsr.read() | 0x8040)
+    let _ = Sys.set_env(env)
+}
+
+/// Makes this thread a realtime one, if the system lets it.
+pub fn hurry() -> bool needs { Sys, std.Unsafe } { hurry_up(Sys.me()) }
+
+/// A `sched_param` is one number.
+priv fn hurry_up(thread: u64) -> bool needs { Sys, std.Unsafe } {
+    let param = Sys.calloc(1, 8)
+    if param == 0 { return false }
+    defer Sys.free(param)
+    std.ffi.MutPtr.from_raw<u64>(param).write(PRIORITY)
+    Sys.schedule(thread, FIFO, param) == 0
+}
+
+/// What a worker is born with.
+struct Hand { state: std.sync.Shared<State>, block: u64 }
+
+@c_fn("daw_crew_work")
+fn on_work(data: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { Sys, daw.vst3.Sys } {
+            let .Some(h) = std.hot.try_box_into_inner<Hand>(data) else { return 0 }
+            let Hand { state, block } = move h
+            let _ = Sys.name(Sys.me(), c"daw-crew")
+            flush_denormals(block + ENV)
+            loop {
+                // A signal may interrupt it.
+                while Sys.sem_wait(block) != 0 {}
+                let over = state.with() { s => s.quit.load(.Acquire) == 1 }
+                if over { break }
+                // Before taking any job: whoever holds one holds this too.
+                let _ = Sys.lock(block + LOCK)
+                state.with() { s => s.work() }
+                let _ = Sys.unlock(block + LOCK)
+            }
+            release(move state)
+        }
+    }
+    0
+}
+
+priv fn release(move s: std.sync.Shared<State>) {
+    std.sync.Shared.release_with(move s) { move v =>
+        let State { jobs, .. } = move v
+        jobs.drain_with() { move j => let _ = std.sync.Mutex.into_inner(move j) }
+    }
+}
+
+/// The workers, as the thread that opened them sees them.
+pub linear struct Crew {
+    priv state: std.sync.Shared<State>
+    /// One for each worker there can be, and the last for the realtime thread.
+    priv blocks: u64
+    priv most: u64
+    priv threads: Vec<u64>
+    /// How many got a realtime priority. The others still work, at a normal one.
+    realtime: u64 = 0
+}
+
+/// The realtime thread's side.
+pub struct Lead {
+    state: std.sync.Shared<State>
+    blocks: u64
+    round: u64 = 0
+}
+
+/// Makes room for up to `hands` workers. Until `start`, or with 0, the realtime thread works alone.
+pub fn Crew.open(hands: u64) -> Crew needs { Sys } {
+    let blocks = Sys.calloc(MOST + 1, BLOCK)
+    let most = if blocks == 0 { 0 } else { std.num.min(hands, MOST) }
+    let jobs = Vec.new_linear<std.sync.Mutex<Job>>()
+    if most > 0 {
+        let at = daw.song.Walk { from: 0, next: 0, tempo: daw.song.TEMPO, loop_at: 0, loop_len: 1, loop_from: 0, playing: false }
+        for _ in 0..daw.song.MAX_TRACKS { jobs.push_linear(std.sync.Mutex.new(Job { part: daw.song.Part.new(0), at, clock: daw.song.Clock {}, frames: 0 })) }
+    }
+    let state = std.sync.Shared.new(State { jobs, turn: std.sync.Atomic.new(0u64), done: std.sync.Atomic.new(0u64), hands: std.sync.Atomic.new(0u64), quit: std.sync.Atomic.new(0u64) })
+    Crew { state, blocks, most, threads: [] }
+}
+
+/// Starts the workers, or as many as it can. PipeWire only gives realtime threads once it has a
+/// stream. The others are for what nobody is waiting to hear.
+pub fn Crew.start(mut c: Crew, realtime: bool = true) needs { Sys, std.Unsafe } {
+    for i in 0..c.most {
+        let block = c.blocks + i * BLOCK
+        // The attribute only has to last until the lock is made: it borrows the space of `ENV`.
+        let _ = Sys.attr_init(block + ENV)
+        let _ = Sys.attr_protocol(block + ENV, 1)
+        if Sys.mutex_init(block + LOCK, block + ENV) != 0 || Sys.sem_init(block, 0, 0) != 0 { break }
+        let hand: u64 = match std.hot.try_box_new_shared(Hand { state: c.state.share(), block }) {
+            .Ok(h) => h
+            .Err(h) => {
+                drop_hand(move h)
+                break
+            }
+        }
+        let thread = Sys.create(0, Sys.on_work(), hand)
+        if thread == 0 {
+            if std.hot.try_box_into_inner<Hand>(hand) is .Some(h) { drop_hand(move h) }
+            break
+        }
+        c.threads.push(thread)
+        if realtime && (Sys.acquire_rt(thread, -1) >= 0 || hurry_up(thread)) { c.realtime += 1 }
+    }
+    let n = c.threads.len()
+    c.state.with() { s => s.hands.store(n, .Release) }
+}
+
+priv fn drop_hand(move h: Hand) {
+    let Hand { state, .. } = move h
+    release(move state)
+}
+
+/// For the realtime thread. It has to be gone before `close`.
+pub fn Crew.lead(c: Crew) -> Lead { Lead { state: c.state.share(), blocks: c.blocks } }
+
+pub fn Lead.drop(move l: Lead) {
+    let Lead { state, .. } = move l
+    release(move state)
+}
+
+/// Waits for the workers to leave and frees what they used.
+pub fn Crew.close(move c: Crew) needs { Sys } {
+    let Crew { state, blocks, threads, .. } = move c
+    state.with() { s => s.quit.store(1, .Release) }
+    for i in 0..threads.len() { let _ = Sys.sem_post(blocks + i * BLOCK) }
+    for t in threads { let _ = Sys.join(t, 0) }
+    Sys.free(blocks)
+    release(move state)
+}
+
+/// `Lead.play` for a thread without a crew.
+@budget(max_heap_allocs: 0)
+pub fn alone(mut song: daw.song.Song, mut mix: [f32], frames: u64) needs { std.Unsafe, daw.vst3.Sys } {
+    let (at, clock) = (song.here(), song.clock())
+    for k in 0..daw.song.MAX_TRACKS { song.parts[k].perform(at, clock, frames) }
+    song.advance(at, mut mix, frames)
+}
+
+/// Leaves in every track's `one` the next `frames` frames, plugins included, in `mix` the
+/// metronome, and the song at the next cycle.
+@budget(max_heap_allocs: 0)
+pub fn Lead.play(mut l: Lead, mut song: daw.song.Song, mut mix: [f32], frames: u64) needs { Sys, std.Unsafe, daw.vst3.Sys } {
+    if l.blocks != 0 { flush_denormals(l.blocks + MOST * BLOCK + ENV) }
+    let (at, clock) = (song.here(), song.clock())
+    // The longest first: they are the ones that must not start last.
+    let order: [u64; 16] = [0u64; 16]
+    let n: u64 = 0
+    let left: u64 = 0
+    for k in 0..daw.song.MAX_TRACKS {
+        if song.parts[k].quiet(at, frames) {
+            song.parts[k].rest(frames)
+            continue
+        }
+        let i = n
+        while i > 0 && song.parts[order[i - 1]].cost < song.parts[k].cost {
+            order[i] = order[i - 1]
+            i -= 1
+        }
+        order[i] = k
+        n += 1
+        left += song.parts[k].cost
+    }
+    let hands = l.state.with() { s => s.hands.load(.Acquire) }
+    let start = std.perf.now_ns()
+    for i in 0..n {
+        let next = song.parts[order[i]].cost
+        // What the others would take off this thread. A track that has just begun to sound has
+        // no known cost yet, so the time already gone counts too.
+        if hands > 0 && i + 1 < n && (left - next >= PAYS || std.perf.now_ns() - start >= PAYS) {
+            l.share_out(mut song, order[i..n], at, clock, frames, left, hands)
+            break
+        }
+        left -= next
+        song.parts[order[i]].perform(at, clock, frames)
+    }
+    song.advance(at, mut mix, frames)
+}
+
+/// Plays the tracks in `order` between everyone, `cost` nanoseconds of work as far as is known.
+@budget(max_heap_allocs: 0)
+fn Lead.share_out(mut l: Lead, mut song: daw.song.Song, order: [u64], at: daw.song.Walk, clock: daw.song.Clock, frames: u64, cost: u64, hands: u64) needs { Sys, std.Unsafe, daw.vst3.Sys } {
+    let n = order.len
+    let blocks = l.blocks
+    l.round += 1
+    let round = l.round
+    l.state.with() { s =>
+        for i in 0..n {
+            s.jobs[i].with() { mut j =>
+                std.mem.swap(mut j.part, mut song.parts[order[i]])
+                j.at = at
+                j.clock = clock
+                j.frames = frames
+            }
+        }
+        s.done.store(0, .Relaxed)
+        s.turn.store(round << 16 | n, .Release)
+        // Without a known cost, everyone.
+        let wake = if cost < PAYS { n - 1 } else { std.num.min(n - 1, cost / SHARE) }
+        for i in 0..std.num.min(wake, hands) { let _ = Sys.sem_post(blocks + i * BLOCK) }
+        s.work()
+        let until = std.perf.now_ns() + SPIN
+        while s.done.load(.Acquire) < n && std.perf.now_ns() < until {}
+        for i in 0..hands {
+            if s.done.load(.Acquire) == n { break }
+            let _ = Sys.lock(blocks + i * BLOCK + LOCK)
+            let _ = Sys.unlock(blocks + i * BLOCK + LOCK)
+        }
+        for i in 0..n { s.jobs[i].with() { mut j => std.mem.swap(mut j.part, mut song.parts[order[i]]) } }
+    }
+}
+
+/// How many workers this computer should have: one for each core but one, or what
+/// `DRAWBLOOD_THREADS` says.
+pub fn hands() -> u64 needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("DRAWBLOOD_THREADS") is .Some(v) {
+        if (try std.num.parse_u64(v)).ok() is .Some(n) { return std.num.min(n, MOST) }
+    }
+    // Two threads of one core have the same siblings.
+    let cores: Vec<str> = []
+    for i in 0..256u64 {
+        let text = try { std.sys.Fs.read_text("/sys/devices/system/cpu/cpu$i/topology/thread_siblings_list")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => break }
+        if !cores.contains(text) { cores.push(text) }
+    }
+    std.num.min(std.num.max(cores.len(), 1) - 1, MOST)
+}

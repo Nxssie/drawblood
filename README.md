@@ -72,5 +72,4 @@ sound card asks for at a time, from 64 to 1024: raise it if the sound breaks up.
 - A plugin runs inside the program: if it crashes, so does drawblood. The recovery copy remains.
 - Only VST3 instruments. No effect plugins, no CLAP, no LV2.
 - No audio tracks and no automation.
-- MIDI import and export are in the menu, but not ready yet.
 - A plugin with random parts may not export exactly the same twice.
