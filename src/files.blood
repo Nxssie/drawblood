@@ -388,7 +388,7 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     song.detail_h = r.detail_h
     song.velocity = r.velocity
     song.click = r.click
-    song.record = r.record
+    song.piano = r.piano.clone()
     song.exporting = r.exporting
     song.clip = std.mem.take(mut r.clip)
     song.scrap = std.mem.take(mut r.scrap)

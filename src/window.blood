@@ -54,6 +54,24 @@ fn edit(mut r: daw.roll.Roll, mut m: Bench) {
     }
 }
 
+/// Takes the keys played since the last frame, on a keyboard or on the computer's. Returns whether
+/// there were any.
+fn listen(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<daw.midi.Hit>, typed: Vec<daw.wl.Key>) -> bool {
+    let out: Vec<daw.midi.Hit> = []
+    for k in typed {
+        if k.code == daw.wl.LOST { out.append_move(r.let_keys_go(k.at)) }
+        else if r.tap(k.code, k.down, k.at) is .Some(h) { out.push(h) }
+    }
+    // The MIDI keyboards' own thread has already told the realtime one.
+    for h in out { r.outbox.push(.Key { pitch: h.pitch, vel: h.vel, on: h.on }) }
+    while hits.try_recv() is .Ok(h) { out.push(h) }
+    for h in out {
+        let tick = link.with() { l => l.heard_then(h.at) }
+        r.played(h, tick ?? r.head)
+    }
+    !out.is_empty() || !typed.is_empty()
+}
+
 /// Hands over what the realtime thread has room for and asks it what is being heard, `dt` seconds
 /// after the last time. Says whether the meters moved.
 pub fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, dt: f32) -> bool {
@@ -66,19 +84,23 @@ pub fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, 
     let now = std.perf.now_ns()
     let heard = link.with() { l => l.heard(now) }
     if r.playing && heard is .Some(tick) { r.follow(tick, w) }
+    r.roll_tape(heard ?? r.head)
     let loud: [f32; 17] = [0.0f32; 17]
     link.with() { l => for i in 0..=daw.song.MAX_TRACKS { loud[i] = l.read_meter(i) } }
     r.hear(loud, dt)
 }
 
-/// Runs the window until `f` says it can close, or for `m.secs` seconds when measuring. Returns 2
+/// `keys` is from `daw.wl.prepare`. Runs the window until `f` says it can close, or for `m.secs` seconds when measuring. Returns 2
 /// if it could not open.
-pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires, hits: std.sync.Channel<daw.midi.Hit>, keys: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } {
     // The desktop knows the program, and its icon, by the first title.
     let title = "drawblood"
     let sh = ui.Window.open(r.w, r.h, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     defer sh.close()
+    let ear = daw.wl.Ear.open(keys)
+    defer { if ear is .Some(e) { e.close() } }
+    r.piano.able = ear is .Some(_)
     let scene = ui.Scene.new<daw.roll.Msg>(r.w, r.h)
     scene.reserve_paint(4096)
     let ev: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
@@ -102,6 +124,13 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: da
         }
         k.step(mut r, link, w.asks, w.told)
         if !live && !daw.files.step(mut f, mut r, mut k, link, w) { break }
+        let typed: Vec<daw.wl.Key> = []
+        if ear is .Some(e) {
+            let own = e
+            typed = own.take()
+            ear = .Some(own)
+        }
+        if listen(mut r, link, hits, typed) { scene.invalidate() }
         // Stopped, the meters still have to fall.
         let moving = sync(mut r, link, r.parts_w(), ((start - synced).to_f64() / 1.0e9).to_f32())
         synced = start

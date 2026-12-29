@@ -1,8 +1,337 @@
-/// Standard MIDI files.
+/// Standard MIDI Files, `.mid`. Reading takes what it can from a damaged file and says what it left
+/// out in `Roll.says`; writing gives a format 1 file with a track for the tempo and one for each of ours.
 namespace daw.smf
 
+/// Why a file was refused.
+@derive(Eq, Show)
 pub struct Bad { why: str }
 
-pub fn read(_bytes: [u8]) -> daw.roll.Roll fails { Bad } { fail Bad { why: "MIDI files are not understood yet" } }
+/// No note starts after this tick, more than a day at 120 bpm.
+const LAST: u64 = 1_000_000_000
+/// Past any time a real file has, and far from where the sums would overflow.
+const NEVER: u64 = 1 << 40
+const DRUMS: u64 = 9
+/// More tracks than this is not music.
+const MOST: u64 = 1024
 
-pub fn write(_r: daw.roll.Roll) -> Vec<u8> { [] }
+/// Bytes read one after another. Past the end there are only zeros, and `over` says so.
+@derive(Copy)
+struct Reader { at: u64, end: u64, over: bool = false }
+
+fn Reader.byte(mut r: Reader, b: [u8]) -> u64 {
+    if r.at >= r.end {
+        r.over = true
+        return 0
+    }
+    r.at += 1
+    b[r.at - 1].to_u64()
+}
+
+/// `n` bytes, the biggest first.
+fn Reader.big(mut r: Reader, b: [u8], n: u64) -> u64 {
+    let v: u64 = 0
+    for _ in 0..n { v = v << 8 | r.byte(b) }
+    v
+}
+
+/// A number in groups of seven bits, four at most.
+fn Reader.packed(mut r: Reader, b: [u8]) -> u64 {
+    let v: u64 = 0
+    for _ in 0..4u64 {
+        let x = r.byte(b)
+        v = v << 7 | x & 127
+        if x < 128 { break }
+    }
+    v
+}
+
+/// A pitch that sounds. `ups` counts the releases it still waits for, because the same pitch can
+/// be played again before it is let go; `up` is where the last one came.
+@derive(Copy)
+struct Voice { start: u64 = 0, vel: u8 = 0, ups: u64 = 0, up: u64 = 0 }
+
+/// The notes that will be one track, in the file's ticks.
+struct Group { chunk: u64, channel: u64, notes: Vec<(u64, u64, u8, u8)> = [], voices: Vec<Voice> }
+
+struct File { split: bool, groups: Vec<Group> = [], names: Vec<str> = [], tempo: Option<(u64, u64)> = .None, broken: bool = false }
+
+fn File.group(mut f: File, chunk: u64, channel: u64) -> u64 {
+    // In format 1 the file has already made its tracks; only the drums play on something else.
+    let c = if f.split || channel == DRUMS { channel } else { 0 }
+    let i = f.groups.len()
+    while i > 0 && f.groups[i - 1].chunk == chunk {
+        i -= 1
+        if f.groups[i].channel == c { return i }
+    }
+    f.groups.push(Group { chunk, channel: c, voices: Vec.filled(128, Voice {}) })
+    f.groups.len() - 1
+}
+
+/// Ends what sounds at `pitch`, at `now` at the latest.
+fn Group.end(mut g: Group, pitch: u8, now: u64) {
+    let v = g.voices[pitch.to_u64()]
+    g.voices[pitch.to_u64()] = Voice {}
+    if v.vel == 0 { return }
+    let end = if v.up > v.start { v.up } else { now }
+    if end > v.start { g.notes.push((v.start, end, pitch, v.vel)) }
+}
+
+fn Group.key(mut g: Group, pitch: u8, vel: u8, now: u64) {
+    let i = pitch.to_u64()
+    if vel > 0 {
+        let ups = g.voices[i].ups
+        g.end(pitch, now)
+        g.voices[i] = Voice { start: now, vel, ups: ups + 1 }
+        return
+    }
+    if g.voices[i].vel == 0 { return }
+    g.voices[i].ups -= 1
+    g.voices[i].up = now
+    if g.voices[i].ups > 0 { return }
+    // Some drum machines let go at once. That hit counts, as short as it can be.
+    let v = g.voices[i]
+    if now == v.start { g.notes.push((now, now, pitch, v.vel)) }
+    g.end(pitch, now)
+}
+
+/// Text from who knows what year and country: UTF-8, or else Latin-1, in one line.
+fn clean(b: [u8]) -> str {
+    let out = ""
+    let utf8 = std.bytes.is_valid_utf8(b)
+    let text = if utf8 { std.bytes.to_str(b) ?? "" } else { "" }
+    if utf8 { for c in text.chars() { if out.len() < 60 { out.push(std.text.from_scalar(if c < 32 || c == 127 { 32 } else { c })) } } }
+    else { for x in b { if out.len() < 60 { out.push(std.text.from_scalar(if x < 32 || x >= 127 && x < 160 { 32 } else { x.to_u32() })) } } }
+    std.text.trim(out)
+}
+
+/// Reads the events of one track, up to where they stop making sense.
+fn File.track(mut f: File, b: [u8], chunk: u64, from: u64, end: u64) {
+    let r = Reader { at: from, end }
+    let now: u64 = 0
+    let status: u64 = 0
+    let first = f.groups.len()
+    while r.at < end {
+        now = std.num.min(now + r.packed(b), NEVER)
+        let x = r.byte(b)
+        // Without a status of its own, an event has the last one's.
+        let running = x < 128
+        if x >= 0xf0 {
+            let kind = if x == 0xff { r.byte(b) } else { 0 }
+            if x == 0xff || x == 0xf0 || x == 0xf7 {
+                let n = r.packed(b)
+                if r.over || n > end - r.at { break }
+                let body = b[r.at..r.at + n]
+                r.at += n
+                if x != 0xff { continue }
+                if kind == 0x2f { break }
+                if kind == 3 && f.names[chunk].is_empty() { f.names[chunk] = clean(body) }
+                if kind == 0x51 && n == 3 {
+                    let us = body[0].to_u64() << 16 | body[1].to_u64() << 8 | body[2].to_u64()
+                    let sooner = if f.tempo is .Some(t) { now < t.0 } else { true }
+                    if us > 0 && sooner { f.tempo = .Some((now, us)) }
+                }
+                continue
+            }
+            break
+        }
+        if running && status == 0 { break }
+        if !running { status = x }
+        let a = if running { x } else { r.byte(b) }
+        let kind = status >> 4
+        let c = if kind == 12 || kind == 13 { 0 } else { r.byte(b) }
+        if r.over || a > 127 || c > 127 { break }
+        if kind == 8 || kind == 9 {
+            let g = f.group(chunk, status & 15)
+            f.groups[g].key(a.to_u8(), if kind == 9 { c.to_u8() } else { 0 }, now)
+        }
+    }
+    if r.over { f.broken = true }
+    // What nobody let go of ends with the track.
+    for g in first..f.groups.len() { for p in 0..128u64 { f.groups[g].end(p.to_u8(), now) } }
+}
+
+pub fn read(bytes: [u8]) -> daw.roll.Roll fails { Bad } {
+    if bytes.len < 14 || bytes[0..4] != std.bytes.of_str("MThd").view_of() { fail Bad { why: "this is not a MIDI file" } }
+    let r = Reader { at: 4, end: bytes.len }
+    let size = r.big(bytes, 4)
+    let format = r.big(bytes, 2)
+    let _ = r.big(bytes, 2)
+    let division = r.big(bytes, 2)
+    if format > 1 { fail Bad { why: "it has separate patterns and not a song (format $format)" } }
+    // Ticks in a quarter. When the top bit is set, in a frame of film instead: then a second is taken
+    // for two quarters, 120 bpm.
+    let film = division >= 0x8000
+    let twice = if film { (256 - (division >> 8)) * (division & 255) } else { division * 2 }
+    if twice == 0 || size < 6 { fail Bad { why: "its header is damaged" } }
+    let f = File { split: format == 0 }
+    let at = std.num.min(8 + size, bytes.len)
+    while bytes.len - at >= 8 {
+        let h = Reader { at: at + 4, end: bytes.len }
+        let n = h.big(bytes, 4)
+        let left = bytes.len - at - 8
+        if n > left { f.broken = true }
+        let end = at + 8 + std.num.min(n, left)
+        if bytes[at..at + 4] == std.bytes.of_str("MTrk").view_of() {
+            if f.names.len() == MOST {
+                f.broken = true
+                break
+            }
+            f.names.push("")
+            f.track(bytes, f.names.len() - 1, at + 8, end)
+        }
+        at = end
+    }
+    if f.names.is_empty() { fail Bad { why: "it has no tracks" } }
+    roll_of(f, twice, film)
+}
+
+/// The groups to keep, in order: those with most notes, if there are too many.
+fn chosen(f: File) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..f.groups.len() { if !f.groups[i].notes.is_empty() { out.push(i) } }
+    while out.len() > daw.song.MAX_TRACKS {
+        let least: u64 = 0
+        for k in 0..out.len() { if f.groups[out[k]].notes.len() <= f.groups[out[least]].notes.len() { least = k } }
+        let gone = out[least]
+        out.retain() { i => i != gone }
+    }
+    out
+}
+
+/// `twice` is how many of the file's ticks two quarters are.
+fn roll_of(f: File, twice: u64, film: bool) -> daw.roll.Roll {
+    let r = daw.roll.Roll {}
+    if f.tempo is .Some(t) { if !film { r.tempo = std.num.clamp((6_000_000_000 + t.1 / 2) / t.1, daw.song.MIN_TEMPO, daw.song.MAX_TEMPO).to_u32() } }
+    let found: u64 = 0
+    for g in f.groups { if !g.notes.is_empty() { found += 1 } }
+    let lost: u64 = 0
+    let last: u64 = 0
+    let keep = chosen(f)
+    if !keep.is_empty() {
+        r.tracks = []
+        r.alive = 0
+    }
+    for i in keep {
+        let track = r.tracks.len()
+        let drums = f.groups[i].channel == DRUMS
+        let name = if f.split { "" } else { f.names[f.groups[i].chunk].clone() }
+        if name.is_empty() { name = if drums { "Drums" } else if f.split { "Channel ${f.groups[i].channel + 1}" } else { "Track ${track + 1}" } }
+        let t = daw.roll.Track { name }
+        if drums { t.sound.path = daw.inst.DRUMS.clone() }
+        // A note goes into the list when it ends; people expect them as they start.
+        let notes = f.groups[i].notes.clone()
+        notes.sort_by() { a, b => if a.0 != b.0 { std.Ord.cmp(a.0, b.0) } else { std.Ord.cmp(a.2, b.2) } }
+        for n in notes {
+            let start = scaled(n.0, twice)
+            let end = std.num.max(scaled(n.1, twice), start + 1)
+            if t.notes.len() == daw.song.MAX_NOTES || end > LAST {
+                lost += 1
+                continue
+            }
+            t.notes.push(daw.song.Note { start: start.to_u32(), len: (end - start).to_u32(), pitch: n.2, vel: n.3 })
+            last = std.num.max(last, end)
+        }
+        r.tracks.push(move t)
+        r.alive = r.alive | 1u32 << track.to_u32()
+    }
+    // The whole song plays, in whole bars.
+    if last > 0 { r.loop_ticks = std.num.min((last + 3839) / 3840 * 3840, 9_984_000).to_f32() }
+    let says: Vec<str> = []
+    if found > keep.len() { says.push("Only the ${keep.len()} tracks with most notes of $found") }
+    if lost > 0 { says.push("$lost notes left out") }
+    if f.broken { says.push("The file is damaged; this is what could be read") }
+    if last == 0 { says.push("There are no notes in it") }
+    r.says = std.text.join(says, ". ")
+    r.settle()
+    r
+}
+
+/// A tick of the file as one of ours, the nearest.
+fn scaled(t: u64, twice: u64) -> u64 { (t * daw.song.PPQ * 2 + twice / 2) / twice }
+
+fn push_packed(mut out: std.bytes.Bytes, n: u64) {
+    for i in [3u64, 2, 1] { if n >> 7 * i > 0 { out.push_byte((n >> 7 * i & 127 | 128).to_u8()) } }
+    out.push_byte((n & 127).to_u8())
+}
+
+/// An event that is not a note, right after the last one.
+fn push_meta(mut out: std.bytes.Bytes, kind: u8, body: [u8]) {
+    out.push_byte(0)
+    out.push_byte(0xff)
+    out.push_byte(kind)
+    push_packed(mut out, body.len)
+    out.push_bytes(body)
+}
+
+fn push_track(mut out: std.bytes.Bytes, body: std.bytes.Bytes) {
+    out.push_str("MTrk")
+    out.push_u32_be(body.len().to_u32() + 4)
+    out.push_bytes(body.view_of())
+    out.push_bytes([0u8, 0xff, 0x2f, 0])
+}
+
+/// Every note on and off of a track: when, whether it is on, its pitch and how hard. In order, the
+/// offs of a tick before its ons.
+fn events(t: daw.roll.Track) -> Vec<(u64, bool, u8, u8)> {
+    let notes: Vec<daw.song.Note> = []
+    for n in t.notes { if n.len > 0 { notes.push(n) } }
+    notes.sort_by() { a, b => std.Ord.cmp(a.start, b.start) }
+    let out: Vec<(u64, bool, u8, u8)> = []
+    // The note that last started at each pitch: like when it plays, the next one cuts it.
+    let open: [u64; 128] = [std.u64.MAX; 128]
+    for i in 0..notes.len() {
+        let n = notes[i]
+        let p = n.pitch.to_u64() % 128
+        if open[p] != std.u64.MAX {
+            let old = notes[open[p]]
+            notes[open[p]].len = std.num.min(old.len, n.start - old.start)
+        }
+        open[p] = i
+    }
+    for n in notes {
+        if n.len == 0 { continue }
+        out.push((n.start.to_u64(), true, n.pitch % 128, std.num.clamp(n.vel, 1, 127)))
+        out.push((n.start.to_u64() + n.len.to_u64(), false, n.pitch % 128, 0))
+    }
+    out.sort_by() { a, b => if a.0 != b.0 { std.Ord.cmp(a.0, b.0) } else if a.1 != b.1 { if b.1 { .Less } else { .Greater } } else { std.Ord.cmp(a.2, b.2) } }
+    out
+}
+
+pub fn write(r: daw.roll.Roll) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    for i in 0..r.tracks.len() { if r.is_alive(i) { n += 1 } }
+    out.push_str("MThd")
+    out.push_u32_be(6)
+    out.push_u16_be(1)
+    out.push_u16_be((n + 1).to_u16())
+    out.push_u16_be(daw.song.PPQ.to_u16())
+    let us = (6_000_000_000 + r.tempo.to_u64() / 2) / r.tempo.to_u64()
+    let head = std.bytes.Bytes.new()
+    push_meta(mut head, 0x51, [(us >> 16 & 255).to_u8(), (us >> 8 & 255).to_u8(), (us & 255).to_u8()])
+    // 4/4, with 24 clocks in a beat and 8 thirty-seconds in a quarter.
+    push_meta(mut head, 0x58, [4u8, 2, 24, 8])
+    push_track(mut out, head)
+    let next: u64 = 0
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) { continue }
+        let channel = DRUMS
+        if daw.inst.Kind.of(r.tracks[i].sound.path) != .Drums {
+            channel = next
+            next = (next + 1) % 16
+            if next == DRUMS { next += 1 }
+        }
+        let body = std.bytes.Bytes.new()
+        push_meta(mut body, 3, std.bytes.of_str(r.tracks[i].name))
+        let at: u64 = 0
+        for e in events(r.tracks[i]) {
+            push_packed(mut body, e.0 - at)
+            at = e.0
+            body.push_byte(((if e.1 { 0x90u64 } else { 0x80 }) | channel).to_u8())
+            body.push_byte(e.2)
+            body.push_byte(e.3)
+        }
+        push_track(mut out, body)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

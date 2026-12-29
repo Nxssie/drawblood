@@ -133,6 +133,10 @@ pub struct Roll {
     click: bool = false
     /// Keys played while the song plays become notes.
     record: bool = false
+    /// What is being recorded: `src/record.blood`.
+    tape: Tape = Tape {}
+    /// The computer keyboard as a piano: `src/piano.blood`.
+    piano: Piano = Piano {}
     /// How loud each track is, and last the master: 1 is as loud as it goes.
     meters: [f32; 17] = [0.0f32; 17]
     /// The loudest each was lately, and how many seconds that stays.
@@ -378,6 +382,10 @@ pub enum Msg {
     Quit
     Click
     Record
+    /// Moves the notes to the nearest sixteenth.
+    Quantise
+    /// Turns the computer keyboard into a piano, or back.
+    Piano
     Do { wish: Wish }
     /// Shows the browser or hides it.
     Browse
@@ -402,10 +410,13 @@ fn input(e: ui.InputEvent) -> ui.Reply<Msg> {
 /// Starts or stops the loop.
 pub fn play(mut r: Roll) {
     r.playing = !r.playing
+    // Stopping also ends the recording.
+    if !r.playing { r.record = false }
     r.outbox.push(if r.playing { .Play } else { .Stop })
 }
 
 fn Roll.seek(mut r: Roll, tick: f32) {
+    r.tape.takes = []
     r.head = std.num.clamp(tick, 0.0, r.loop_from + r.loop_ticks - 1.0)
     r.outbox.push(.Seek { tick: r.head.to_u32() })
 }
@@ -528,9 +539,11 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             r.click = !r.click
             r.outbox.push(.Click { on: r.click })
         }
-        .Record => r.record = !r.record
         .Browse => r.show_browser(r.browser_w() == 0.0)
         .Find => r.find()
+        .Record => r.toggle_record()
+        .Quantise => r.quantise()
+        .Piano => r.toggle_piano()
         .Do { wish } => r.wish = .Some(wish)
     }
 }

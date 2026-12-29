@@ -23,12 +23,14 @@ pub const REC_X: f32 = 116.0
 pub const REC_W: f32 = 40.0
 pub const CLICK_X: f32 = 160.0
 pub const CLICK_W: f32 = 44.0
-pub const TEMPO_X: f32 = 212.0
+pub const PIANO_X: f32 = 208.0
+pub const PIANO_W: f32 = 44.0
+pub const TEMPO_X: f32 = 260.0
 pub const TEMPO_W: f32 = 104.0
-pub const LOOP_X: f32 = 324.0
+pub const LOOP_X: f32 = 372.0
 pub const LOOP_W: f32 = 92.0
 /// The buttons for each view and panel, after the position.
-pub const TABS_X: f32 = 480.0
+pub const TABS_X: f32 = 528.0
 pub const TAB_W: f32 = 60.0
 /// The progress of an export, at the right end.
 pub const EXPORT_W: f32 = 132.0
@@ -103,7 +105,6 @@ pub fn Roll.focus(mut r: Roll, i: u64) {
     if r.edit is .Some(_) || i == r.cur { return }
     r.cur = i
     r.sel = []
-    r.outbox.push(.Arm { track: i.to_u8() })
 }
 
 /// Goes to a track that exists if the current one was removed.
@@ -197,11 +198,12 @@ fn Roll.bar_down(mut r: Roll, x: f32, y: f32) {
     if r.exporting is .Some(_) && x >= r.w - EXPORT_W - 4.0 { r.wish = .Some(.StopExport) }
     else if x >= FILE_X && x < FILE_X + FILE_W { r.open_menu(.Files, FILE_X, BAR_H) }
     else if x >= PLAY_X && x < PLAY_X + PLAY_W { play(mut r) }
-    else if x >= REC_X && x < REC_X + REC_W { r.record = !r.record }
+    else if x >= REC_X && x < REC_X + REC_W { r.toggle_record() }
     else if x >= CLICK_X && x < CLICK_X + CLICK_W {
         r.click = !r.click
         r.outbox.push(.Click { on: r.click })
-    } else if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.knob = .Some(Knob { what: .Tempo, from: r.tempo.to_f32(), x, y }) }
+    } else if x >= PIANO_X && x < PIANO_X + PIANO_W { r.toggle_piano() }
+    else if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.knob = .Some(Knob { what: .Tempo, from: r.tempo.to_f32(), x, y }) }
     else if x >= LOOP_X && x < LOOP_X + LOOP_W { r.knob = .Some(Knob { what: .Loop, from: r.loop_ticks, x, y }) }
     else if x >= TABS_X {
         let tabs = r.tabs()

@@ -280,12 +280,13 @@ priv fn connect(s: daw.pw.Stream) needs { daw.pw.Client, std.Unsafe } fails { Er
 }
 
 /// Opens a stereo output that asks the graph for `quantum` frames per cycle. An empty `target`
-/// plays on the default sink; otherwise it is a sink's `node.name`.
-pub fn Output.open(move voice: Voice, quantum: u32, target: str) -> Output needs { daw.pw.Client, std.Unsafe } fails { Error } {
+/// plays on the default sink; otherwise it is a sink's `node.name`. `shared` is what the realtime
+/// thread will share with everyone else.
+pub fn Output.open(move voice: Voice, quantum: u32, target: str, shared: std.sync.Shared<daw.song.Link>) -> Output needs { daw.pw.Client, std.Unsafe } fails { Error } {
     let to = if target.is_empty() { "" } else { " target.object = \"$target\"" }
     let args = "{ media.type = Audio media.category = Playback media.role = Production node.name = drawblood node.latency = $quantum/$RATE node.force-quantum = $quantum$to }"
     let stats = std.sync.Shared.new(Stats.new())
-    let link = std.sync.Shared.new(daw.song.Link.new())
+    let link = shared.share()
     let state = match std.hot.try_box_new_shared(RtState { voice, stats: stats.share(), link: link.share() }) {
         .Ok(h) => h
         .Err(st) => {

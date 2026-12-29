@@ -23,13 +23,13 @@ const HELP: str = """
 
     """
 
-priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, gain: f32, w: daw.files.Wires) -> u8 needs { std.sys.Stdio, ui.WindowHost, daw.pw.Client, std.Unsafe } fails { std.sys.IoError } {
+priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, gain: f32, w: daw.files.Wires, link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<daw.midi.Hit>, keys: u64) -> u8 needs { std.sys.Stdio, ui.WindowHost, daw.pw.Client, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
     let notes = r.tracks[0].notes.len()
     let b = daw.win.Bench.new(secs)
     let k = daw.host.Desk.new()
     let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
     r.give(mut song)
-    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), f.settings.buffer, sink)? } catch {
+    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), f.settings.buffer, sink, link)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not open the audio output: ${e}")
             return 1
@@ -38,7 +38,7 @@ priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, 
     // Before the plugins: until this returns the realtime thread may be using them.
     defer out.close()
     if secs > 0 && !sink.is_empty() { daw.roll.play(mut r) }
-    let code = daw.win.run(mut r, mut b, mut f, mut k, out.link, w)
+    let code = daw.win.run(mut r, mut b, mut f, mut k, link, w, hits, keys)
     if secs > 0 {
         std.sys.Stdio.write_out(b.report(notes))?
         let line = out.stats.with() { s => daw.probe.report(s, secs) }
@@ -113,6 +113,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     if what == "--help" || what == "-h" {
         std.sys.Stdio.write_out(HELP)?
         return 0
+    }
+    if args.len() > 2 && what == "probe" && args[1] == "midi" {
+        return provide { std.tasks.PoolTasks, daw.midi.Seq, std.Unsafe } { daw.probe.midi(std.num.parse_u64(args[2])?)? }
     }
     if what == "probe" { return provide { daw.pw.Client, std.Unsafe } { daw.probe.run(args[1..args.len()])? } }
     if args.len() > 1 && what == "vst" {
@@ -202,8 +205,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     let kde = std.text.contains(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "", "KDE")
     let w = daw.files.Wires.new()
     defer daw.files.Wires.release(move w)
+    let link = std.sync.Shared.new(daw.song.Link.new())
+    let hits = std.sync.Channel.unbounded<daw.midi.Hit>()
+    defer std.sync.Shared.release(move link)
+    defer std.sync.Channel.release(move hits)
     provide { std.tasks.PoolTasks, std.Unsafe } {
-        provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X } {
+        provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X, daw.midi.Seq, daw.wl.Wl } {
+            let keys = daw.wl.prepare()
+            let bell = daw.midi.Bell.new()
+            defer bell.close()
             scope {
                 // A thread can borrow a channel, but not all of them at once.
                 let asks: view std.sync.Channel<daw.host.Ask> = w.asks
@@ -217,14 +227,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
                 let files = fork { daw.files.run(jobs, news) }
                 let dialogs = fork { daw.files.dialogs(picks, news, kde) }
                 let exports = fork { daw.export.run(orders, news, asks, loans) }
+                let keyboards = fork { daw.midi.run(link, hits, bell) }
                 // Whatever happens to the window, the threads have to hear that it is over.
-                let code = try { if drive.is_empty() { app(mut r, mut f, secs, sink, gain, w)? } else { daw.drive.run(std.sys.Fs.read_text(drive)?, mut r, mut f, w)? } } catch {
+                let code = try { if drive.is_empty() { app(mut r, mut f, secs, sink, gain, w, link, hits, keys)? } else { daw.drive.run(std.sys.Fs.read_text(drive)?, mut r, mut f, w)? } } catch {
                     _ => {
                         std.sys.Stdio.eprintln("drawblood had to stop: something could not be read or written")
                         1u8
                     }
                 }
                 f.close(r, w)
+                bell.ring()
                 let _ = w.picks.send(.Quit)
                 let _ = w.orders.send(.Quit)
                 let _ = w.jobs.send(.Quit)
@@ -234,6 +246,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
                 exports.join_ok()
                 let _ = w.asks.send(.Quit)
                 plugins.join_ok()
+                keyboards.join_ok()
                 code
             }
         }

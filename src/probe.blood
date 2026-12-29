@@ -19,7 +19,9 @@ pub fn run(a: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.pw.Client, 
     let gain = std.num.parse_f64(a[2])?.to_f32()
     let quantum = std.num.parse_u64(a[3])?.to_u32()
     let sink = if a.len > 4 { a[4].clone() } else { "" }
-    let out = try { daw.out.Output.open(daw.out.Voice.new(source, gain), quantum, sink)? } catch {
+    let link = std.sync.Shared.new(daw.song.Link.new())
+    defer std.sync.Shared.release(move link)
+    let out = try { daw.out.Output.open(daw.out.Voice.new(source, gain), quantum, sink, link)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not open the audio output: ${e}")
             return 1
@@ -71,5 +73,37 @@ pub fn plugin(path: str) -> u8 needs { std.sys.Stdio, daw.vst3.Sys, daw.editor.X
     }
     p.close()
     std.sys.Stdio.write_out("cycles=3750 avg_us=${sum / 3750 / 1000} max_us=${max / 1000} late=$late peak=$peak first_sound=$first\n")?
+    0
+}
+
+/// Listens to the MIDI keyboards without a sound card: `drawblood probe midi SECONDS`. Says each key
+/// the realtime thread would get, when the MIDI thread woke up and when the key was there to take.
+pub fn midi(secs: u64) -> u8 needs { std.sys.Stdio, daw.midi.Seq, std.tasks.Tasks, std.Unsafe } fails { std.sys.IoError } {
+    let link = std.sync.Shared.new(daw.song.Link.new())
+    defer std.sync.Shared.release(move link)
+    let hits = std.sync.Channel.unbounded<daw.midi.Hit>()
+    defer std.sync.Channel.release(move hits)
+    let bell = daw.midi.Bell.new()
+    defer bell.close()
+    let got: Vec<(daw.song.Cmd, u64)> = []
+    let end = std.perf.now_ns() + secs * 1_000_000_000
+    scope {
+        let keyboards = fork { daw.midi.run(link, hits, bell) }
+        loop {
+            // It does not sleep, so the times are the thread's and not its own.
+            let now = std.perf.now_ns()
+            if now > end { break }
+            if (link.with() { l => l.pop_key() }) is .Some(k) { got.push((k, now)) }
+        }
+        bell.ring()
+        keyboards.join_ok()
+    }
+    while (link.with() { l => l.pop_key() }) is .Some(k) { got.push((k, end)) }
+    for g in got {
+        if g.0 is .Key { pitch, vel, on } {
+            let woke: u64 = if hits.try_recv() is .Ok(h) { h.at } else { 0 }
+            std.sys.Stdio.write_out("key pitch=$pitch vel=$vel on=$on woke=$woke there=${g.1}\n")?
+        }
+    }
     0
 }
