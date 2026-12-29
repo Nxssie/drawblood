@@ -9,6 +9,8 @@
 ///     double X Y [...]                 type TEXT       (each letter, as keys)
 ///     key CHAR|F2|Backspace|Tab|Enter|Escape|Delete|Left|Right|Up|Down|Space [...]
 ///     instrument TRACK PATH            meters LEVEL    play               head TICK
+///     tap CODE TICK                    untap CODE TICK (keys of the piano)      midi FILE.mid (writes it)
+///     import FILE.mid (reads it in place of the song)
 ///     shot FILE.png                    save FILE.vein  time    remake     say
 ///     wait MS                          close              autosave
 ///     home FOLDER                      settings FILE      engine
@@ -93,6 +95,7 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
     k.hidden = true
     k.start(r, wires.asks)
     let slowest: u64 = 0
+    r.piano.able = true
     for l in std.text.lines(script) {
         let line = std.text.trim(l)
         if line.is_empty() || std.text.starts_with(line, "#") { continue }
@@ -135,7 +138,25 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
             }
         }
         else if o[0] == "play" { daw.roll.play(mut r) }
-        else if o[0] == "head" { r.head = x }
+        else if o[0] == "head" {
+            r.head = x
+            r.roll_tape(x)
+        } else if o[0] == "tap" || o[0] == "untap" {
+            if r.tap(x.to_u32(), o[0] == "tap", 0) is .Some(h) { r.played(h, y) }
+        } else if o[0] == "midi" { std.sys.Fs.write(o[1], daw.smf.write(r))? }
+        else if o[0] == "import" {
+            let (w0, h0) = (r.w, r.h)
+            let song = try { daw.smf.read(std.sys.Fs.read(o[1])?)? } catch {
+                daw.smf.Bad { why } => {
+                    std.sys.Stdio.eprintln("${o[1]}: $why")
+                    return 1
+                }
+                e => fail e
+            }
+            r = move song
+            r.w = w0
+            r.h = h0
+        }
         else if o[0] == "save" { std.sys.Fs.write(o[1], std.bytes.of_str(daw.vein.write(r)))? }
         else if o[0] == "say" {
             let n: u64 = 0

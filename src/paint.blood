@@ -121,7 +121,8 @@ fn keyboard(r: Roll, mut v: ui.View<Msg>, h: f32) {
         let pitch = p.to_u8()
         let y = c.y_of(pitch)
         if y + c.row < TOP || y > h { continue }
-        if black(pitch) { fill(mut v, 0.0, y, KEYS_W * 0.62, c.row, rgb(0x1b1d22)) }
+        if r.tape.is_down(pitch) { fill(mut v, 0.0, y, if black(pitch) { KEYS_W * 0.62 } else { KEYS_W }, c.row - 1.0, rgb(COLORS[r.cur % 8])) }
+        else if black(pitch) { fill(mut v, 0.0, y, KEYS_W * 0.62, c.row, rgb(0x1b1d22)) }
         else if pitch % 12 == 0 || pitch % 12 == 5 { fill(mut v, 0.0, y + c.row - 1.0, KEYS_W, 1.0, rgb(0x8d919b)) }
     }
 }
@@ -175,6 +176,7 @@ fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32) {
     tab(mut v, "File", FILE_X, FILE_W, r.menu is .Some(m) && m.what is .Files, INK)
     tab(mut v, "Rec", REC_X, REC_W, r.record, 0xf08f7f)
     tab(mut v, "Click", CLICK_X, CLICK_W, r.click, LIT)
+    tab(mut v, "Keys", PIANO_X, PIANO_W, r.piano.on, LIT)
     let tabs = r.tabs()
     for i in 0..tabs.len() { tab(mut v, tabs[i].0, TABS_X + i.to_f32() * TAB_W, TAB_W - 4.0, tabs[i].2, INK) }
     round(mut v, PLAY_X, 6.0, PLAY_W, BAR_H - 12.0, if r.playing { LIT } else { 0x24262c })
@@ -314,7 +316,14 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'd' }, ctrl, .Again)
     v.key(ui.KeyIn.Char { ch: 'e' }, ctrl, .Split)
     v.key(ui.KeyIn.F { n: 2 }, none, .Rename)
-    v.key(ui.KeyIn.Char { ch: 'e' }, none, .Editor)
+    // While the letters are a piano they are nothing else.
+    if !r.piano.on {
+        v.key(ui.KeyIn.Char { ch: 'e' }, none, .Editor)
+        v.key(ui.KeyIn.Char { ch: 'k' }, none, .Piano)
+    }
+    v.key(ui.KeyIn.Char { ch: 'k' }, ctrl, .Piano)
+    v.key(ui.KeyIn.Char { ch: 'r' }, none, .Record)
+    v.key(ui.KeyIn.Char { ch: 'q' }, none, .Quantise)
     v.key(ui.KeyIn.Char { ch: 's' }, ctrl, .Save)
     v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
     // With Shift, Wayland sends the capital.

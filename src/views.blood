@@ -104,7 +104,7 @@ pub fn Roll.area_at(r: Roll, y: f32) -> Area {
 }
 
 /// The mouse is busy with something.
-pub fn Roll.busy(r: Roll) -> bool { r.held is .Some(_) || r.edit is .Some(_) || r.grab is .Some(_) }
+pub fn Roll.busy(r: Roll) -> bool { r.held is .Some(_) || r.edit is .Some(_) || r.grab is .Some(_) || r.hold is .Some(_) }
 
 pub fn Roll.show(mut r: Roll, view: View) {
     if r.busy() { return }
