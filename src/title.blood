@@ -62,7 +62,10 @@ fn Roll.find_notes(mut r: Roll) -> bool {
     true
 }
 
-/// The clip from side to side, and its notes from top to bottom.
+/// Eight bars: any more, and the notes are too thin to work with.
+const FRAMED: u32 = 30_720
+
+/// The clip from side to side, or its first bars if it is long, and its notes from top to bottom.
 fn Roll.frame_notes(mut r: Roll) {
     let p = r.place(.Notes)
     let h = r.grid_h()
@@ -71,7 +74,7 @@ fn Roll.frame_notes(mut r: Roll) {
         let c = r.tracks[r.cur].clips[i].clone()
         from = c.start
         to = c.end()
-        let len = c.len.to_f32()
+        let len = std.num.min(c.len, FRAMED).to_f32()
         r.cam.per_tick = std.num.clamp((p.w - KEYS_W) / (len * 1.04), 0.002, 2.0)
         r.cam.x = std.num.max(c.start.to_f32() - len * 0.02, 0.0)
     }
