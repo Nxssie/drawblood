@@ -64,9 +64,10 @@ test "wheel, Ctrl and wheel, middle drag and Escape do their jobs" {
         send(mut sh, mut w, mut r, ui.engine.EV_UP, middle, 350 * 16, 300 * 16)
         assert r.grab is .None
         send(mut sh, mut w, mut r, ui.engine.EV_KEY, 0, 27, 0)
-        assert !w.quit
+        assert r.wish is .None
         send(mut sh, mut w, mut r, ui.engine.EV_KEY, 1, 113, 0)
-        assert w.quit
+        // Whoever keeps the file decides when to close.
+        assert r.wish == .Some(.Quit) && !w.quit
     }
 }
 

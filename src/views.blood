@@ -44,7 +44,20 @@ const AREAS: [Area; 8] = [.Bar, .Song, .Mixer, .Split, .Notes, .Velocity, .Sound
 
 /// Something the window's loop has to do: `src/files.blood`.
 @derive(Copy, Eq, Show)
-pub enum Wish { New, Open, SaveAs, Export, ImportMidi, ExportMidi, Sample { track: u64 } }
+pub enum Wish {
+    New
+    Open
+    /// One of `Roll.recent`.
+    Recent { index: u64 }
+    SaveAs
+    Export
+    ExportLoop
+    StopExport
+    ImportMidi
+    ExportMidi
+    Sample { track: u64 }
+    Quit
+}
 
 const SPLIT_H: f32 = 6.0
 const VELOCITY_H: f32 = 72.0

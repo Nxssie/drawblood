@@ -29,6 +29,8 @@ pub const LOOP_W: f32 = 92.0
 /// The buttons for each view and panel, after the position.
 pub const TABS_X: f32 = 480.0
 pub const TAB_W: f32 = 60.0
+/// The progress of an export, at the right end.
+pub const EXPORT_W: f32 = 132.0
 pub const CARD_W: f32 = 190.0
 pub const ADD_W: f32 = 40.0
 /// The volume a full bar stands for, in thousandths.
@@ -165,7 +167,8 @@ pub fn label(path: str) -> str {
 
 /// The left button went down on the bar.
 fn Roll.bar_down(mut r: Roll, x: f32, y: f32) {
-    if x >= FILE_X && x < FILE_X + FILE_W { r.open_menu(.Files, FILE_X, BAR_H) }
+    if r.exporting is .Some(_) && x >= r.w - EXPORT_W - 4.0 { r.wish = .Some(.StopExport) }
+    else if x >= FILE_X && x < FILE_X + FILE_W { r.open_menu(.Files, FILE_X, BAR_H) }
     else if x >= PLAY_X && x < PLAY_X + PLAY_W { play(mut r) }
     else if x >= REC_X && x < REC_X + REC_W { r.record = !r.record }
     else if x >= CLICK_X && x < CLICK_X + CLICK_W {

@@ -1,4 +1,4 @@
-/// `.vein` files in memory.
+/// `.vein` files as text.
 namespace daw.vein
 
 test "a song survives being saved and opened, without its erased notes" {
@@ -7,45 +7,28 @@ test "a song survives being saved and opened, without its erased notes" {
     r.finish()
     r.step_back(false)
     r.loop_ticks = 7680.0
-    provide { std.sys.MemFs } {
-        let d = Doc { path: "song.vein" }
-        r.tempo = 9350
-        r.add_track()
-        r.tracks[1].sound = Sound { path: "/my synths/Vital.vst3", state: text_of([1u8, 2, 250]) }
-        r.tracks[1].name = "My bass"
-        r.tracks[1].level = 700
-        r.tracks[1].solo = true
-        r.press(100.0, 200.0, false)
-        r.finish()
-        // Removed tracks are not saved.
-        r.add_track()
-        r.step_back(false)
-        assert r.dirty
-        d.save(mut r)?
-        assert !r.dirty && !d.failed
-        let back = read(std.sys.Fs.read_text("song.vein")?)?
-        assert back.loop_ticks == 7680.0 && back.tempo == 9350 && !back.dirty
-        assert back.tracks.len() == 2 && back.alive == 3
-        assert back.tracks[0].notes.len() == 500 && back.tracks[0].name == "Track 1"
-        for i in 0..500u64 { assert back.tracks[0].notes[i] == r.tracks[0].notes[i] }
-        assert back.tracks[1].sound == r.tracks[1].sound && bytes_of(back.tracks[1].sound.state)? == [1u8, 2, 250]
-        assert back.tracks[1].name == "My bass" && back.tracks[1].level == 700 && back.tracks[1].solo && !back.tracks[1].mute
-        assert back.tracks[1].notes == r.tracks[1].notes
-        // Opening is not a change that undo could take back.
-        back.finish()
-        assert back.undo.is_empty() && !back.dirty
-    }
-}
-
-test "a song without a name never overwrites another" {
-    provide { std.sys.MemFs } {
-        for want in ["untitled.vein", "untitled-2.vein", "untitled-3.vein"] {
-            let d = Doc {}
-            let r = daw.roll.Roll {}
-            d.save(mut r)?
-            assert d.path == want
-        }
-    }
+    r.tempo = 9350
+    r.add_track()
+    r.tracks[1].sound = Sound { path: "/my synths/Vital.vst3", state: text_of([1u8, 2, 250]) }
+    r.tracks[1].name = "My bass"
+    r.tracks[1].level = 700
+    r.tracks[1].solo = true
+    r.press(100.0, 200.0, false)
+    r.finish()
+    // Removed tracks are not saved.
+    r.add_track()
+    r.step_back(false)
+    let back = read(write(r))?
+    assert back.loop_ticks == 7680.0 && back.tempo == 9350 && !back.dirty
+    assert back.tracks.len() == 2 && back.alive == 3
+    assert back.tracks[0].notes.len() == 500 && back.tracks[0].name == "Track 1"
+    for i in 0..500u64 { assert back.tracks[0].notes[i] == r.tracks[0].notes[i] }
+    assert back.tracks[1].sound == r.tracks[1].sound && bytes_of(back.tracks[1].sound.state)? == [1u8, 2, 250]
+    assert back.tracks[1].name == "My bass" && back.tracks[1].level == 700 && back.tracks[1].solo && !back.tracks[1].mute
+    assert back.tracks[1].notes == r.tracks[1].notes
+    // Opening is not a change that undo could take back.
+    back.finish()
+    assert back.undo.is_empty() && !back.dirty
 }
 
 priv fn why(text: str) -> str {
@@ -78,22 +61,14 @@ test "names and titles" {
     assert Doc {}.title(false) == "untitled - drawblood"
 }
 
-test "a recovered copy is saved over its song and goes away" {
-    provide { std.sys.MemFs } {
-        let r = daw.roll.Roll.demo(3)
-        let first = Doc.named("song").rescue(r)?
-        assert first == "song.vein.recovered"
-        // Another session that did not start from that copy leaves it alone.
-        assert Doc.named("song").rescue(r)? == "song-2.vein.recovered"
-        assert Doc.named("song").rescue(r)? == "song-3.vein.recovered"
-        let d = Doc.named(first)
-        assert d.path == "song.vein" && d.rescue(r)? == first
-        d.save(mut r)?
-        assert std.sys.Fs.exists("song.vein")? && !std.sys.Fs.exists(first)?
-        assert std.sys.Fs.exists("song-2.vein.recovered")?
-        // What an older drawblood could leave behind.
-        assert Doc.named("song.vein.recovered.recovered").path == "song.vein"
-    }
+test "the recovery copy is always the same file, and says whose it is" {
+    assert Doc.named("a/song").spare("/home", 7) == "a/song.vein.recovered"
+    let d = Doc.named("a/song.vein.recovered")
+    assert d.path == "a/song.vein" && d.copied && d.spare("/home", 7) == "a/song.vein.recovered"
+    // What an older drawblood could leave behind.
+    assert Doc.named("song.vein.recovered.recovered").path == "song.vein"
+    assert Doc {}.spare("/home", 7) == "/home/untitled-7.vein.recovered"
+    assert owner("untitled-7.vein.recovered") == .Some(7) && owner("untitled-.vein.recovered") is .None && owner("song.vein.recovered") is .None
 }
 
 test "a plugin's state is only replaced when it changes" {

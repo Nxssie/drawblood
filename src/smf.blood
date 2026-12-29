@@ -1,0 +1,8 @@
+/// Standard MIDI files.
+namespace daw.smf
+
+pub struct Bad { why: str }
+
+pub fn read(_bytes: [u8]) -> daw.roll.Roll fails { Bad } { fail Bad { why: "MIDI files are not understood yet" } }
+
+pub fn write(_r: daw.roll.Roll) -> Vec<u8> { [] }

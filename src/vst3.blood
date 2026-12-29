@@ -54,6 +54,8 @@ const EVENT: i32 = 1
 const IN: i32 = 0
 const OUT: i32 = 1
 const OK: i32 = 0
+/// `ProcessModes::kOffline`.
+const OFFLINE: i32 = 2
 
 // Slots in the function tables.
 const QUERY: u64 = 0
@@ -309,6 +311,7 @@ const LIST: u64 = 544
 const HANDLER: u64 = 576
 /// The class name, for the window.
 pub const NAME: u64 = 52
+const SETUP_AT: u64 = 768
 const DATA: u64 = 896
 const CONTEXT: u64 = 1024
 const STREAM_TABLE: u64 = 1344
@@ -372,7 +375,7 @@ pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } 
     let host_table = mem + 640
     let list_table = mem + 704
     let handler_table = mem + 1280
-    let setup = mem + 768
+    let setup = mem + SETUP_AT
     let speakers = mem + 800
     let channels = mem + 816
     let bus = mem + 832
@@ -446,6 +449,16 @@ pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } 
     poke(context, Context {})
     poke(data, Data { outs: bus, events_in: list, context })
     Plugin { component, processor, process: slot(processor, PROCESS), controller, mem }
+}
+
+/// Tells a plugin that is not playing yet that nobody is waiting for its sound, only for a file.
+pub fn Plugin.offline(p: Plugin) needs { Sys, std.Unsafe } {
+    let _ = Sys.call_flag(slot(p.processor, SET_PROCESSING), p.processor, 0)
+    let _ = Sys.call_flag(slot(p.component, SET_ACTIVE), p.component, 0)
+    poke(p.mem + SETUP_AT, Setup { mode: OFFLINE, max: daw.out.MAX_FRAMES.to_i32() })
+    if Sys.call_ptr(slot(p.processor, SETUP), p.processor, p.mem + SETUP_AT) == OK { poke<i32>(p.mem + DATA, OFFLINE) }
+    let _ = Sys.call_flag(slot(p.component, SET_ACTIVE), p.component, 1)
+    let _ = Sys.call_flag(slot(p.processor, SET_PROCESSING), p.processor, 1)
 }
 
 /// How a `Plugin` travels to the realtime thread: five words from `i` on, all 0 for none.

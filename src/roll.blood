@@ -134,6 +134,13 @@ pub struct Roll {
     /// The part of the window that has the mouse.
     held: Option<Area> = .None
     wish: Option<Wish> = .None
+    /// A question over the window, and which button answered the last one.
+    ask: Option<Ask> = .None
+    answer: Option<u64> = .None
+    /// Songs opened lately: paths.
+    recent: Vec<str> = []
+    /// How much of the WAV file being written is done, in thousandths.
+    exporting: Option<u32> = .None
     /// The tick being heard.
     head: f32 = 0.0
     /// Commands the realtime thread has not been given yet.
@@ -366,7 +373,19 @@ fn Roll.down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) -> Option<
     .None
 }
 
+/// The button went up, or the mouse has to stop what it was doing.
+fn Roll.let_loose(mut r: Roll) {
+    r.grab = .None
+    if r.held is .Some(a) { r.area_up(a) }
+    r.held = .None
+    r.finish()
+}
+
 pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if r.ask is .Some(_) {
+        r.ask_hear(msg)
+        return
+    }
     match msg {
         .Wheel { x, y, dx, dy, mods } => {
             if r.menu is .Some(m) { r.menu_wheel(m, dy) } else {
@@ -394,12 +413,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let over = r.held ?? r.area_at(y)
             r.cursor = if r.menu is .Some(_) { .Default } else if over == .Notes { r.cursor_at(x, y - r.place(.Notes).y) } else if over == .Split { .ResizeNS } else { .Default }
         }
-        .Release => {
-            r.grab = .None
-            if r.held is .Some(a) { r.area_up(a) }
-            r.held = .None
-            r.finish()
-        }
+        .Release => r.let_loose()
         .Type { ch } => r.type_in(ch)
         .Enter => r.commit()
         .Delete => if r.typing is .Some(_) { r.type_in(8) } else { r.delete_selected() }
@@ -435,7 +449,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             r.view = if r.layout == .Full { .Notes } else { .Song }
             r.detail = if r.layout == .Full { .Closed } else { .Notes }
         }
-        .Quit => cmds.quit()
+        .Quit => r.wish = .Some(.Quit)
         .Click => {
             r.click = !r.click
             r.outbox.push(.Click { on: r.click })

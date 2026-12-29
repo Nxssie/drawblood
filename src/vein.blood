@@ -153,8 +153,8 @@ pub fn text_of(state: [u8]) -> str { std.enc.base64_str(state, .Standard) }
 pub struct Doc {
     path: str = ""
     failed: bool = false
-    /// The recovered copy this session started from. Saving makes it redundant and removes it.
-    from: str = ""
+    /// There is a recovery copy of this session's changes, at `Doc.spare`.
+    copied: bool = false
 }
 
 const RECOVERED: str = ".recovered"
@@ -169,7 +169,7 @@ pub fn Doc.named(arg: str) -> Doc {
     }
     let path = arg.clone()
     while std.text.ends_with(path, RECOVERED) { path = cut(path, RECOVERED.len()) }
-    Doc { path, from: arg.clone() }
+    Doc { path, copied: true }
 }
 
 pub fn Doc.title(d: Doc, dirty: bool) -> str {
@@ -182,44 +182,18 @@ pub fn Doc.title(d: Doc, dirty: bool) -> str {
     "$mark$name$note - drawblood"
 }
 
-/// Writes all of the song or leaves the old file as it was. Without a name yet, takes the first
-/// free one so nothing is ever overwritten.
-pub fn Doc.save(mut d: Doc, mut r: daw.roll.Roll) needs { std.sys.Fs } fails { std.sys.IoError } {
-    d.failed = true
-    if d.path.is_empty() {
-        let name = "untitled.vein"
-        let n: u64 = 2
-        while std.sys.Fs.exists(name)? {
-            name = "untitled-$n.vein"
-            n += 1
-        }
-        d.path = name
-    }
-    std.sys.Fs.write_durable(d.path, std.bytes.of_str(write(r)), .Stable)?
-    d.failed = false
-    r.dirty = false
-    if !d.from.is_empty() {
-        let old = d.from.clone()
-        d.from = ""
-        std.sys.Fs.remove(old)?
-    }
-}
+/// Where the recovery copy goes, always the same file: beside the song, or in `home` if it has no
+/// name yet. `pid` keeps apart two programs with a new song each.
+pub fn Doc.spare(d: Doc, home: str, pid: u32) -> str { if d.path.is_empty() { "$home/untitled-$pid.vein$RECOVERED" } else { "${d.path}$RECOVERED" } }
 
-/// Keeps unsaved changes beside the song when the window closes, and says where. It only replaces
-/// the copy this session came from; any other gets a name of its own, as a new song.
-pub fn Doc.rescue(d: Doc, r: daw.roll.Roll) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let song = if d.path.is_empty() { "untitled.vein" } else { d.path.clone() }
-    let to = "$song$RECOVERED"
-    if !d.from.is_empty() { to = d.from.clone() }
-    else if std.sys.Fs.exists(to)? {
-        let stem = song.clone()
-        if std.text.ends_with(stem, ".vein") { stem = cut(stem, 5) }
-        let n: u64 = 2
-        while std.sys.Fs.exists("$stem-$n.vein")? || std.sys.Fs.exists("$stem-$n.vein$RECOVERED")? { n += 1 }
-        to = "$stem-$n.vein$RECOVERED"
+/// The program that left the copy `name` of a song without a name.
+pub fn owner(name: str) -> Option<u32> {
+    let tail = ".vein$RECOVERED"
+    if !std.text.starts_with(name, "untitled-") || !std.text.ends_with(name, tail) || name.len() < 9 + tail.len() { return .None }
+    try { .Some(std.num.parse_u32(name[9..name.len() - tail.len()])?) } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
     }
-    std.sys.Fs.write_durable(to, std.bytes.of_str(write(r)), .Stable)?
-    to
 }
 
 /// The folder `path` is in, or nothing if it is the current one.

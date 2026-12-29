@@ -1,0 +1,78 @@
+/// A question over the window. While it is there nothing else hears the mouse or the keys, but the
+/// song goes on playing. Whoever puts one waits for `r.answer`.
+namespace daw.roll
+
+/// The first button is what Enter does, and the last one, which changes nothing, what Escape does.
+@derive(Eq)
+pub struct Ask { title: str, text: str, buttons: Vec<str> }
+
+pub const ASK_W: f32 = 460.0
+pub const ASK_H: f32 = 142.0
+const ASK_BUTTON_H: f32 = 28.0
+
+/// Puts a question. Whatever the mouse was doing ends here.
+pub fn Roll.put_ask(mut r: Roll, move a: Ask) {
+    r.typing = .None
+    r.menu = .None
+    r.let_loose()
+    r.answer = .None
+    r.cursor = .Default
+    r.ask = .Some(a)
+}
+
+fn Roll.ask_place(r: Roll) -> ui.Rect {
+    ui.Rect.new(std.f32.floor(std.num.max((r.w - ASK_W) * 0.5, 0.0)), std.f32.floor(std.num.max((r.h - ASK_H) * 0.4, 0.0)), ASK_W, ASK_H)
+}
+
+/// Where button `i` is in the window: the first is the last on the right.
+pub fn Roll.ask_button(r: Roll, i: u64) -> ui.Rect {
+    let p = r.ask_place()
+    let x = p.x + p.w - 16.0
+    if r.ask is .Some(a) {
+        for k in 0..=i {
+            let w = button_w(a.buttons[k])
+            x -= w
+            if k == i { return ui.Rect.new(x, p.y + p.h - 16.0 - ASK_BUTTON_H, w, ASK_BUTTON_H) }
+            x -= 8.0
+        }
+    }
+    p
+}
+
+priv fn button_w(s: str) -> f32 { std.num.max(s.len().to_f32() * 7.0 + 28.0, 76.0) }
+
+priv fn inside(p: ui.Rect, x: f32, y: f32) -> bool { x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h }
+
+/// All a message can do while there is a question.
+fn Roll.ask_hear(mut r: Roll, msg: Msg) {
+    let n: u64 = if r.ask is .Some(a) { a.buttons.len() } else { return }
+    let pick: Option<u64> = .None
+    match msg {
+        .Point { x, y, .. } => {
+            r.px = x
+            r.py = y
+        }
+        .Press { x, y, .. } => for i in 0..n { if inside(r.ask_button(i), x, y) { pick = .Some(i) } }
+        .Enter => pick = .Some(0)
+        .Escape => pick = .Some(n - 1)
+        _ => {}
+    }
+    if pick is .Some(i) {
+        r.ask = .None
+        r.answer = .Some(i)
+    }
+}
+
+fn ask_paint(r: Roll, mut v: ui.View<Msg>, a: Ask) {
+    fill(mut v, 0.0, 0.0, r.w, r.h, ui.Color.from_rgb(0x0c0d10, 0.6))
+    let p = r.ask_place()
+    let _ = v.paint_rect(ui.PaintRect { at: p, fill: rgb(0x2a2d35), radius: 8.0, border_w: 1.0, border_color: rgb(0x4a505e) })
+    words(mut v, a.title, p.x + 20.0, p.y + 16.0, p.w - 40.0, 24.0, 16.0, 0xffffff, .Left)
+    words(mut v, a.text, p.x + 20.0, p.y + 46.0, p.w - 40.0, 20.0, 12.0, INK, .Left)
+    for i in 0..a.buttons.len() {
+        let b = r.ask_button(i)
+        let over = inside(b, r.px, r.py)
+        round(mut v, b.x, b.y, b.w, b.h, if i == 0 { if over { 0xffc478 } else { LIT } } else if over { 0x4a505e } else { 0x3a3f4b })
+        words(mut v, a.buttons[i], b.x, b.y, b.w, b.h, 13.0, if i == 0 { PANEL } else { INK }, .Center)
+    }
+}
