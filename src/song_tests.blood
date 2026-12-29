@@ -226,3 +226,20 @@ test "a key sounds on the armed track until it is let go, even if another is arm
     let l = Link.new()
     assert l.key(60, 90, true) && l.pop_key() == .Some(.Key { pitch: 60, vel: 90, on: true }) && l.pop_key() is .None
 }
+
+test "a key that is down outlives a change of tempo and the note it is recording" {
+    let n = Note { start: 0, len: 900, pitch: 60 }
+    let s = with([n], 960)
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    s.apply(.Play)
+    s.render(mut mix, 128)
+    s.apply(.Key { pitch: 60, vel: 90, on: true })
+    s.apply(.Tempo { tempo: 99900 })
+    s.apply(.Tempo { tempo: 2000 })
+    s.apply(.Tempo { tempo: 99900 })
+    s.apply(.Set { track: 0, slot: 0, note: Note { len: 901, ..n } })
+    s.render(mut mix, 128)
+    assert s.parts[0].keyed(60)
+    s.apply(.Key { pitch: 60, vel: 0, on: false })
+    assert s.parts[0].left[60] == 0
+}

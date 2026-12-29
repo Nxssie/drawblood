@@ -142,32 +142,33 @@ fn stem(mut v: ui.View<Msg>, x: f32, vel: f32, h: f32, ink: ui.Color, picked: bo
 }
 
 /// With more notes in view than this their heads would be a smear, and slow to draw.
-const CROWD: u64 = 300
+const CROWD: u64 = 220
 
-/// What the notes that start in a few points have in common: the softest and the loudest.
+/// The loudest of the notes that start in a few points, and whether one is chosen.
 @derive(Copy)
-struct Column { low: u8 = 255, high: u8 = 0, picked: bool = false }
+struct Column { high: u8 = 0, picked: bool = false }
 
-/// The stems of a crowd: one for each column, lit from its softest note to its loudest.
+/// The stems of a crowd: one for each column, as tall as its loudest note.
 fn crowd(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, ink: ui.Color, lit: ui.Color) {
     let wide = std.num.max((w - KEYS_W) / CROWD.to_f32(), 2.0)
     let all: Vec<Column> = Vec.filled(CROWD + 1, Column {})
-    for i in 0..r.tracks[r.cur].notes.len() {
-        let n = r.tracks[r.cur].notes[i]
+    let next: u64 = 0
+    for n in r.tracks[r.cur].notes {
+        let i = next
+        next += 1
         let x = r.cam.x_of(n.start.to_f32())
         if n.len == 0 || x < KEYS_W - 0.5 || x >= w { continue }
         let k = std.num.min((std.num.max(x - KEYS_W, 0.0) / wide).to_u64(), CROWD)
         let was = all[k]
-        all[k] = Column { low: std.num.min(was.low, n.vel), high: std.num.max(was.high, n.vel), picked: was.picked || i < r.sel.len() && r.sel[i] }
+        all[k] = Column { high: std.num.max(was.high, n.vel), picked: was.picked || i < r.sel.len() && r.sel[i] }
     }
-    let faint = ui.Color.mix_srgb(rgb(ROW_BLACK), ink, 0.45)
+    let faint = ui.Color.mix_srgb(rgb(ROW_BLACK), ink, 0.75)
     for k in 0..all.len() {
         let one = all[k]
         if one.high == 0 { continue }
         let x = KEYS_W + k.to_f32() * wide
-        let (top, low) = (vel_y(one.high.to_f32(), h), vel_y(one.low.to_f32(), h))
-        fill(mut v, x, low, wide - 0.5, h - FOOT_ROOM - low, faint)
-        fill(mut v, x, top - 1.0, wide - 0.5, low - top + 2.0, if one.picked { lit } else { ink })
+        let top = vel_y(one.high.to_f32(), h)
+        fill(mut v, x, top, wide - 0.5, h - FOOT_ROOM - top, if one.picked { lit } else { faint })
     }
 }
 

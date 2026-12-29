@@ -2,7 +2,7 @@
 namespace daw.roll
 
 /// Two tracks in a window of 1280 by 800 with nothing under the arrangement. A bar is 48 points,
-/// the first starts at 10, and the lanes are at 68 and 132.
+/// the first starts at 10, and the lanes are at 60 and 116.
 priv fn stage() -> Roll {
     let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Closed }
     r.tracks.push(Track { name: "Two" })
@@ -83,7 +83,7 @@ test "a clip is dragged with its notes to another track, in one step of undo" {
     let r = stage()
     let song = daw.song.Song.new(12000, 30720)
     r.give(mut song)
-    drag_to(mut r, 40.0, 100.0, 40.0 + 96.0, 160.0, NONE)
+    drag_to(mut r, 40.0, 92.0, 40.0 + 96.0, 148.0, NONE)
     assert spans(r, 0) == "15360+3840" && spans(r, 1) == "7680+7680"
     assert starts(r, 1) == "7680 9600 11520" && r.cur == 1 && r.undo.len() == 1 && sound(r)
     // Only what changed was sent, once.
@@ -101,13 +101,13 @@ test "a clip is dragged with its notes to another track, in one step of undo" {
 test "what a clip lands on is replaced, and a longer one becomes two" {
     let r = stage()
     // A copy of the last clip over the first bar and a half, half a bar in.
-    drag_to(mut r, 220.0, 100.0, 220.0 - 192.0 + 24.0, 100.0, CTRL)
+    drag_to(mut r, 220.0, 92.0, 220.0 - 192.0 + 24.0, 92.0, CTRL)
     assert spans(r, 0) == "0+1920 1920+3840 5760+1920 15360+3840"
     assert starts(r, 0) == "0 1920 15360" && r.tracks[0].notes[1].pitch == 50 && sound(r)
     assert r.clips_picked() == 1 && r.undo.len() == 1
     // Escape leaves everything where it was.
-    tell(mut r, .Press { x: 220.0, y: 100.0, mods: NONE })
-    tell(mut r, .Point { x: 500.0, y: 100.0, mods: NONE })
+    tell(mut r, .Press { x: 220.0, y: 92.0, mods: NONE })
+    tell(mut r, .Point { x: 500.0, y: 92.0, mods: NONE })
     tell(mut r, .Escape)
     tell(mut r, .Release)
     assert r.undo.len() == 1 && spans(r, 0) == "0+1920 1920+3840 5760+1920 15360+3840"
@@ -117,13 +117,13 @@ test "the edges of a clip trim it, and its notes with it" {
     let r = stage()
     r.tracks[0].notes[1].len = 1800
     // The right edge from bar 3 to a quarter before bar 2.
-    drag_to(mut r, 104.0, 100.0, 104.0 - 60.0, 100.0, NONE)
+    drag_to(mut r, 104.0, 92.0, 104.0 - 60.0, 92.0, NONE)
     assert spans(r, 0) == "0+2880 15360+3840" && starts(r, 0) == "0 1920 15360" && r.tracks[0].notes[1].len == 960
     // The left edge, a quarter in: the first note goes.
-    drag_to(mut r, 12.0, 100.0, 24.0, 100.0, NONE)
+    drag_to(mut r, 12.0, 92.0, 24.0, 92.0, NONE)
     assert spans(r, 0) == "960+1920 15360+3840" && starts(r, 0) == "1920 15360" && sound(r)
     // And no further than its other edge.
-    drag_to(mut r, 24.0, 100.0, 400.0, 100.0, NONE)
+    drag_to(mut r, 24.0, 92.0, 400.0, 92.0, NONE)
     assert r.tracks[0].clips[0].len == CLIP_LEAST.to_u32()
     for _ in 0..3u64 { r.step_back(false) }
     assert spans(r, 0) == "0+7680 15360+3840" && starts(r, 0) == "0 1920 3840 15360" && r.tracks[0].notes[1].len == 1800
@@ -132,17 +132,17 @@ test "the edges of a clip trim it, and its notes with it" {
 test "clips are made, chosen with a box, copied, pasted, repeated and erased" {
     let r = stage()
     // An empty one on bar 9 of the second track.
-    tell(mut r, .Press { x: 400.0, y: 160.0, mods: NONE, clicks: 2 })
+    tell(mut r, .Press { x: 400.0, y: 148.0, mods: NONE, clicks: 2 })
     tell(mut r, .Release)
     assert spans(r, 1) == "30720+3840" && r.undo.len() == 1
-    drag_to(mut r, 150.0, 180.0, 60.0, 100.0, NONE)
+    drag_to(mut r, 150.0, 164.0, 60.0, 92.0, NONE)
     assert r.clips_picked() == 1 && r.tracks[0].clips[0].picked
     tell(mut r, .Again)
     assert spans(r, 0) == "0+7680 7680+7680 15360+3840" && starts(r, 0) == "0 1920 3840 7680 9600 11520 15360"
     assert !r.tracks[0].clips[0].picked && r.tracks[0].clips[1].picked
     tell(mut r, .Copy)
     // A click on an empty place of the second track says where to paste.
-    click(mut r, 10.0 + 48.0 * 3.0, 160.0, NONE)
+    click(mut r, 10.0 + 48.0 * 3.0, 148.0, NONE)
     assert r.clips_picked() == 0 && r.cur == 1
     tell(mut r, .Paste)
     assert spans(r, 1) == "11520+7680 30720+3840" && starts(r, 1) == "11520 13440 15360"
@@ -157,7 +157,7 @@ test "clips are made, chosen with a box, copied, pasted, repeated and erased" {
     tell(mut r, .Paste)
     assert spans(r, 0) == "0+7680 7680+7680 15360+3840" && spans(r, 1) == "11520+7680 30720+3840"
     // The right button, on the first.
-    tell(mut r, .Erase { x: 40.0, y: 100.0 })
+    tell(mut r, .Erase { x: 40.0, y: 92.0 })
     tell(mut r, .Release)
     assert spans(r, 0) == "7680+7680 15360+3840"
 }
@@ -165,10 +165,10 @@ test "clips are made, chosen with a box, copied, pasted, repeated and erased" {
 test "splitting keeps the sound, and arrows move clips" {
     let r = stage()
     let notes = r.tracks[0].notes.clone()
-    tell(mut r, .Point { x: 10.0 + 49.0, y: 100.0, mods: NONE })
+    tell(mut r, .Point { x: 10.0 + 49.0, y: 92.0, mods: NONE })
     tell(mut r, .Split)
     assert spans(r, 0) == "0+3840 3840+3840 15360+3840" && r.tracks[0].notes == notes && r.undo.len() == 1
-    click(mut r, 80.0, 100.0, NONE)
+    click(mut r, 80.0, 92.0, NONE)
     tell(mut r, .Nudge { ticks: 240, pitch: 0 })
     // By what the grid is at this zoom.
     assert spans(r, 0) == "0+3840 4800+3840 15360+3840" && starts(r, 0) == "0 1920 4800 15360"
@@ -184,13 +184,13 @@ test "the loop is moved and resized, and the ruler moves the playhead" {
     r.set_loop(3840.0, 7680.0)
     r.finish()
     // The loop goes from 58 to 154, along the bottom of the ruler.
-    drag_to(mut r, 100.0, 60.0, 148.0, 60.0, NONE)
+    drag_to(mut r, 100.0, 54.0, 148.0, 54.0, NONE)
     assert r.loop_from == 7680.0 && r.loop_ticks == 7680.0
-    drag_to(mut r, 202.0, 60.0, 250.0, 60.0, NONE)
+    drag_to(mut r, 202.0, 54.0, 250.0, 54.0, NONE)
     assert r.loop_from == 7680.0 && r.loop_ticks == 11520.0
-    drag_to(mut r, 106.0, 60.0, 58.0, 60.0, NONE)
+    drag_to(mut r, 106.0, 54.0, 58.0, 54.0, NONE)
     assert r.loop_from == 3840.0 && r.loop_ticks == 15360.0 && r.undo.len() == 4
-    click(mut r, 154.0, 42.0, NONE)
+    click(mut r, 154.0, 38.0, NONE)
     assert r.head == 11520.0 && r.undo.len() == 4
     // The realtime thread goes to the same place.
     let song = daw.song.Song.new(12000, 30720)
@@ -232,14 +232,14 @@ test "names are typed with letters, and nothing else hears them" {
         assert r.playing
         key(mut sh, mut w, mut r, 63237, 0)
         key(mut sh, mut w, mut r, 241, 0)
-        assert r.shown_name(0) == "ñ|"
+        assert r.typing is .Some(t) && t.text == "ñ"
         key(mut sh, mut w, mut r, 27, 0)
         assert r.tracks[0].name == "e 1Ñ"
     }
     tell(mut r, .Undo)
     assert r.tracks[0].name == "Track 1"
     // A selected clip goes first. Escape keeps its name.
-    click(mut r, 40.0, 100.0, NONE)
+    click(mut r, 40.0, 92.0, NONE)
     tell(mut r, .Rename)
     tell(mut r, .Type { ch: 'A' })
     tell(mut r, .Enter)
@@ -253,7 +253,7 @@ test "names are typed with letters, and nothing else hears them" {
 test "keys go to clips or to notes, whichever was clicked last" {
     let r = stage()
     r.detail = .Notes
-    click(mut r, 40.0, 100.0, NONE)
+    click(mut r, 40.0, 92.0, NONE)
     assert r.clips_first() && r.clips_picked() == 1
     let p = r.place(.Notes)
     tell(mut r, .Press { x: 600.0, y: p.y + 60.0, mods: CTRL })
@@ -267,8 +267,9 @@ test "keys go to clips or to notes, whichever was clicked last" {
     r.step_back(false)
     // Twice on a clip shows it whole.
     r.detail = .Closed
-    tell(mut r, .Press { x: 220.0, y: 100.0, mods: NONE, clicks: 2 })
+    tell(mut r, .Press { x: 220.0, y: 92.0, mods: NONE, clicks: 2 })
     tell(mut r, .Release)
+    let _ = r.song_ready(0)
     assert r.detail == .Notes && r.cam.shows(15360.0, r.w) && r.cam.shows(19199.0, r.w) && !r.cam.shows(0.0, r.w)
     let y = r.cam.y_of(50)
     assert y > TOP && y < r.place(.Notes).h
@@ -286,7 +287,7 @@ test "zoom keeps the tick under the pointer, and every lane can be reached" {
     tell(mut r, .Wheel { x: 500.0, y: 300.0, dx: 0.0, dy: -9000.0, mods: NONE })
     assert r.song.y == 0.0
     // The line under a head makes its lane taller.
-    drag_to(mut r, 1100.0, 36.0 + SONG_TOP + 62.0, 1100.0, 36.0 + SONG_TOP + 102.0, NONE)
+    drag_to(mut r, 1100.0, BAR_H + SONG_TOP + LANE_H - 1.0, 1100.0, BAR_H + SONG_TOP + LANE_H + 39.0, NONE)
     assert r.tracks[0].lane == LANE_H + 40.0 && r.undo.len() == 12
 }
 

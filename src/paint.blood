@@ -33,6 +33,28 @@ fn grid(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
 }
 
+/// Notes too thin to be told from the next ones, melted while they are drawn: for each pitch, from
+/// where to where the last stretch goes.
+struct Runs { ends: [(f32, f32); 128], gap: f32, ink: ui.Color }
+
+/// Stretches up to `gap` apart are one.
+fn Runs.new(gap: f32, ink: ui.Color) -> Runs { Runs { ends: [(0.0f32, -1.0f32); 128], gap, ink } }
+
+fn Runs.add(mut s: Runs, mut v: ui.View<Msg>, c: Camera, pitch: u8, x: f32, w: f32) {
+    let k = pitch.to_u64()
+    let (from, to) = s.ends[k]
+    if x >= from && x <= to + s.gap {
+        s.ends[k] = (from, std.num.max(to, x + w))
+        return
+    }
+    if to > from { fill(mut v, from, c.y_of(pitch), to - from, c.row - 1.0, s.ink) }
+    s.ends[k] = (x, x + w)
+}
+
+fn Runs.flush(s: Runs, mut v: ui.View<Msg>, c: Camera) {
+    for k in 0..128u64 { if s.ends[k].1 > s.ends[k].0 { fill(mut v, s.ends[k].0, c.y_of(k.to_u8()), s.ends[k].1 - s.ends[k].0, c.row - 1.0, s.ink) } }
+}
+
 /// A row from which the name of a note can be read, and the least width for it.
 const NAMED_ROW: f32 = 11.0
 const NAMED_W: f32 = 26.0
@@ -47,28 +69,22 @@ fn notes(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     let (edge, white, lit) = (rgb(DARK), rgb(STRONG), over(color, STRONG, 0.8))
     let picked = over(color, STRONG, 0.45)
     let border = if c.row >= 6.0 { 1.0f32 } else { 0.0 }
-    // From far away, those of a pitch that touch are drawn as one: from where to where it goes so far.
-    let runs: [(f32, f32); 128] = [(0.0f32, -1.0f32); 128]
-    let far = shades[12]
+    let runs = Runs.new(0.5, shades[12])
     let named = c.row >= NAMED_ROW && r.tracks[track].sound.path != daw.inst.DRUMS
-    for i in 0..r.tracks[track].notes.len() {
-        let n = r.tracks[track].notes[i]
+    let next: u64 = 0
+    for n in r.tracks[track].notes {
+        let i = next
+        next += 1
         if n.len == 0 { continue }
         let x = c.x_of(n.start.to_f32())
         let nw = std.num.max(n.len.to_f32() * c.per_tick, 2.0)
+        if x + nw < KEYS_W || x > w { continue }
         let y = c.y_of(n.pitch)
-        if x + nw < KEYS_W || x > w || y + c.row < TOP || y > h { continue }
+        if y + c.row < TOP || y > h { continue }
         let chosen = i < r.sel.len() && r.sel[i]
         let on = r.playing && r.head >= n.start.to_f32() && r.head < (n.start + n.len).to_f32()
         if nw < 4.0 && !chosen && !on {
-            let k = n.pitch.to_u64()
-            let run = runs[k]
-            if x >= run.0 && x <= run.1 + 0.5 {
-                runs[k] = (run.0, std.num.max(run.1, x + nw))
-                continue
-            }
-            if run.1 > run.0 { fill(mut v, run.0, y, run.1 - run.0, c.row - 1.0, far) }
-            runs[k] = (x, x + nw)
+            runs.add(mut v, c, n.pitch, x, nw)
             continue
         }
         let _ = v.paint_rect(ui.PaintRect {
@@ -82,21 +98,22 @@ fn notes(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
             let _ = v.paint_text(daw.knob.note_text(n.pitch.to_u32()), ui.PaintText { at: ui.Rect.new(left, y + (c.row - TINY * 1.36) * 0.5, NAMED_W, TINY * 1.36), color: edge, font: ui.Font.aligned(TINY, ui.FACE_REGULAR, .Left) })
         }
     }
-    for k in 0..128u64 { if runs[k].1 > runs[k].0 { fill(mut v, runs[k].0, c.y_of(k.to_u8()), runs[k].1 - runs[k].0, c.row - 1.0, far) } }
+    runs.flush(mut v, c)
 }
 
 /// Those of another track, as a hint.
 fn ghosts(r: Roll, mut v: ui.View<Msg>, track: u64, w: f32, h: f32) {
     let c = r.cam
-    let ink = over(SURFACE, COLORS[track % 8], 0.25)
+    let runs = Runs.new(2.5, over(SURFACE, COLORS[track % 8], 0.25))
     for n in r.tracks[track].notes {
         if n.len == 0 { continue }
         let x = c.x_of(n.start.to_f32())
         let nw = std.num.max(n.len.to_f32() * c.per_tick, 2.0)
         let y = c.y_of(n.pitch)
         if x + nw < KEYS_W || x > w || y + c.row < TOP || y > h { continue }
-        fill(mut v, x, y, std.num.max(nw - 1.0, 1.0), c.row - 1.0, ink)
+        if nw < 6.0 { runs.add(mut v, c, n.pitch, x, nw) } else { fill(mut v, x, y, nw - 1.0, c.row - 1.0, runs.ink) }
     }
+    runs.flush(mut v, c)
 }
 
 /// The key under the pointer, over the keys or over the grid.
@@ -119,12 +136,13 @@ fn pads(r: Roll, mut v: ui.View<Msg>, h: f32, under: Option<u8>) {
         if y + c.row < TOP || y > h { continue }
         let name = daw.drums.pad(pitch)
         let hot = under == .Some(pitch)
-        if hot { fill(mut v, 0.0, y, KEYS_W, c.row, rgb(ACCENT)) }
+        if r.tape.is_down(pitch) { fill(mut v, 0.0, y, KEYS_W, c.row, rgb(COLORS[r.cur % 8])) }
+        else if hot { fill(mut v, 0.0, y, KEYS_W, c.row, rgb(ACCENT)) }
         if name.is_empty() { continue }
         if c.row >= 8.0 { fill(mut v, 0.0, y + c.row - 1.0, KEYS_W, 1.0, rgb(LINE)) }
         let mid = y + c.row * 0.5
         if mid - 5.0 < free || mid + 5.0 > h { continue }
-        words(mut v, name, 3.0, mid - 6.0, KEYS_W - 4.0, 12.0, TINY, if hot && c.row >= 8.0 { DARK } else { TEXT }, .Left)
+        words(mut v, name, 3.0, mid - 6.0, KEYS_W - 4.0, 12.0, TINY, if c.row >= 8.0 && (hot || r.tape.is_down(pitch)) { DARK } else { TEXT }, .Left)
         free = mid + 5.0
     }
 }
@@ -139,7 +157,8 @@ fn keyboard(r: Roll, mut v: ui.View<Msg>, h: f32) {
             let y = c.y_of(pitch)
             if y + c.row < TOP || y > h { continue }
             let wide = if black(pitch) { KEYS_W * 0.6 } else { KEYS_W }
-            if under == .Some(pitch) { fill(mut v, 0.0, y, wide, c.row, rgb(ACCENT)) }
+            if r.tape.is_down(pitch) { fill(mut v, 0.0, y, wide, c.row, rgb(COLORS[r.cur % 8])) }
+            else if under == .Some(pitch) { fill(mut v, 0.0, y, wide, c.row, rgb(ACCENT)) }
             else if black(pitch) { fill(mut v, 0.0, y, wide, c.row, rgb(KEY_BLACK)) }
             if pitch % 12 == 0 || pitch % 12 == 5 { fill(mut v, 0.0, y + c.row - 1.0, KEYS_W, 1.0, rgb(SILENT)) }
             // An octave always has room for its name.
@@ -157,7 +176,7 @@ fn ruler_back(mut v: ui.View<Msg>, w: f32, h: f32, keys: bool) {
 
 fn ruler(r: Roll, mut v: ui.View<Msg>, w: f32) {
     let c = r.cam
-    let keys = r.place(.Song).h > 0.0 && !r.clips_first()
+    let keys = r.place(.Song).h > 0.0 && !r.clips_first() && !r.browser.focus
     ruler_back(mut v, w, TOP, keys)
     let end = std.num.clamp(c.x_of(r.loop_from + r.loop_ticks), KEYS_W, w)
     let start = std.num.max(c.x_of(r.loop_from), KEYS_W)
@@ -210,12 +229,12 @@ fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     for s in r.seats() {
         let at = s.at
         let hot = r.free() && at.contains(px, py)
-        if s.slot is .Tab { .. } { to = std.num.min(to, at.x) } else { from = at.right() }
+        if s.slot is .Tab { .. } | .Export { to = std.num.min(to, at.x) } else { from = at.right() }
         match s.slot {
-            .File => switch(mut v, "File", at, r.menu is .Some(m) && m.what is .Files, CHOSEN, hot)
+            .File => switch(mut v, "File", at, lit_if(r.menu is .Some(m) && m.what is .Files, CHOSEN), hot)
             .Tempo => number(r, mut v, .Tempo, at, decimal(r.tempo), "bpm", hot)
             .Switch { i } => {
-                switch(mut v, if all[i].icon is .None { all[i].name } else { "" }, at, all[i].on, ACCENT, hot)
+                switch(mut v, if all[i].icon is .None { all[i].name } else { "" }, at, lit_if(all[i].on, ACCENT), hot)
                 marks.push(mark_in(at, all[i].icon, if all[i].on { DARK } else { TEXT }))
             }
             .Position => {
@@ -223,15 +242,15 @@ fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
                 words(mut v, place_text(r.head), at.x, at.y, at.w - 8.0, at.h, BIG, STRONG, .Right)
             }
             .Play => {
-                switch(mut v, "", at, r.playing, ACCENT, hot)
+                switch(mut v, "", at, lit_if(r.playing, ACCENT), hot)
                 marks.push(mark_in(at, .Play, if r.playing { DARK } else { TEXT }))
             }
             .Stop => {
-                switch(mut v, "", at, false, ACCENT, hot)
+                switch(mut v, "", at, .None, hot)
                 marks.push(mark_in(at, .Stop, TEXT))
             }
             .Record => {
-                switch(mut v, "", at, r.record, RECORD, hot)
+                switch(mut v, "", at, lit_if(r.record, RECORD), hot)
                 marks.push(mark_in(at, .Record, if r.record { DARK } else { RECORD }))
             }
             .LoopFrom => {
@@ -239,7 +258,13 @@ fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
                 number(r, mut v, .LoopFrom, at, place_text(r.loop_from), "", hot)
             }
             .Loop => number(r, mut v, .Loop, at, decimal((r.loop_ticks / BAR * 100.0).to_u32()), "bars", hot)
-            .Tab { i } => switch(mut v, tabs[i].0, at, tabs[i].2, CHOSEN, hot)
+            .Export => {
+                fill(mut v, at.x, at.y, at.w, at.h, rgb(if hot { SURFACE } else { WELL }))
+                fill(mut v, at.x, at.y, at.w * (r.exporting ?? 0).to_f32() / 1000.0, at.h, over(WELL, ACCENT, 0.35))
+                words(mut v, "Exporting ${(r.exporting ?? 0) / 10}%", at.x + 7.0, at.y, at.w - 26.0, at.h, SMALL, STRONG, .Left)
+                words(mut v, "×", at.right() - 18.0, at.y, 14.0, at.h, BIG, if hot { STRONG } else { TEXT }, .Center)
+            }
+            .Tab { i } => switch(mut v, tabs[i].0, at, lit_if(tabs[i].2, CHOSEN), hot)
         }
     }
     let n = r.selected()
@@ -251,7 +276,7 @@ fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
 fn notice_paint(r: Roll, mut v: ui.View<Msg>) {
     let p = r.place(.Bar)
     let (from, to) = (0.0f32, p.w)
-    for s in r.seats() { if s.slot is .Tab { .. } { to = std.num.min(to, s.at.x) } else { from = s.at.right() } }
+    for s in r.seats() { if s.slot is .Tab { .. } | .Export { to = std.num.min(to, s.at.x) } else { from = s.at.right() } }
     let wide = std.num.min(v.measure_text(r.says, ui.Font.aligned(BIG, ui.FACE_REGULAR, .Left)) + 18.0, p.w - 12.0)
     let fits = wide <= to - from - 16.0
     let at = if fits { ui.Rect.new(p.x + to - 8.0 - wide, p.y + 6.0, wide, 20.0) } else { ui.Rect.new(p.right() - 6.0 - wide, p.bottom() + 4.0, wide, 22.0) }
@@ -274,8 +299,8 @@ fn rack_paint(r: Roll, mut v: ui.View<Msg>, w: f32) {
         track_title(r, mut v, i, c.name.offset(x, 0.0))
         if spot is .Some(_) { words(mut v, "×", x + c.remove.x, c.remove.y, c.remove.w, c.remove.h, BIG, if spot == .Some(.Remove) { STRONG } else { TEXT }, .Center) }
         words(mut v, label(r.tracks[i].sound.path), x + 5.0, c.sound.y, c.sound.w - 10.0, c.sound.h, SMALL, if mine || spot == .Some(.Instrument) { TEXT } else { FAINT }, .Left)
-        switch(mut v, "M", c.mute.offset(x, 0.0), r.tracks[i].mute, MUTE, spot == .Some(.Mute))
-        switch(mut v, "S", c.solo.offset(x, 0.0), r.tracks[i].solo, SOLO, spot == .Some(.Solo))
+        switch(mut v, "M", c.mute.offset(x, 0.0), lit_if(r.tracks[i].mute, MUTE), spot == .Some(.Mute))
+        switch(mut v, "S", c.solo.offset(x, 0.0), lit_if(r.tracks[i].solo, SOLO), spot == .Some(.Solo))
         level_bar(r, mut v, i, c.level.offset(x, 0.0), spot == .Some(.Level))
     }
     fill(mut v, 0.0, 0.0, w, 1.0, rgb(LINE))
@@ -333,24 +358,37 @@ fn outside_paint(r: Roll, mut v: ui.View<Msg>, w: f32, y: f32, h: f32) {
     if start > KEYS_W { fill(mut v, KEYS_W, y, start - KEYS_W, h, shade) }
 }
 
+/// One part of the window, cut at its edges.
+fn part(r: Roll, mut v: ui.View<Msg>, a: Area, bg: ui.StyleId) {
+    let p = r.place(a)
+    if p.h > 0.0 { v.stack("$a", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: bg }) { mut v => area_paint(r, mut v, a, p.w, p.h) } }
+}
+
 pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     // Not `v.vp()`: that one does not repaint when the window changes size.
     let size = ui.Size { w: v.width(), h: v.height() }
     let bg = v.style(ui.Style { bg: .Some(rgb(SURFACE)), clip_children: true })
-    let above = v.style(ui.Style { overlay: true })
+    let above = v.style(ui.Style { overlay: true, blocks_input: false })
     v.stack("window", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v =>
         v.col("parts", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
-            for i in 0..AREAS.len {
-                let p = r.place(AREAS[i])
-                if p.h > 0.0 { v.stack("$i", ui.Box { w: .Fixed(p.w), h: .Fixed(p.h), style: bg }) { mut v => area_paint(r, mut v, AREAS[i], p.w, p.h) } }
+            part(r, mut v, .Bar, bg)
+            v.row("under", ui.Box { w: .Fixed(size.w), h: .Fixed(std.num.max(size.h - BAR_H, 0.0)) }) { mut v =>
+                part(r, mut v, .Browser, bg)
+                v.col("main", ui.Box { w: .Fixed(r.parts_w()), h: .Fixed(std.num.max(size.h - BAR_H, 0.0)) }) { mut v => for a in AREAS { if a != .Bar && a != .Browser { part(r, mut v, a, bg) } } }
             }
         }
+        if r.browser.carry is .Some(c) && c.moved { v.stack("carry", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: above }) { mut v => carry_paint(r, mut v, c) } }
         if r.menu is .Some(m) { v.stack("menu", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: above }) { mut v => menu_paint(r, mut v, m) } }
         else if !r.says.is_empty() { v.stack("notice", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: above }) { mut v => notice_paint(r, mut v) } }
+        if r.ask is .Some(a) { v.stack("ask", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: above }) { mut v => ask_paint(r, mut v, a) } }
     }
     if r.naming() {
         v.on_input() { move e => name_input(e) }
         name_keys(mut v)
+        if r.typing is .Some(t) && t.field == .Search {
+            v.key(ui.KeyIn.Up, ui.Mods {}, .Nudge { ticks: 0, pitch: 1 })
+            v.key(ui.KeyIn.Down, ui.Mods {}, .Nudge { ticks: 0, pitch: -1 })
+        }
         return
     }
     v.on_input() { move e => input(e) }
@@ -382,8 +420,17 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'b' }, ctrl, .Again)
     v.key(ui.KeyIn.Char { ch: 'd' }, ctrl, .Again)
     v.key(ui.KeyIn.Char { ch: 'e' }, ctrl, .Split)
+    v.key(ui.KeyIn.Char { ch: 'f' }, ctrl, .Find)
+    v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, .Browse)
     v.key(ui.KeyIn.F { n: 2 }, none, .Rename)
-    v.key(ui.KeyIn.Char { ch: 'e' }, none, .Editor)
+    // While the letters are a piano they are nothing else.
+    if !r.piano.on {
+        v.key(ui.KeyIn.Char { ch: 'e' }, none, .Editor)
+        v.key(ui.KeyIn.Char { ch: 'k' }, none, .Piano)
+    }
+    v.key(ui.KeyIn.Char { ch: 'k' }, ctrl, .Piano)
+    v.key(ui.KeyIn.Char { ch: 'r' }, none, .Record)
+    v.key(ui.KeyIn.Char { ch: 'q' }, none, .Quantise)
     v.key(ui.KeyIn.Char { ch: 's' }, ctrl, .Save)
     v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
     // With Shift, Wayland sends the capital.

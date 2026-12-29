@@ -36,7 +36,7 @@ fn grid_name(step: f32) -> str {
 
 fn song_ruler(r: Roll, mut v: ui.View<Msg>, sw: f32, w: f32, at: Place) {
     let c = r.song
-    let keys = r.place(.Notes).h > 0.0 && r.clips_first()
+    let keys = r.place(.Notes).h > 0.0 && r.clips_first() && !r.browser.focus
     ruler_back(mut v, w, SONG_TOP, keys)
     // Numbers never closer than 52 points.
     let every = if PPQ * c.per_tick >= 52.0 { PPQ } else { BAR }
@@ -273,8 +273,8 @@ fn head_paint(r: Roll, mut v: ui.View<Msg>, t: u64, y: f32, w: f32, spot: Option
     let mine = t == r.cur
     fill(mut v, 1.0, y, w - 1.0, lane - 1.0, rgb(if mine { RAISED } else { PANEL }))
     track_title(r, mut v, t, NAME_CELL.offset(0.0, y))
-    switch(mut v, "M", MUTE_CELL.offset(0.0, y), r.tracks[t].mute, MUTE, spot == .Some(.Mute))
-    switch(mut v, "S", SOLO_CELL.offset(0.0, y), r.tracks[t].solo, SOLO, spot == .Some(.Solo))
+    switch(mut v, "M", MUTE_CELL.offset(0.0, y), lit_if(r.tracks[t].mute, MUTE), spot == .Some(.Mute))
+    switch(mut v, "S", SOLO_CELL.offset(0.0, y), lit_if(r.tracks[t].solo, SOLO), spot == .Some(.Solo))
     if spot is .Some(s) { words(mut v, "×", REMOVE_CELL.x, y + REMOVE_CELL.y, REMOVE_CELL.w, REMOVE_CELL.h, BIG, if s == .Remove { STRONG } else { FAINT }, .Center) }
     if lane >= LANE_SHORT {
         let c = SOUND_CELL

@@ -1,0 +1,214 @@
+/// The song's file, with the threads' work done by hand.
+namespace daw.files
+
+linear struct Desktop { link: std.sync.Shared<daw.song.Link>, w: Wires }
+
+priv fn Desktop.new() -> Desktop { Desktop { link: std.sync.Shared.new(daw.song.Link.new()), w: Wires.new() } }
+
+priv fn Desktop.release(move d: Desktop) {
+    let Desktop { link, w } = move d
+    std.sync.Shared.release(move link)
+    Wires.release(move w)
+}
+
+struct Program { f: Files, r: daw.roll.Roll, k: daw.host.Desk, v: daw.out.Voice }
+
+priv fn Program.new(path: str) -> Program {
+    let f = Files.new(daw.vein.Doc { path: path.clone() }, daw.settings.Settings { buffer: 0 }, "/state", 7)
+    let r = daw.roll.Roll { view: .Notes, layout: .Full }
+    Program { f, k: daw.host.Desk.new(), v: daw.out.Voice.playing(.Song, 1.0, daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())), r }
+}
+
+/// Some frames, with the realtime thread between them. Returns whether the window is still open.
+priv fn Program.frames(mut p: Program, d: Desktop) -> bool needs { std.sys.Stdio } {
+    for _ in 0..8u64 {
+        if !step(mut p.f, mut p.r, mut p.k, d.link, d.w) { return false }
+        let _ = daw.win.sync(mut p.r, d.link, 1000.0, 0.007)
+        obey(mut p.v, d.link)
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn obey(mut v: daw.out.Voice, link: std.sync.Shared<daw.song.Link>) { v.obey(link) }
+
+/// Each note goes after the last one.
+priv fn Program.draw(mut p: Program) {
+    p.r.press(200.0 + p.r.tracks[0].notes.len().to_f32() * 150.0, 300.0, false)
+    p.r.finish()
+}
+
+priv fn sounding(v: daw.out.Voice) -> u64 {
+    let n: u64 = 0
+    for part in v.song.parts { for note in part.notes { if note.len > 0 { n += 1 } } }
+    n
+}
+
+/// Writes what was asked for. Returns how many songs there were.
+priv fn clerk(d: Desktop) -> u64 needs { std.sys.Fs, std.sys.Stdio } {
+    let n: u64 = 0
+    loop {
+        match move d.w.jobs.try_recv() {
+            .Ok(j) => match move j {
+                .Write { song, kind, path, drop } => {
+                    let why = write_song(song, kind, path, drop)
+                    assert why == ""
+                    let _ = d.w.news.send(.Written { kind, path, why })
+                    n += 1
+                }
+                .Remove { path } => remove(path)
+                _ => {}
+            }
+            .Err(_) => return n
+        }
+    }
+}
+
+priv fn title_of(r: daw.roll.Roll) -> str { if r.ask is .Some(a) { a.title.clone() } else { "" } }
+
+test "closing asks before losing anything, and only then" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let d = Desktop.new()
+        defer Desktop.release(move d)
+        let p = Program.new("/a.vein")
+        p.draw()
+        p.r.wish = .Some(.Quit)
+        assert p.frames(d) && title_of(p.r) == "Save the changes to a.vein?"
+        // Nothing gets past the question, and Cancel changes nothing.
+        p.r.wish = .Some(.New)
+        assert p.frames(d) && p.r.wish is .None
+        p.r.ask = .None
+        p.r.answer = .Some(2)
+        assert p.frames(d) && p.f.unsaved && clerk(d) == 0
+        // Save, and then close.
+        p.r.wish = .Some(.Quit)
+        assert p.frames(d)
+        p.r.ask = .None
+        p.r.answer = .Some(0)
+        assert p.frames(d) && clerk(d) == 1
+        assert !p.frames(d)
+        assert look("/a.vein", "").song is .Some(_)
+        // With all of it saved there is nothing to ask.
+        let q = Program.new("/a.vein")
+        q.r.wish = .Some(.Quit)
+        assert !q.frames(d)
+    } }
+}
+
+test "a song that could not be saved is not let go" {
+    provide { std.sys.Host } {
+        let d = Desktop.new()
+        defer Desktop.release(move d)
+        let p = Program.new("/a.vein")
+        p.draw()
+        p.r.wish = .Some(.Quit)
+        assert p.frames(d)
+        p.r.ask = .None
+        p.r.answer = .Some(0)
+        assert p.frames(d)
+        let _ = d.w.news.send(.Written { kind: .Song, path: "/a.vein", why: "the disk is full" })
+        assert p.frames(d) && p.f.unsaved && p.r.says == "Could not write a.vein: the disk is full"
+        p.r.wish = .Some(.Quit)
+        assert p.frames(d) && title_of(p.r) == "Save the changes to a.vein?"
+    }
+}
+
+test "a new song leaves nothing of the old one in the engine" {
+    provide { std.sys.Host } {
+        let d = Desktop.new()
+        defer Desktop.release(move d)
+        let p = Program.new("/a.vein")
+        p.r.set_tempo(9000)
+        p.r.add_track()
+        p.draw()
+        daw.roll.play(mut p.r)
+        assert p.frames(d) && sounding(p.v) == 1 && p.v.song.playing && p.v.song.tempo == 9000
+        p.r.wish = .Some(.New)
+        assert p.frames(d)
+        p.r.ask = .None
+        p.r.answer = .Some(1)
+        assert p.frames(d) && p.frames(d)
+        assert sounding(p.v) == 0 && !p.v.song.playing && p.v.song.tempo == 12000 && p.v.song.bus.level > 0.5
+        assert p.r.tracks.len() == 1 && p.r.undo.is_empty() && p.f.doc.path.is_empty() && !p.f.unsaved && p.f.box == 0
+        // And the new one plays.
+        p.draw()
+        assert p.frames(d) && sounding(p.v) == 1
+    }
+}
+
+test "the recovery copy is one file, which goes away with a save or a clean end" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let d = Desktop.new()
+        defer Desktop.release(move d)
+        let p = Program.new("")
+        for _ in 0..3u64 {
+            p.draw()
+            p.f.copied_at = 0
+            assert p.frames(d) && clerk(d) == 1 && p.frames(d)
+            assert std.sys.Fs.list("/state")?.len() == 1 && p.f.unsaved
+        }
+        // Nothing new, nothing to write.
+        p.f.copied_at = 0
+        assert p.frames(d) && clerk(d) == 0
+        assert std.sys.Fs.exists("/state/untitled-7.vein.recovered")?
+        p.f.save_to = "/b.vein"
+        assert p.frames(d) && clerk(d) == 1 && p.frames(d)
+        assert std.sys.Fs.list("/state")?.is_empty() && p.f.doc.path == "/b.vein" && p.f.settings.recent == ["/b.vein"]
+        p.draw()
+        p.f.copied_at = 0
+        assert p.frames(d) && clerk(d) == 1 && std.sys.Fs.exists("/b.vein.recovered")?
+        p.r.wish = .Some(.Quit)
+        assert p.frames(d)
+        p.r.ask = .None
+        p.r.answer = .Some(1)
+        assert !p.frames(d) && clerk(d) == 0 && !std.sys.Fs.exists("/b.vein.recovered")?
+    } }
+}
+
+test "if the desktop goes away, what was not saved is kept" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let d = Desktop.new()
+        defer Desktop.release(move d)
+        let p = Program.new("/a.vein")
+        p.f.abandon(mut p.r, d.w)
+        assert clerk(d) == 0
+        p.draw()
+        assert p.frames(d)
+        p.f.abandon(mut p.r, d.w)
+        assert clerk(d) == 1 && std.sys.Fs.exists("/a.vein.recovered")?
+    } }
+}
+
+test "names get their ending, and dialogs get no shell" {
+    assert ended("/a/b", ".vein") == "/a/b.vein" && ended("/a/B.VEIN", ".vein") == "/a/B.VEIN" && ended("/x.midi", ".mid") == "/x.midi"
+    let k = dialog("kdialog", .SaveAs, "/it's $(here)/a.vein")
+    assert k.args[2] == "--getsavefilename" && k.args[3] == "/it's $(here)/a.vein"
+    let z = dialog("zenity", .Open, "/a/")
+    assert z.args[2] == "--filename=/a/" && !z.args.contains("--save")
+    assert dialog("zenity", .Song, "/a/b.wav").args.contains("--save")
+}
+
+test "another song keeps the browser as it was, with the folder of that song" {
+    let p = Program.new("/songs/a.vein")
+    p.r.layout = .Split
+    p.r.browser = daw.roll.Browser { split: true, home: "/me", width: 300.0, added: ["/kits"] }
+    p.f.adopt(mut p.r, daw.roll.Roll {})
+    let _ = p.r.browser_ready()
+    let folders = p.r.browser.nodes[2].kids.len()
+    p.r.search("bass")
+    p.f.doc.path = "/other/b.vein"
+    p.f.adopt(mut p.r, daw.roll.Roll {})
+    let _ = p.r.browser_ready()
+    assert p.r.browser.query == "bass" && p.r.browser_w() == 300.0 && p.r.browser.song == "/other" && p.r.browser.nodes[2].kids.len() == folders
+    // What goes to another thread does not take it away.
+    let _ = snapshot(mut p.r)
+    assert p.r.browser.query == "bass"
+    p.f.settings.buffer = 128
+    p.f.take_browser(p.r)
+    assert daw.settings.read(daw.settings.write(p.f.settings)) == p.f.settings && p.f.settings.folders == ["/kits"] && p.f.settings.browser_w == 300.0
+}
+
+test "folders are chosen with the desktop's own dialog" {
+    assert dialog("kdialog", .Folder, "/me/").args.contains("--getexistingdirectory")
+    assert dialog("zenity", .Folder, "/me/").args.contains("--directory")
+}

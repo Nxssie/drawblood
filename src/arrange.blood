@@ -530,7 +530,7 @@ fn Roll.song_key(mut r: Roll, m: Msg) -> bool {
 }
 
 /// A name is being typed.
-pub fn Roll.naming(r: Roll) -> bool { r.typing is .Some(t) && t.field is .Name { .. } | .Clip { .. } }
+pub fn Roll.naming(r: Roll) -> bool { r.typing is .Some(t) && t.field is .Name { .. } | .Clip { .. } | .Search }
 
 fn Roll.rename_track(mut r: Roll, track: u64) {
     r.hold = .None
@@ -565,6 +565,7 @@ fn Roll.type_name(mut r: Roll, ch: u32) {
         for _ in text.chars() { n += 1 }
         if n < NAME_MOST { text.push(std.text.from_scalar(ch)) }
     }
+    if t.field == .Search { r.search(text) }
     r.typing = .Some(Typing { field: t.field, text })
 }
 
@@ -572,6 +573,7 @@ fn Roll.type_name(mut r: Roll, ch: u32) {
 fn Roll.take_name(mut r: Roll, field: Field, typed: str) {
     r.typing = .None
     let name = std.text.trim(typed).clone()
+    if field == .Search { return }
     if field is .Name { track } {
         if name.is_empty() || name == r.tracks[track].name { return }
         r.touch(track)
@@ -590,11 +592,6 @@ fn Roll.take_name(mut r: Roll, field: Field, typed: str) {
         if !changed { return }
     }
     r.finish()
-}
-
-/// A track's name, or what is being typed for it.
-pub fn Roll.shown_name(r: Roll, track: u64) -> str {
-    if r.typing is .Some(t) && t.field == (Field.Name { track }) { "${t.text}|" } else { r.tracks[track].name.clone() }
 }
 
 /// What the pointer should look like at a point.

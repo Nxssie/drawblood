@@ -207,8 +207,8 @@ fn strip_paint(r: Roll, mut v: ui.View<Msg>, mut out: Vec<Dial>, i: u64, h: f32,
         fill(mut v, c.x, s.fader.y - 3.0, c.w, 1.0, rgb(LINE))
     }
     level_paint(r, mut v, s, .Level { track: i }, r.meters[i], r.peaks[i], px, py)
-    switch(mut v, "M", s.mute, r.tracks[i].mute, MUTE, free && s.mute.contains(px, py))
-    switch(mut v, "S", s.solo, r.tracks[i].solo, SOLO, free && s.solo.contains(px, py))
+    switch(mut v, "M", s.mute, lit_if(r.tracks[i].mute, MUTE), free && s.mute.contains(px, py))
+    switch(mut v, "S", s.solo, lit_if(r.tracks[i].solo, SOLO), free && s.solo.contains(px, py))
 }
 
 /// The fader with its scale and its meter, and what it says under them.
@@ -279,7 +279,7 @@ fn mixer_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     let left = r.strips_w()
     let cut = v.style(ui.Style { clip_children: true })
     v.row("mixer", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        v.stack("strips", ui.Box { w: .Fixed(left), h: .Fixed(h), style: cut }) { mut v => strips_paint(r, mut v, left, h, if px < left { px } else { -1.0 }, py) }
+        v.stack("strips", ui.Box { w: .Fixed(left), h: .Fixed(h), style: cut }) { mut v => strips_paint(r, mut v, left, h, if px >= 0.0 && px < left { px } else { -1.0 }, py) }
         v.stack("master", ui.Box { w: .Fixed(w - left), h: .Fixed(h), style: cut }) { mut v => master_paint(r, mut v, w - left, h, px - left, py) }
     }
 }

@@ -1,0 +1,234 @@
+/// When the keys of the computer go up. `pkg/ui` says on Linux when one goes down but not when it
+/// goes up, so this asks the compositor for the same keyboard again, over the window's own
+/// connection and with a queue of its own. `pkg/ui` still reads the socket and never sees these events.
+namespace daw.wl
+
+pub shareable extern service Wl {
+    fn queue(display: u64) -> u64 = "wl_display_create_queue"
+    fn drop_queue(queue: u64) = "wl_event_queue_destroy"
+    fn wrap(proxy: u64) -> u64 = "wl_proxy_create_wrapper"
+    fn unwrap(proxy: u64) = "wl_proxy_wrapper_destroy"
+    fn use_queue(proxy: u64, queue: u64) = "wl_proxy_set_queue"
+    fn send(proxy: u64, op: u32, kind: u64, version: u32, flags: u32, args: u64) -> u64 = "wl_proxy_marshal_array_flags"
+    fn listen(proxy: u64, table: u64, data: u64) -> i32 = "wl_proxy_add_listener"
+    fn drop(proxy: u64) = "wl_proxy_destroy"
+    fn roundtrip(display: u64, queue: u64) -> i32 = "wl_display_roundtrip_queue"
+    fn pending(display: u64, queue: u64) -> i32 = "wl_display_dispatch_queue_pending"
+    fn shut(fd: i32) -> i32 = "close"
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, over: i32) -> i32 = "setenv"
+    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
+    fn getenv(name: std.ffi.CStr) -> u64 = "getenv"
+    @indirect fn connect(f: u64, name: u64) -> u64
+    @c_symbol("wl_display_connect") fn on_connect() -> std.ffi.CFn<fn(u64) -> u64>
+    @c_symbol("daw_wl_global") fn on_global() -> std.ffi.CFn<fn(u64, u64, u32, u64, u32) -> ()>
+    @c_symbol("daw_wl_global_gone") fn on_global_gone() -> std.ffi.CFn<fn(u64, u64, u32) -> ()>
+    @c_symbol("daw_wl_seat") fn on_seat() -> std.ffi.CFn<fn(u64, u64, u32) -> ()>
+    @c_symbol("daw_wl_keymap") fn on_keymap() -> std.ffi.CFn<fn(u64, u64, u32, i32, u32) -> ()>
+    @c_symbol("daw_wl_enter") fn on_enter() -> std.ffi.CFn<fn(u64, u64, u32, u64, u64) -> ()>
+    @c_symbol("daw_wl_leave") fn on_leave() -> std.ffi.CFn<fn(u64, u64, u32, u64) -> ()>
+    @c_symbol("daw_wl_key") fn on_key() -> std.ffi.CFn<fn(u64, u64, u32, u32, u32, u32) -> ()>
+    @c_symbol("daw_wl_mods") fn on_mods() -> std.ffi.CFn<fn(u64, u64, u32, u32, u32, u32, u32) -> ()>
+}
+
+// Where each thing is in our block, which the callbacks get.
+const COUNT: u64 = 0
+/// The seat's global name, or 0.
+const SEAT: u64 = 8
+const CAPS: u64 = 16
+const MODS: u64 = 24
+const DISPLAY: u64 = 32
+const REGISTRY_TABLE: u64 = 64
+const SEAT_TABLE: u64 = 96
+const KEY_TABLE: u64 = 128
+const ARGS: u64 = 192
+const LIST: u64 = 256
+const MOST: u64 = 96
+const SIZE: u64 = 1024
+
+const HAS_KEYBOARD: u32 = 2
+/// Ctrl, Alt and Super, as every usual keymap numbers them.
+const CHORD: u32 = 76
+/// In place of a key: the window lost the keyboard.
+pub const LOST: u32 = 0
+
+fn word(at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).read() }
+fn int(at: u64) -> u32 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(at).read() }
+fn put(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+
+/// Adds a key to the list. When it is full it says the keyboard was lost, which lets go of everything.
+fn note(mem: u64, code: u32, down: bool, ms: u32) needs { std.Unsafe } {
+    let n = word(mem + COUNT)
+    let full = n + 1 >= MOST
+    if n >= MOST { return }
+    put(mem + LIST + n * 8, (if full { LOST } else { code }).to_u64() | (if down && !full { 1u64 << 31 } else { 0 }) | ms.to_u64() << 32)
+    put(mem + COUNT, n + 1)
+}
+
+@c_fn("daw_wl_global")
+fn on_global(mem: u64, _registry: u64, name: u32, kind: u64, _version: u32) {
+    provide { std.Unsafe } {
+        let want = "wl_seat"
+        for i in 0..want.len() { if std.ffi.MutPtr.from_raw<u8>(kind + i).read() != want.byte(i) { return } }
+        if std.ffi.MutPtr.from_raw<u8>(kind + want.len()).read() == 0 && word(mem + SEAT) == 0 { put(mem + SEAT, name.to_u64()) }
+    }
+}
+
+@c_fn("daw_wl_global_gone")
+fn on_global_gone(_mem: u64, _registry: u64, _name: u32) {}
+
+@c_fn("daw_wl_seat")
+fn on_seat(mem: u64, _seat: u64, caps: u32) { provide { std.Unsafe } { put(mem + CAPS, caps.to_u64()) } }
+
+@c_fn("daw_wl_keymap")
+fn on_keymap(_mem: u64, _keys: u64, _format: u32, fd: i32, _size: u32) { provide { std.Unsafe } { provide { Wl } { let _ = Wl.shut(fd) } } }
+
+@c_fn("daw_wl_enter")
+fn on_enter(_mem: u64, _keys: u64, _serial: u32, _surface: u64, _down: u64) {}
+
+@c_fn("daw_wl_leave")
+fn on_leave(mem: u64, _keys: u64, _serial: u32, _surface: u64) { provide { std.Unsafe } { note(mem, LOST, false, 0) } }
+
+@c_fn("daw_wl_key")
+fn on_key(mem: u64, _keys: u64, _serial: u32, ms: u32, code: u32, state: u32) {
+    provide { std.Unsafe } {
+        // A key down with Ctrl is a command. One going up always counts.
+        if state != 0 && word(mem + MODS).to_u32() & CHORD != 0 { return }
+        note(mem, code, state != 0, ms)
+    }
+}
+
+@c_fn("daw_wl_mods")
+fn on_mods(mem: u64, _keys: u64, _serial: u32, down: u32, _latched: u32, _locked: u32, _group: u32) { provide { std.Unsafe } { put(mem + MODS, down.to_u64()) } }
+
+/// Our own ear on the window's keyboard.
+@derive(Copy)
+pub struct Ear { priv mem: u64, priv display: u64, priv queue: u64, priv registry: u64, priv seat: u64, priv keys: u64 = 0 }
+
+/// `RTLD_NEXT`: the one that would have been found without ours.
+const NEXT: u64 = std.u64.MAX
+
+/// Stands in for Wayland's own function in this program, to know the connection `pkg/ui` opens:
+/// it does not tell. It gets nothing of ours, so an environment variable says where to leave it.
+@c_fn("wl_display_connect")
+fn on_connect(name: u64) -> u64 {
+    provide { std.Unsafe } { provide { daw.vst3.Sys, Wl } { connect(name) } }
+}
+
+fn connect(name: u64) -> u64 needs { Wl, daw.vst3.Sys, std.Unsafe } {
+    let own = daw.vst3.Sys.dlsym(NEXT, c"wl_display_connect")
+    if own == 0 { return 0 }
+    let display = Wl.connect(own, name)
+    let text = Wl.getenv(c"DRAWBLOOD_KEYS")
+    if text == 0 { return display }
+    let mem: u64 = 0
+    for i in 0..20u64 {
+        let c = std.ffi.MutPtr.from_raw<u8>(text + i).read()
+        if c < '0' || c > '9' { break }
+        mem = mem * 10 + (c - '0').to_u64()
+    }
+    if mem != 0 && word(mem + DISPLAY) == 0 { put(mem + DISPLAY, display) }
+    display
+}
+
+/// Before the window opens, and before any thread starts: the environment is everyone's.
+pub fn prepare() -> u64 needs { Wl, daw.vst3.Sys } {
+    let _ = Wl.on_connect()
+    let mem = daw.vst3.Sys.calloc(1, SIZE)
+    provide { std.mem.Arena } {
+        let text = try { std.ffi.CStr.from_str("$mem")? } catch { std.Malformed { .. } => return 0 }
+        let _ = Wl.setenv(c"DRAWBLOOD_KEYS", text, 1)
+    }
+    mem
+}
+
+/// Once the window is open. `mem` is from `prepare`.
+pub fn Ear.open(mem: u64) -> Option<Ear> needs { Wl, daw.vst3.Sys, std.Unsafe } {
+    let _ = Wl.unsetenv(c"DRAWBLOOD_KEYS")
+    // On X11 there is none.
+    if mem == 0 || word(mem + DISPLAY) == 0 { return .None }
+    let display = word(mem + DISPLAY)
+    let queue = Wl.queue(display)
+    let own = Wl.wrap(display)
+    if queue == 0 || own == 0 { return .None }
+    Wl.use_queue(own, queue)
+    put(mem + REGISTRY_TABLE, Wl.on_global().raw())
+    put(mem + REGISTRY_TABLE + 8, Wl.on_global_gone().raw())
+    put(mem + SEAT_TABLE, Wl.on_seat().raw())
+    // `get_registry`
+    let registry = Wl.send(own, 1, daw.vst3.Sys.dlsym(0, c"wl_registry_interface"), 1, 0, mem + ARGS)
+    Wl.unwrap(own)
+    let e = Ear { mem, display, queue, registry, seat: 0 }
+    if registry == 0 { return .None }
+    let _ = Wl.listen(registry, mem + REGISTRY_TABLE, mem)
+    let _ = Wl.roundtrip(display, queue)
+    if word(mem + SEAT) != 0 {
+        let kind = daw.vst3.Sys.dlsym(0, c"wl_seat_interface")
+        put(mem + ARGS, word(mem + SEAT))
+        // The name is the first thing in the interface.
+        put(mem + ARGS + 8, word(kind))
+        put(mem + ARGS + 16, 1)
+        put(mem + ARGS + 24, 0)
+        // `bind`
+        e.seat = Wl.send(registry, 0, kind, 1, 0, mem + ARGS)
+    }
+    if e.seat == 0 {
+        e.close()
+        return .None
+    }
+    let _ = Wl.listen(e.seat, mem + SEAT_TABLE, mem)
+    let _ = Wl.roundtrip(display, queue)
+    e.follow()
+    .Some(e)
+}
+
+/// Takes the seat's keyboard when it has one, and leaves it when it no longer does.
+fn Ear.follow(mut e: Ear) needs { Wl, daw.vst3.Sys, std.Unsafe } {
+    let has = word(e.mem + CAPS).to_u32() & HAS_KEYBOARD != 0
+    if has && e.keys == 0 {
+        put(e.mem + ARGS, 0)
+        // `get_keyboard`
+        e.keys = Wl.send(e.seat, 1, daw.vst3.Sys.dlsym(0, c"wl_keyboard_interface"), 1, 0, e.mem + ARGS)
+        if e.keys == 0 { return }
+        let table: [u64; 6] = [Wl.on_keymap().raw(), Wl.on_enter().raw(), Wl.on_leave().raw(), Wl.on_key().raw(), Wl.on_mods().raw(), 0]
+        for i in 0..6u64 { put(e.mem + KEY_TABLE + i * 8, table[i]) }
+        let _ = Wl.listen(e.keys, e.mem + KEY_TABLE, e.mem)
+    } else if !has && e.keys != 0 {
+        Wl.drop(e.keys)
+        e.keys = 0
+        note(e.mem, LOST, false, 0)
+    }
+}
+
+/// A key and when it moved, by `std.perf.now_ns()`. `LOST` is all of them going up.
+@derive(Copy, Eq, Show)
+pub struct Key { code: u32, down: bool, at: u64 }
+
+/// The time of an event `ms` milliseconds old, by a clock that turns every 49 days. If it is not
+/// the clock we know, it is `now`.
+fn moment(ms: u32, now: u64) -> u64 {
+    let ago = (now / 1_000_000 + 0x1_0000_0000 - ms.to_u64()) % 0x1_0000_0000
+    if ago < 1000 { now - ago * 1_000_000 } else { now }
+}
+
+/// What the keyboard did since the last time. Never waits.
+pub fn Ear.take(mut e: Ear) -> Vec<Key> needs { Wl, daw.vst3.Sys, std.Unsafe } {
+    let out: Vec<Key> = []
+    let _ = Wl.pending(e.display, e.queue)
+    e.follow()
+    let now = std.perf.now_ns()
+    for i in 0..word(e.mem + COUNT) {
+        let k = word(e.mem + LIST + i * 8)
+        let ms = (k >> 32).to_u32()
+        out.push(Key { code: (k & 0x7fff_ffff).to_u32(), down: k >> 31 & 1 == 1, at: if ms == 0 { now } else { moment(ms, now) } })
+    }
+    put(e.mem + COUNT, 0)
+    out
+}
+
+/// Before the window closes: the connection is the window's. The block stays until the program ends.
+pub fn Ear.close(e: Ear) needs { Wl } {
+    if e.keys != 0 { Wl.drop(e.keys) }
+    if e.seat != 0 { Wl.drop(e.seat) }
+    Wl.drop(e.registry)
+    Wl.drop_queue(e.queue)
+}

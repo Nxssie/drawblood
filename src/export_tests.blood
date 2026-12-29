@@ -1,0 +1,90 @@
+/// WAV files, without plugins.
+namespace daw.export
+
+/// One note on our synth that ends at `end`, and one that nobody hears much later.
+priv fn small(end: u32) -> daw.roll.Roll {
+    let r = daw.roll.Roll {}
+    r.tracks[0].notes.push(daw.song.Note { start: end - 480, len: 480, pitch: 60, vel: 100 })
+    r.add_track()
+    r.tracks[1].notes.push(daw.song.Note { start: 96000, len: 960, pitch: 60, vel: 100 })
+    r.tracks[1].mute = true
+    r
+}
+
+priv fn frames_in(wav: Vec<u8>) -> u64 { (wav.len() - HEADER) / FRAME }
+
+priv fn word(b: Vec<u8>, at: u64) -> u64 { b[at].to_u64() | b[at + 1].to_u64() << 8 | b[at + 2].to_u64() << 16 | b[at + 3].to_u64() << 24 }
+
+/// Renders `r` and gives back the file.
+priv fn made(r: daw.roll.Roll, dir: str, whole: bool) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, daw.vst3.Sys, daw.crew.Sys } fails { Error, std.sys.IoError } {
+    let asks = std.sync.Channel.unbounded<daw.host.Ask>()
+    defer std.sync.Channel.release(move asks)
+    let loans = std.sync.Channel.unbounded<daw.host.Loan>()
+    defer std.sync.Channel.release(move loans)
+    let missing = ""
+    let n = render(r, "$dir/out.wav", whole, asks, loans, 2, mut missing) { _ => true }? ?? 0
+    let wav = std.sys.Fs.read("$dir/out.wav")?
+    assert n == frames_in(wav) && missing.is_empty()
+    assert std.sys.Fs.list(dir)?.len() == 1
+    wav
+}
+
+test "an export is as long as its song and fades away, and twice is the same" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.crew.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let r = small(1920)
+        let a = made(r, t.path(), true)?
+        assert a == made(r, t.path(), true)?
+        let body = daw.song.frames_of(1920, r.tempo.to_u64())
+        let n = frames_in(a)
+        assert n > body && n < body + TAIL
+        assert word(a, 40) == n * FRAME && word(a, 4) == a.len() - 8 && word(a, 24) == 48000 && a[34] == 24
+        let loudest: u64 = 0
+        for i in 0..n * 2 { loudest = std.num.max(loudest, std.num.min(a[HEADER + i * 3 + 2].to_u64(), 255 - a[HEADER + i * 3 + 2].to_u64())) }
+        assert loudest > 3
+    } }
+}
+
+test "the loop is exported exactly, from where it starts" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.crew.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let r = small(5760)
+        r.loop_from = 4800.0
+        r.loop_ticks = 1920.0
+        let a = made(r, t.path(), false)?
+        assert frames_in(a) == 48000
+    } }
+}
+
+test "an export that is stopped, or has nothing to say, leaves no file" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.crew.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let asks = std.sync.Channel.unbounded<daw.host.Ask>()
+        defer std.sync.Channel.release(move asks)
+        let loans = std.sync.Channel.unbounded<daw.host.Loan>()
+        defer std.sync.Channel.release(move loans)
+        let missing = ""
+        assert render(small(19200), "${t.path()}/a.wav", true, asks, loans, 2, mut missing) { _ => false }? is .None
+        let why = try {
+            let _ = render(daw.roll.Roll {}, "${t.path()}/a.wav", true, asks, loans, 2, mut missing) { _ => true }?
+            ""
+        } catch { Error { why } => why }
+        assert why == "there is nothing to hear in this song"
+        assert std.sys.Fs.list(t.path())?.is_empty()
+    } }
+}
+
+test "silence is noise of one step at most" {
+    let d = Dither {}
+    let sum: i64 = 0
+    for _ in 0..10000u64 {
+        let x = d.round(0.0)
+        assert x >= -1 && x <= 1
+        sum += x.to_i64()
+    }
+    assert sum > -300 && sum < 300
+    assert d.round(2.0) == 8388607 && d.round(-2.0) == -8388608
+}

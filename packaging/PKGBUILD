@@ -1,0 +1,22 @@
+# Builds the tree it is in, be it a checkout or a release's tarball: `cd packaging && makepkg -si`.
+# Blood has no package: `blood` 0.0.25 has to be in the PATH (see README.md).
+pkgname=drawblood
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A small studio to write music on a piano roll'
+arch=('x86_64')
+url='https://github.com/Nxssie/drawblood'
+# wgpu-native is in the AUR.
+depends=('fontconfig' 'freetype2' 'glibc' 'harfbuzz' 'libpipewire' 'libx11' 'libxcb' 'libxkbcommon' 'wayland' 'wgpu-native')
+makedepends=('clang')
+optdepends=('kdialog: to choose files on KDE'
+            'zenity: to choose files elsewhere')
+
+build() {
+    cd "$startdir/.."
+    blood build -o build/drawblood
+}
+
+package() {
+    DESTDIR="$pkgdir" PREFIX=/usr "$startdir/install.sh"
+}

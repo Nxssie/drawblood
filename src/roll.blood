@@ -140,6 +140,10 @@ pub struct Roll {
     click: bool = false
     /// Keys played while the song plays become notes.
     record: bool = false
+    /// What is being recorded: `src/record.blood`.
+    tape: Tape = Tape {}
+    /// The computer keyboard as a piano: `src/piano.blood`.
+    piano: Piano = Piano {}
     /// How loud each track is, and last the master: 1 is as loud as it goes.
     meters: [f32; 17] = [0.0f32; 17]
     /// The loudest each was lately, and how many seconds that stays.
@@ -157,6 +161,13 @@ pub struct Roll {
     /// The part of the window that has the mouse.
     held: Option<Area> = .None
     wish: Option<Wish> = .None
+    /// A question over the window, and which button answered the last one.
+    ask: Option<Ask> = .None
+    answer: Option<u64> = .None
+    /// Songs opened lately: paths.
+    recent: Vec<str> = []
+    /// How much of the WAV file being written is done, in thousandths.
+    exporting: Option<u32> = .None
     /// The tick being heard.
     head: f32 = 0.0
     /// Commands the realtime thread has not been given yet.
@@ -218,6 +229,9 @@ pub struct Roll {
     looks: Vec<Look> = []
     /// Clips and not notes get the keys, because that was the last part clicked.
     on_song: bool = true
+    browser: Browser = Browser {}
+    /// Instruments chosen that are still being loaded.
+    coming: Vec<Coming> = []
 }
 
 pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.place(.Notes).h - TOP, 1.0) }
@@ -378,7 +392,15 @@ pub enum Msg {
     Quit
     Click
     Record
+    /// Moves the notes to the nearest sixteenth.
+    Quantise
+    /// Turns the computer keyboard into a piano, or back.
+    Piano
     Do { wish: Wish }
+    /// Shows the browser or hides it.
+    Browse
+    /// Goes to its search.
+    Find
 }
 
 /// Turns a mouse event over the window into a message.
@@ -398,10 +420,13 @@ fn input(e: ui.InputEvent) -> ui.Reply<Msg> {
 /// Starts or stops the loop.
 pub fn play(mut r: Roll) {
     r.playing = !r.playing
+    // Stopping also ends the recording.
+    if !r.playing { r.record = false }
     r.outbox.push(if r.playing { .Play } else { .Stop })
 }
 
 fn Roll.seek(mut r: Roll, tick: f32) {
+    r.tape.takes = []
     r.head = std.num.clamp(tick, 0.0, r.loop_from + r.loop_ticks - 1.0)
     r.outbox.push(.Seek { tick: r.head.to_u32() })
 }
@@ -427,27 +452,40 @@ fn Roll.down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) -> Option<
         if !right { if r.line_at(m, x, y) is .Some(i) { return r.menu_pick(m.what, i) } }
         return .None
     }
-    let a = r.area_at(y)
+    let a = r.area_at(x, y)
     let p = r.place(a)
     if a == .Bar && !right { if r.bar_msg(x - p.x, y - p.y) is .Some(m) { return .Some(m) } }
     r.held = .Some(a)
+    if a != .Bar { r.browser.focus = a == .Browser }
     if a == .Song { r.on_song = true } else if a == .Notes || a == .Velocity { r.on_song = false }
     r.area_down(a, x - p.x, y - p.y, mods, right)
     .None
 }
 
+/// The button went up, or the mouse has to stop what it was doing.
+fn Roll.let_loose(mut r: Roll) {
+    r.grab = .None
+    if r.held is .Some(a) { r.area_up(a) }
+    r.held = .None
+    r.finish()
+}
+
 pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if r.song_key(msg) { return }
+    if r.ask is .Some(_) {
+        r.ask_hear(msg)
+        return
+    }
+    if r.browser_key(msg) || r.song_key(msg) { return }
     match msg {
         .Wheel { x, y, dx, dy, mods } => {
             if r.menu is .Some(m) { r.menu_wheel(m, dy) } else {
-                let a = r.area_at(y)
+                let a = r.area_at(x, y)
                 let p = r.place(a)
                 r.area_wheel(a, x - p.x, y - p.y, dx, dy, mods)
             }
         }
-        .Grab { x, y } => if r.held is .None && (r.area_at(y) == .Notes || r.area_at(y) == .Song) {
-            r.on_song = r.area_at(y) == .Song
+        .Grab { x, y } => if r.held is .None && (r.area_at(x, y) == .Notes || r.area_at(x, y) == .Song) {
+            r.on_song = r.area_at(x, y) == .Song
             r.grab = .Some((x, y))
         }
         .Press { x, y, mods, clicks } => {
@@ -466,15 +504,10 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let p = r.place(a)
                 r.area_move(a, x - p.x, y - p.y, mods)
             }
-            let over = r.held ?? r.area_at(y)
-            r.cursor = if r.menu is .Some(_) { .Default } else if over == .Notes { r.cursor_at(x - r.place(.Notes).x, y - r.place(.Notes).y) } else if over == .Song { r.song_cursor(x - r.place(.Song).x, y - r.place(.Song).y) } else if over == .Split { .ResizeNS } else { .Default }
+            let under = r.held ?? r.area_at(x, y)
+            r.cursor = if r.menu is .Some(_) { .Default } else if under == .Notes { r.cursor_at(x - r.place(.Notes).x, y - r.place(.Notes).y) } else if under == .Song { r.song_cursor(x - r.place(.Song).x, y - r.place(.Song).y) } else if under == .Split { .ResizeNS } else if under == .Browser { r.browser_cursor(x, y - r.place(.Browser).y) } else { .Default }
         }
-        .Release => {
-            r.grab = .None
-            if r.held is .Some(a) { r.area_up(a) }
-            r.held = .None
-            r.finish()
-        }
+        .Release => r.let_loose()
         .Type { ch } => r.type_in(ch)
         .Enter => r.commit()
         .Delete => if r.typing is .Some(_) { r.type_in(8) } else { r.delete_selected() }
@@ -511,13 +544,18 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             r.layout = if r.layout == .Full { .Split } else { .Full }
             r.view = if r.layout == .Full { .Notes } else { .Song }
             r.detail = if r.layout == .Full { .Closed } else { .Notes }
+            r.lost = true
         }
-        .Quit => cmds.quit()
+        .Quit => r.wish = .Some(.Quit)
         .Click => {
             r.click = !r.click
             r.outbox.push(.Click { on: r.click })
         }
-        .Record => r.record = !r.record
+        .Browse => r.show_browser(r.browser_w() == 0.0)
+        .Find => r.find()
+        .Record => r.toggle_record()
+        .Quantise => r.quantise()
+        .Piano => r.toggle_piano()
         .Do { wish } => r.wish = .Some(wish)
     }
 }

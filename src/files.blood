@@ -1,0 +1,799 @@
+/// Everything around the song's file: opening, saving, the recovery copy and the dialogs. The
+/// window never waits for a disk or for the user: it leaves a `Job` or a `Pick` to a thread and
+/// finds the answer, a `News`, some frames later. `Files` is the window's side of it.
+namespace daw.files
+
+/// What a file is chosen for.
+@derive(Copy, Eq, Show)
+pub enum Want { Open, SaveAs, Song, Loop, MidiIn, MidiOut, Sample { track: u64 }, Folder }
+
+pub enum Pick {
+    /// Opens the desktop's dialog at `start`, a file or a folder.
+    Show { want: Want, start: str }
+    /// Closes it.
+    Cancel
+    Quit
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Song
+    /// The recovery copy.
+    Spare
+    Midi
+}
+
+pub enum Job {
+    /// Writes a song and then removes `drop`, if that is not empty.
+    Write { song: daw.roll.Roll, kind: Kind, path: str, drop: str }
+    /// Reads one. `mine` is the recovery copy of this session, which is not news to anyone. A
+    /// `Spare` is first moved there, if that is not empty.
+    Read { kind: Kind, path: str, mine: str }
+    Remove { path: str }
+    Settings { path: str, text: str }
+    /// Lists a folder for line `node` of the browser.
+    Folder { node: u64, path: str }
+    Quit
+}
+
+pub enum News {
+    /// An empty `path` if nothing was chosen. `clash` if there is a file there and the dialog did
+    /// not know, because the ending was put later.
+    Chosen { want: Want, path: str, clash: bool, why: str }
+    /// An empty `why` if all went well, here and below.
+    Written { kind: Kind, path: str, why: str }
+    Read { kind: Kind, path: str, found: Found }
+    Folder { node: u64, path: str, listing: daw.roll.Listing }
+    Rendering { part: u32 }
+    Rendered { path: str, why: str, missing: str }
+}
+
+/// What there was in a song's place.
+pub struct Found {
+    song: Option<daw.roll.Roll> = .None
+    /// There is no such file.
+    absent: bool = false
+    why: str = ""
+    /// Its recovery copy, if that is newer, and how long ago it was written.
+    spare: str = ""
+    age: str = ""
+}
+
+/// The threads and what goes between them.
+pub linear struct Wires {
+    asks: std.sync.Channel<daw.host.Ask>
+    told: std.sync.Channel<daw.host.Told>
+    loans: std.sync.Channel<daw.host.Loan>
+    orders: std.sync.Channel<daw.export.Order>
+    jobs: std.sync.Channel<Job>
+    picks: std.sync.Channel<Pick>
+    news: std.sync.Channel<News>
+}
+
+pub fn Wires.new() -> Wires {
+    Wires {
+        asks: std.sync.Channel.unbounded<daw.host.Ask>(), told: std.sync.Channel.unbounded<daw.host.Told>(), loans: std.sync.Channel.unbounded<daw.host.Loan>()
+        orders: std.sync.Channel.unbounded<daw.export.Order>(), jobs: std.sync.Channel.unbounded<Job>(), picks: std.sync.Channel.unbounded<Pick>(), news: std.sync.Channel.unbounded<News>()
+    }
+}
+
+pub fn Wires.release(move w: Wires) {
+    let Wires { asks, told, loans, orders, jobs, picks, news } = move w
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move told)
+    std.sync.Channel.release(move loans)
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move picks)
+    std.sync.Channel.release(move news)
+}
+
+// The threads.
+
+fn why_of(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "there is no such file or folder"
+        .Denied | .NotPermitted => "it is not allowed"
+        .IsDir => "it is a folder"
+        k => "${k}"
+    }
+}
+
+fn read_song(path: str) -> Result<daw.roll.Roll, str> needs { std.sys.Fs } {
+    try { .Ok(daw.vein.read(std.sys.Fs.read_text(path)?)?) } catch {
+        daw.vein.Bad { line, why } => .Err("line $line: $why")
+        std.Malformed { .. } => .Err("it is not text")
+        std.sys.IoError { path: at, kind } => .Err(why_of(std.sys.IoError { path: at, kind }))
+    }
+}
+
+/// When a file was last written, in nanoseconds, or -1 if there is none.
+fn written(path: str) -> i64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => -1 } }
+
+fn ago(ns: i64) -> str {
+    let m = std.num.max(ns, 0) / 60_000_000_000
+    if m < 1 { "less than a minute ago" } else if m == 1 { "a minute ago" } else if m < 120 { "$m minutes ago" } else if m < 2880 { "${m / 60} hours ago" } else { "${m / 1440} days ago" }
+}
+
+/// Reads the song at `path`, and looks for changes that a session which ended badly left beside it.
+pub fn look(path: str, mine: str) -> Found needs { std.sys.Fs, std.sys.Clock } {
+    let f = Found { absent: written(path) < 0 }
+    if !f.absent {
+        match move read_song(path) {
+            .Ok(r) => f.song = .Some(r)
+            .Err(why) => f.why = why
+        }
+    }
+    let doc = daw.vein.Doc.named(path)
+    let spare = doc.spare("", 0)
+    let at = written(spare)
+    if !doc.copied && spare != mine && at > written(path) {
+        f.spare = spare
+        f.age = ago(std.sys.Clock.wall().ns - at)
+    }
+    f
+}
+
+/// Whether the program `pid` is one of ours.
+fn alive(pid: u32) -> bool needs { std.sys.Fs } {
+    try { std.text.starts_with(std.sys.Fs.read_text("/proc/$pid/comm")?, "drawblood") } catch {
+        std.sys.IoError { .. } => false
+        std.Malformed { .. } => false
+    }
+}
+
+/// The copy of a song without a name that a program which is no longer running left in `home`:
+/// the newest, and how long ago.
+pub fn orphan(home: str) -> Option<(str, str)> needs { std.sys.Fs, std.sys.Clock } {
+    let all = try { std.sys.Fs.list(home)? } catch { std.sys.IoError { .. } => return .None }
+    let (best, at) = ("", -1i64)
+    for f in all {
+        let .Some(pid) = daw.vein.owner(f.name) else { continue }
+        let t = written("$home/${f.name}")
+        if t > at && !alive(pid) {
+            best = "$home/${f.name}"
+            at = t
+        }
+    }
+    if best.is_empty() { .None } else { .Some((best, ago(std.sys.Clock.wall().ns - at))) }
+}
+
+fn write_song(song: daw.roll.Roll, kind: Kind, path: str, drop: str) -> str needs { std.sys.Fs } {
+    try {
+        let dir = daw.vein.folder(path)
+        // Ours may not be there yet. The user's always is.
+        if kind == .Spare && !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+        if kind == .Midi { std.sys.Fs.write_durable(path, daw.smf.write(song), .Stable)? }
+        else { std.sys.Fs.write_durable(path, std.bytes.of_str(daw.vein.write(song)), .Stable)? }
+        if !drop.is_empty() && std.sys.Fs.exists(drop)? { std.sys.Fs.remove(drop)? }
+        ""
+    } catch { e => why_of(e) }
+}
+
+fn read_midi(path: str) -> Found needs { std.sys.Fs } {
+    try { Found { song: .Some(daw.smf.read(std.sys.Fs.read(path)?)?) } } catch {
+        daw.smf.Bad { why } => Found { why }
+        std.sys.IoError { path: at, kind } => Found { why: why_of(std.sys.IoError { path: at, kind }) }
+    }
+}
+
+/// The thread that reads and writes, one thing after another, until it is asked to quit.
+pub fn run(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => .Quit }
+        match move job {
+            .Write { song, kind, path, drop } => {
+                let why = write_song(song, kind, path, drop)
+                let _ = news.send(.Written { kind, path, why })
+            }
+            .Read { kind, path, mine } => {
+                let at = path
+                if kind == .Spare && !mine.is_empty() && (try std.sys.Fs.rename(at, mine)).is_ok() { at = mine.clone() }
+                let found = if kind == .Midi { read_midi(at) } else { look(at, mine) }
+                let _ = news.send(.Read { kind, path: at, found })
+            }
+            .Remove { path } => remove(path)
+            .Settings { path, text } => keep(path, text)
+            .Folder { node, path } => {
+                let listing = daw.roll.read_folder(path)
+                let _ = news.send(.Folder { node, path, listing })
+            }
+            .Quit => break
+        }
+    }
+}
+
+/// Without its folder or its file, the program works all the same: only the terminal hears of it.
+fn keep(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(daw.vein.folder(path))?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+    } catch { std.sys.IoError { path: at, kind } => std.sys.Stdio.eprintln("could not write the settings: ${why_of(std.sys.IoError { path: at, kind })}") }
+}
+
+/// Removes a file, if it is there.
+pub fn remove(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? } } catch {
+        std.sys.IoError { path: at, kind } => std.sys.Stdio.eprintln("could not remove $path: ${why_of(std.sys.IoError { path: at, kind })}")
+    }
+}
+
+// The dialogs.
+
+/// The ending files chosen for `w` have, what they are called, and the title of the dialog.
+fn about(w: Want) -> (str, str, str) {
+    match w {
+        .Open => (".vein", "drawblood songs", "Open a song")
+        .SaveAs => (".vein", "drawblood songs", "Save the song")
+        .Song => (".wav", "WAV files", "Export the song")
+        .Loop => (".wav", "WAV files", "Export the loop")
+        .MidiIn => (".mid", "MIDI files", "Import a MIDI file")
+        .MidiOut => (".mid", "MIDI files", "Export a MIDI file")
+        .Sample { .. } => (".wav", "WAV files", "Choose a WAV file")
+        .Folder => ("", "", "Add a folder of samples")
+    }
+}
+
+fn writes(w: Want) -> bool { w == .SaveAs || w == .Song || w == .Loop || w == .MidiOut }
+
+/// How each desktop's program is asked. No shell ever sees the names.
+pub fn dialog(tool: str, w: Want, start: str) -> std.sys.Command {
+    let (end, name, title) = about(w)
+    let c = std.sys.command(tool)
+    if w == .Folder {
+        c.args = if tool == "kdialog" { ["--title", title, "--getexistingdirectory", start.clone()] } else { ["--file-selection", "--directory", "--title=$title", "--filename=$start"] }
+        return c
+    }
+    let globs = "*$end *${std.text.ascii_upper_str(end)}"
+    if end == ".mid" { globs.push(" *.midi") }
+    c.args = if tool == "kdialog" { ["--title", title, if writes(w) { "--getsavefilename" } else { "--getopenfilename" }, start.clone(), "$name ($globs)"] }
+        else { ["--file-selection", "--title=$title", "--filename=$start", "--file-filter=$name | $globs"] }
+    if tool != "kdialog" && writes(w) { c.args.push("--save") }
+    c
+}
+
+/// Shows a dialog and waits, but not if the window changes its mind. Nothing if there is no such
+/// program.
+fn show(tool: str, w: Want, start: str, picks: std.sync.Channel<Pick>, mut quit: bool) -> Option<str> needs { std.sys.Process } {
+    let o = std.sys.SpawnOptions.piped()
+    o.stdin = .Null
+    o.stderr = .Null
+    let child = try { std.sys.spawn_io(dialog(tool, w, start), o)? } catch { std.sys.IoError { .. } => return .None }
+    loop {
+        let over = try { child.wait_within(50_000_000)? is .Some(_) } catch { std.sys.IoError { .. } => true }
+        if over { break }
+        let word = picks.try_recv()
+        if word is .Ok(p) {
+            // One at a time: another `Show` is not sent while this one is open.
+            quit = p is .Quit
+            std.sys.IoChild.abort(move child)
+            return .Some("")
+        }
+    }
+    let out = try { std.sys.IoChild.close(move child)? } catch { std.sys.IoError { .. } => return .Some("") }
+    if out.status != std.sys.Exit.Code(0) { return .Some("") }
+    // Only the end of the line goes: a name may have spaces around it.
+    let path = out.stdout
+    while std.text.ends_with(path, "\n") { path = path[0..path.len() - 1].clone() }
+    .Some(path)
+}
+
+/// The dialogs' thread, until it is asked to quit. On KDE its own program goes first.
+pub fn dialogs(picks: std.sync.Channel<Pick>, news: std.sync.Channel<News>, kde: bool) needs { std.sys.Process, std.sys.Fs } {
+    let tools: [str; 2] = if kde { ["kdialog", "zenity"] } else { ["zenity", "kdialog"] }
+    let quit = false
+    while !quit {
+        let next = picks.recv() catch { std.sync.ChannelClosed { .. } => .Quit }
+        match move next {
+            .Show { want, start } => {
+                let got = show(tools[0], want, start, picks, mut quit)
+                if got is .None { got = show(tools[1], want, start, picks, mut quit) }
+                let why = if got is .None { "Choosing a file needs kdialog or zenity, and neither is installed" } else { "" }
+                let path = got ?? ""
+                let clash = false
+                if !path.is_empty() && writes(want) {
+                    let whole = ended(path, about(want).0)
+                    clash = whole != path && (std.sys.Fs.exists(whole) catch { std.sys.IoError { .. } => false })
+                    path = whole
+                }
+                let _ = news.send(.Chosen { want, path, clash, why })
+            }
+            .Cancel => {}
+            .Quit => quit = true
+        }
+    }
+}
+
+/// `path` with the ending `end`, if it had not one like it.
+fn ended(path: str, end: str) -> str {
+    let low = std.text.ascii_lower_str(path)
+    if std.text.ends_with(low, end) || end == ".mid" && std.text.ends_with(low, ".midi") { path.clone() } else { "$path$end" }
+}
+
+// The window's side.
+
+/// What waits until the song that is open can be let go.
+enum Next { Quit, New, Open { path: str }, Midi }
+
+/// What the question on the window is about.
+enum Topic {
+    Unsaved
+    Replace { want: Want, path: str }
+    /// There is a newer copy of a song, or of one without a name.
+    Recover { path: str, found: Found }
+}
+
+/// How often the recovery copy is written, if there is something to write.
+const EVERY: u64 = 60_000_000_000
+/// How long the plugins have to say how they sound.
+const PATIENCE: u64 = 10_000_000_000
+
+pub struct Files {
+    doc: daw.vein.Doc
+    settings: daw.settings.Settings
+    /// Where they are kept. Empty, they are not.
+    settings_file: str = ""
+    /// The folder for the copies of songs without a name.
+    home: str
+    pid: u32
+    /// There is something the file does not have, and something the recovery copy does not have.
+    unsaved: bool = false
+    changed: bool = false
+    /// When the last copy was made, by `std.perf.now_ns`.
+    copied_at: u64 = 0
+    next: Option<Next> = .None
+    topic: Option<Topic> = .None
+    /// What to do as soon as the plugins have said how they sound, and when they were asked.
+    check: bool = false
+    save_to: str = ""
+    copy: bool = false
+    render: Option<(str, bool)> = .None
+    asked_at: u64 = 0
+    /// A song is being written.
+    saving: bool = false
+    /// A dialog is open.
+    choosing: bool = false
+    /// The song that comes, until the realtime thread has gone quiet for it.
+    coming: Option<daw.roll.Roll> = .None
+    quiet_at: u64 = 0
+    /// The box with the song the realtime thread gave back, or is about to.
+    box: u64 = 0
+    /// The window can close.
+    leaving: bool = false
+    /// The window has to be drawn again.
+    show: bool = false
+}
+
+pub fn Files.new(move doc: daw.vein.Doc, move settings: daw.settings.Settings, home: str, pid: u32) -> Files {
+    Files { doc, settings, home: home.clone(), pid, copied_at: std.perf.now_ns() }
+}
+
+/// Puts a song in the window that has not been played yet.
+pub fn Files.adopt(mut f: Files, mut r: daw.roll.Roll, move song: daw.roll.Roll) {
+    carry(mut r, move song)
+    r.recent = f.settings.recent.clone()
+    r.browse_song(daw.vein.folder(f.doc.path))
+}
+
+/// Changes the song and leaves the window as it is.
+fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
+    song.settle()
+    song.w = r.w
+    song.h = r.h
+    song.px = r.px
+    song.py = r.py
+    song.layout = r.layout
+    song.view = r.view
+    song.detail = r.detail
+    song.detail_h = r.detail_h
+    song.velocity = r.velocity
+    song.click = r.click
+    song.piano = r.piano.clone()
+    song.exporting = r.exporting
+    song.clip = std.mem.take(mut r.clip)
+    song.scrap = std.mem.take(mut r.scrap)
+    song.recent = std.mem.take(mut r.recent)
+    song.instruments = std.mem.take(mut r.instruments)
+    song.browser = std.mem.replace(mut r.browser, daw.roll.Browser {})
+    for i in 0..song.tracks.len() {
+        let path = song.tracks[i].sound.path.clone()
+        if !path.is_empty() && !song.instruments.contains(path) { song.instruments.push(path) }
+    }
+    let h = song.grid_h()
+    song.cam.fit(h)
+    r = move song
+}
+
+/// The song as it is now, for another thread. What undo remembers and
+/// the browser stay here.
+fn snapshot(mut r: daw.roll.Roll) -> daw.roll.Roll {
+    let (undo, redo) = (std.mem.take(mut r.undo), std.mem.take(mut r.redo))
+    let browser = std.mem.replace(mut r.browser, daw.roll.Browser {})
+    let song = r.clone()
+    r.browser = move browser
+    r.undo = move undo
+    r.redo = move redo
+    song
+}
+
+fn name_of(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    parts[parts.len() - 1].clone()
+}
+
+fn Files.spare(f: Files) -> str { f.doc.spare(f.home, f.pid) }
+
+pub fn Files.title(f: Files, k: daw.host.Desk) -> str { f.doc.title(f.unsaved || k.touched()) }
+
+/// Something is going on that a new wish would get in the way of.
+fn Files.busy(f: Files) -> bool { f.next is .Some(_) || f.topic is .Some(_) || f.choosing || f.saving || f.coming is .Some(_) || !f.save_to.is_empty() }
+
+/// The window's loop should not sleep for long.
+pub fn Files.hurried(f: Files) -> bool { f.coming is .Some(_) || f.box != 0 }
+
+/// Runs once per frame, after the plugins' `Desk`, and never waits. Returns `false` when it is
+/// time to close the window.
+pub fn step(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: Wires) -> bool needs { std.sys.Stdio } {
+    loop {
+        match move w.news.try_recv() {
+            .Ok(n) => {
+                f.show = true
+                f.hear(mut r, move n, w)
+            }
+            .Err(_) => break
+        }
+    }
+    f.note(mut r)
+    if std.mem.replace(mut r.answer, .None) is .Some(i) { f.answered(mut r, i, w) }
+    f.wished(mut r, w)
+    for a in std.mem.take(mut r.browser.asks) { let _ = w.jobs.send(.Folder { node: a.node, path: a.path.clone() }) }
+    let now = std.perf.now_ns()
+    if (f.changed || k.touched()) && now - f.copied_at >= EVERY && !f.saving && f.coming is .None { f.copy = true }
+    f.gather(mut r, mut k, now, w)
+    f.turn(mut r, mut k, link, w)
+    !f.leaving
+}
+
+/// Takes down that the song has changed.
+fn Files.note(mut f: Files, mut r: daw.roll.Roll) {
+    if !r.dirty { return }
+    r.dirty = false
+    // The one on its way out does not matter any more.
+    if f.coming is .Some(_) { return }
+    f.unsaved = true
+    f.changed = true
+}
+
+/// Does what was left in `r.wish` and `r.save`.
+fn Files.wished(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
+    if r.save {
+        if f.busy() { return }
+        r.save = false
+        if f.doc.path.is_empty() { f.choose(r, .SaveAs, w) } else { f.save_to = f.doc.path.clone() }
+    }
+    let .Some(wish) = r.wish else { return }
+    if wish is .StopExport {
+        r.wish = .None
+        let _ = w.orders.send(.Stop)
+        return
+    }
+    if f.busy() {
+        // Leaving is worth waiting for. The rest would come as a surprise later.
+        if wish is .Quit { if f.choosing { let _ = w.picks.send(.Cancel) } } else {
+            r.wish = .None
+            if f.choosing { r.says = "A dialog to choose a file is already open" }
+        }
+        return
+    }
+    r.wish = .None
+    match wish {
+        .New => f.leave(.New)
+        .Open => f.leave(.Open { path: "" })
+        .Recent { index } => if index < r.recent.len() { f.leave(.Open { path: r.recent[index].clone() }) }
+        .Quit => f.leave(.Quit)
+        .ImportMidi => f.leave(.Midi)
+        .SaveAs => f.choose(r, .SaveAs, w)
+        .Export => if r.exporting is .None { f.choose(r, .Song, w) }
+        .ExportLoop => if r.exporting is .None { f.choose(r, .Loop, w) }
+        .ExportMidi => f.choose(r, .MidiOut, w)
+        .Sample { track } => f.choose(r, .Sample { track }, w)
+        .Folder => f.choose(r, .Folder, w)
+        .StopExport => {}
+    }
+}
+
+/// First, whether there is something to lose: the plugins know.
+fn Files.leave(mut f: Files, move n: Next) {
+    f.next = .Some(n)
+    f.check = true
+}
+
+fn Files.choose(mut f: Files, r: daw.roll.Roll, want: Want, w: Wires) {
+    f.choosing = true
+    let near = if !f.doc.path.is_empty() { f.doc.path.clone() } else if !r.recent.is_empty() { r.recent[0].clone() } else { "" }
+    let dir = daw.vein.folder(near)
+    if !dir.is_empty() && !std.text.ends_with(dir, "/") { dir.push("/") }
+    let start = if want is .Sample { track } && daw.inst.Kind.of(r.tracks[track].sound.path) == .Sampler { r.tracks[track].sound.path.clone() } else if want == .Folder { "${r.browser.home}/" } else { dir }
+    if writes(want) {
+        let name = if f.doc.path.is_empty() { "untitled" } else { name_of(f.doc.path) }
+        if std.text.ends_with(name, ".vein") { name = name[0..name.len() - 5].clone() }
+        start.push("$name${about(want).0}")
+    }
+    let _ = w.picks.send(.Show { want, start })
+}
+
+/// Goes on once the plugins have said how they sound, if something needed to know.
+fn Files.gather(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, now: u64, w: Wires) needs { std.sys.Stdio } {
+    if !f.check && !f.copy && f.save_to.is_empty() && f.render is .None { return }
+    if f.asked_at == 0 {
+        k.ask_states(w.asks)
+        f.asked_at = now
+    }
+    if k.waiting > 0 {
+        if now - f.asked_at < PATIENCE { return }
+        std.sys.Stdio.eprintln("a plugin did not say how it sounds; its last known sound is kept")
+        k.waiting = 0
+    }
+    f.asked_at = 0
+    f.note(mut r)
+    if std.mem.replace(mut f.copy, false) && f.changed && f.save_to.is_empty() {
+        f.changed = false
+        f.copied_at = now
+        f.doc.copied = true
+        let _ = w.jobs.send(.Write { song: snapshot(mut r), kind: .Spare, path: f.spare(), drop: "" })
+    }
+    if std.mem.replace(mut f.render, .None) is .Some(what) {
+        r.exporting = .Some(0)
+        f.show = true
+        let _ = w.orders.send(.Render { song: snapshot(mut r), path: what.0.clone(), whole: what.1 })
+    }
+    if !f.save_to.is_empty() {
+        let path = std.mem.take(mut f.save_to)
+        let drop = if f.doc.copied { f.spare() } else { "" }
+        f.doc.copied = false
+        f.unsaved = false
+        f.changed = false
+        f.saving = true
+        let _ = w.jobs.send(.Write { song: snapshot(mut r), kind: .Song, path, drop })
+    } else if std.mem.replace(mut f.check, false) {
+        if f.unsaved {
+            f.topic = .Some(.Unsaved)
+            f.show = true
+            let name = if f.doc.path.is_empty() { "this song" } else { name_of(f.doc.path) }
+            r.put_ask(daw.roll.Ask { title: "Save the changes to $name?", text: "If you do not save them, they are lost.", buttons: ["Save", "Don't save", "Cancel"] })
+        } else { f.go(mut r, w) }
+    }
+}
+
+/// Nothing holds the song that is open any more.
+fn Files.go(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
+    let .Some(n) = f.next else { return }
+    match n {
+        .Quit => {
+            f.leaving = true
+            if f.doc.copied { let _ = w.jobs.send(.Remove { path: f.spare() }) }
+        }
+        .New => f.come(mut r, daw.roll.Roll {}, daw.vein.Doc {}, false, w)
+        .Open { path } => {
+            // Whatever was unsaved is still there if the user chooses nothing.
+            if path.is_empty() { f.choose(r, .Open, w) }
+            else { let _ = w.jobs.send(.Read { kind: .Song, path: path.clone(), mine: if f.doc.copied { f.spare() } else { "" } }) }
+        }
+        .Midi => f.choose(r, .MidiIn, w)
+    }
+}
+
+/// The song `song` takes the place of the one that is open: `turn` does it.
+fn Files.come(mut f: Files, mut r: daw.roll.Roll, move song: daw.roll.Roll, move doc: daw.vein.Doc, unsaved: bool, w: Wires) {
+    let old = if f.doc.copied { f.spare() } else { "" }
+    f.doc = move doc
+    if !old.is_empty() && !(f.doc.copied && f.spare() == old) { let _ = w.jobs.send(.Remove { path: old }) }
+    f.unsaved = unsaved
+    f.changed = unsaved && !f.doc.copied
+    f.copied_at = std.perf.now_ns()
+    f.next = .None
+    song.dirty = false
+    f.coming = .Some(song)
+    f.quiet_at = 0
+    r.playing = false
+    // The old song's last edits do not matter any more, but its volume does: it slides to
+    // nothing during a cycle, so what was sounding does not click.
+    r.outbox = [daw.song.Cmd.Stop, .Master { level: 0 }]
+}
+
+/// Hands the new song to the realtime thread once it has gone quiet, whole and ready made, and
+/// later frees the one it had.
+fn Files.turn(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: Wires) {
+    let now = std.perf.now_ns()
+    let idle = r.outbox.is_empty() && link.with() { l => l.idle() }
+    if f.box != 0 && idle {
+        let _ = std.hot.try_box_into_inner<daw.song.Song>(f.box)
+        f.box = 0
+    }
+    if f.coming is .Some(_) && !idle && now - f.copied_at > 3_000_000_000 { r.says = "The sound output does not answer" }
+    if f.coming is .None || f.box != 0 || !idle { return }
+    if f.quiet_at == 0 { f.quiet_at = now }
+    // Two cycles more, to have heard the last of it.
+    if now - f.quiet_at < f.settings.buffer.to_u64() * 2_000_000_000 / daw.out.RATE.to_u64() { return }
+    let .Some(new) = std.mem.replace(mut f.coming, .None) else { return }
+    f.adopt(mut r, move new)
+    let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
+    r.give(mut song)
+    f.box = std.hot.box_new_shared(move song)
+    link.with() { l =>
+        l.song.store(f.box, .Relaxed)
+        let _ = l.push(.Load)
+    }
+    k.clear()
+    k.start(r, w.asks)
+    f.show = true
+}
+
+/// The user has pressed button `i` of the question.
+fn Files.answered(mut f: Files, mut r: daw.roll.Roll, i: u64, w: Wires) {
+    f.show = true
+    let .Some(t) = std.mem.replace(mut f.topic, .None) else { return }
+    match move t {
+        .Unsaved => {
+            if i == 0 { if f.doc.path.is_empty() { f.choose(r, .SaveAs, w) } else { f.save_to = f.doc.path.clone() } }
+            else if i == 1 { f.go(mut r, w) } else { f.next = .None }
+        }
+        .Replace { want, path } => if i == 0 { f.chosen(mut r, want, path, w) } else { f.next = .None }
+        .Recover { path, found } => {
+            if i == 0 {
+                // One without a name goes on under this program's.
+                let _ = w.jobs.send(.Read { kind: .Spare, path: found.spare, mine: if path.is_empty() { daw.vein.Doc {}.spare(f.home, f.pid) } else { "" } })
+                return
+            }
+            f.next = .None
+            if i == 1 {
+                let _ = w.jobs.send(.Remove { path: found.spare })
+                if !found.why.is_empty() { r.says = "Could not open ${name_of(path)}: ${found.why}" }
+                else if !path.is_empty() { f.open(mut r, path, found.song ?? daw.roll.Roll {}, w) }
+            }
+        }
+    }
+}
+
+/// Offers the changes in a recovery copy. An empty `path` is a song that never had a name.
+pub fn Files.offer(mut f: Files, mut r: daw.roll.Roll, path: str, move found: Found) {
+    let name = if path.is_empty() { "A song that was never saved" } else { "${name_of(path)} has changes that were not saved" }
+    r.put_ask(daw.roll.Ask { title: name, text: "drawblood ended without saving them, ${found.age}.", buttons: ["Recover", "Delete them", "Cancel"] })
+    f.topic = .Some(.Recover { path: path.clone(), found })
+    f.show = true
+}
+
+/// A song just read, as it is in its file.
+fn Files.open(mut f: Files, mut r: daw.roll.Roll, path: str, move song: daw.roll.Roll, w: Wires) {
+    f.remember(path, w)
+    f.come(mut r, move song, daw.vein.Doc { path: path.clone() }, false, w)
+}
+
+fn Files.remember(mut f: Files, path: str, w: Wires) {
+    f.settings.remember(path)
+    f.keep(w)
+}
+
+fn Files.keep(f: Files, w: Wires) { if !f.settings_file.is_empty() { let _ = w.jobs.send(.Settings { path: f.settings_file.clone(), text: daw.settings.write(f.settings) }) } }
+
+/// The desktop is gone and there is nobody to ask: what is not saved stays in the recovery copy.
+pub fn Files.abandon(f: Files, mut r: daw.roll.Roll, w: Wires) {
+    if f.changed || r.dirty { let _ = w.jobs.send(.Write { song: snapshot(mut r), kind: .Spare, path: f.spare(), drop: "" }) }
+}
+
+/// The window has closed: what the user left it like is for the next time.
+pub fn Files.close(mut f: Files, r: daw.roll.Roll, w: Wires) {
+    f.settings.layout = r.layout
+    f.settings.detail_h = r.detail_h
+    f.settings.w = r.w
+    f.settings.h = r.h
+    f.take_browser(r)
+    f.keep(w)
+}
+
+fn Files.take_browser(mut f: Files, r: daw.roll.Roll) {
+    f.settings.browser_w = r.browser.width
+    f.settings.browser = r.browser.split
+    f.settings.browser_full = r.browser.full
+    f.settings.folders = r.browser.added.clone()
+}
+
+/// The user has chosen `path`, and may replace it.
+fn Files.chosen(mut f: Files, mut r: daw.roll.Roll, want: Want, path: str, w: Wires) {
+    match want {
+        .Open => { let _ = w.jobs.send(.Read { kind: .Song, path: path.clone(), mine: if f.doc.copied { f.spare() } else { "" } }) }
+        .MidiIn => { let _ = w.jobs.send(.Read { kind: .Midi, path: path.clone(), mine: "" }) }
+        .SaveAs => f.save_to = path.clone()
+        .Song => f.render = .Some((path.clone(), true))
+        .Loop => f.render = .Some((path.clone(), false))
+        .MidiOut => { let _ = w.jobs.send(.Write { song: snapshot(mut r), kind: .Midi, path: path.clone(), drop: "" }) }
+        .Sample { track } => if track < r.tracks.len() { r.play_on(track, path, .None) }
+        .Folder => {
+            r.add_folder(path)
+            f.take_browser(r)
+            f.keep(w)
+        }
+    }
+}
+
+/// Takes one answer from the threads.
+fn Files.hear(mut f: Files, mut r: daw.roll.Roll, move n: News, w: Wires) {
+    match move n {
+        .Chosen { want, path, clash, why } => {
+            f.choosing = false
+            if !why.is_empty() { r.says = why }
+            if path.is_empty() {
+                f.next = .None
+                return
+            }
+            if clash {
+                r.put_ask(daw.roll.Ask { title: "Replace ${name_of(path)}?", text: "There is already a file with that name.", buttons: ["Replace", "Cancel"] })
+                f.topic = .Some(.Replace { want, path })
+            } else { f.chosen(mut r, want, path, w) }
+        }
+        .Written { kind, path, why } => {
+            if !why.is_empty() { r.says = "Could not write ${name_of(path)}: $why" }
+            if kind == .Midi { if why.is_empty() { r.says = "Exported ${name_of(path)}" } }
+            // It is tried again in a while.
+            if kind == .Spare && !why.is_empty() { f.changed = true }
+            if kind != .Song { return }
+            f.saving = false
+            f.doc.failed = !why.is_empty()
+            if !why.is_empty() {
+                // The copy, if there was one, is still there.
+                f.doc.copied = true
+                f.unsaved = true
+                f.changed = true
+                f.next = .None
+                return
+            }
+            f.doc.path = path
+            f.remember(f.doc.path.clone(), w)
+            r.recent = f.settings.recent.clone()
+            r.browse_song(daw.vein.folder(f.doc.path))
+            // Something may have changed while it was being written.
+            if f.next is .Some(_) { f.check = true }
+        }
+        .Read { kind, path, found } => f.arrived(mut r, kind, path, move found, w)
+        .Folder { node, path, listing } => r.browser_hear(node, path, listing)
+        .Rendering { part } => if r.exporting is .Some(_) { r.exporting = .Some(part) }
+        .Rendered { path, why, missing } => {
+            r.exporting = .None
+            r.says = if why == "stopped" { "Export stopped" } else if !why.is_empty() { "Could not export: $why" }
+                else if !missing.is_empty() { "Exported ${name_of(path)}, but with our synth in place of $missing" } else { "Exported ${name_of(path)}" }
+        }
+    }
+}
+
+/// A song that was asked for has been read.
+fn Files.arrived(mut f: Files, mut r: daw.roll.Roll, kind: Kind, path: str, move found: Found, w: Wires) {
+    if found.absent || !found.why.is_empty() {
+        // The recovery copy may be all there is.
+        if kind == .Song && !found.spare.is_empty() {
+            f.offer(mut r, path, move found)
+            return
+        }
+        f.next = .None
+        r.says = if found.absent { "There is no file $path" } else { "Could not open ${name_of(path)}: ${found.why}" }
+        if found.absent {
+            f.settings.forget(path)
+            f.keep(w)
+            r.recent = f.settings.recent.clone()
+        }
+        return
+    }
+    if !found.spare.is_empty() {
+        f.offer(mut r, path, move found)
+        return
+    }
+    let song = found.song ?? daw.roll.Roll {}
+    match kind {
+        .Song => f.open(mut r, path, move song, w)
+        .Midi => f.come(mut r, move song, daw.vein.Doc {}, true, w)
+        .Spare => {
+            let nameless = daw.vein.Doc { copied: true }
+            let doc = if path == nameless.spare(f.home, f.pid) { move nameless } else { daw.vein.Doc.named(path) }
+            f.come(mut r, move song, move doc, true, w)
+        }
+    }
+}

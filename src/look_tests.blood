@@ -1,0 +1,139 @@
+/// What the look changed in how things work: the bar in every width, and the camera of the notes.
+namespace daw.roll
+
+priv fn told(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+priv fn press_at(mut r: Roll, x: f32, y: f32) {
+    told(mut r, .Press { x, y, mods: ui.Mods {} })
+    told(mut r, .Release)
+}
+
+priv fn middle(r: Roll, slot: Slot) -> (f32, f32) {
+    for s in r.seats() { if s.slot == slot { return (s.at.x + s.at.w * 0.5, s.at.y + s.at.h * 0.5) } }
+    assert false
+    (0.0, 0.0)
+}
+
+/// Two tracks: a clip on bars 1 and 2, and another on bars 5 and 6, higher up.
+priv fn two() -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Notes }
+    r.tracks.push(Track { name: "Two" })
+    r.alive = 3
+    for start in [0u32, 1920, 3840] { r.tracks[0].notes.push(daw.song.Note { start, len: 480, pitch: 40 }) }
+    for start in [15360u32, 19200] { r.tracks[1].notes.push(daw.song.Note { start, len: 480, pitch: 90 }) }
+    r.settle()
+    let _ = r.song_ready(0)
+    r
+}
+
+priv fn has(all: Vec<Seat>, slot: Slot) -> bool { all.any({ one => one.slot == slot }) }
+
+test "the bar fits in any window, with an export or without, and drops first what is elsewhere too" {
+    for w in [600.0f32, 700.0, 830.0, 900.0, 1280.0, 2560.0] {
+        for exporting in [Option<u32>.None, .Some(400)] {
+            for layout in [Layout.Split, .Full] {
+                let r = Roll { w, h: 700.0, layout, exporting }
+                let seats = r.seats()
+                for i in 0..seats.len() {
+                    let a = seats[i].at
+                    assert a.x >= 0.0 && a.right() <= w && a.w >= 20.0 && a.bottom() <= BAR_H
+                    for k in 0..i { assert seats[k].at.right() <= a.x || seats[k].at.x >= a.right() }
+                    assert r.slot_at(a.x + 1.0, a.y + 1.0) == .Some(seats[i].slot)
+                }
+                assert has(seats, .Play) && has(seats, .Stop) && has(seats, .Record) && has(seats, .File) && has(seats, .Tempo) && has(seats, .Tab { i: 4 }) && has(seats, .Switch { i: 1 })
+                assert has(seats, .Export) == (exporting is .Some(_)) && (has(seats, .Position) || !has(seats, .Loop))
+                if w >= 900.0 && exporting is .None { assert has(seats, .Position) && has(seats, .Loop) && has(seats, .LoopFrom) }
+            }
+        }
+    }
+}
+
+test "the buttons of the bar do what they say" {
+    let r = two()
+    let (x, y) = middle(r, .Play)
+    press_at(mut r, x, y)
+    assert r.playing
+    let (sx, sy) = middle(r, .Stop)
+    press_at(mut r, sx, sy)
+    assert !r.playing
+    // Stopped, it goes back to the start.
+    r.head = 5000.0
+    press_at(mut r, sx, sy)
+    assert r.head == 0.0 && !r.playing
+    r.piano.able = true
+    let (kx, ky) = middle(r, .Switch { i: 1 })
+    press_at(mut r, kx, ky)
+    assert r.piano.on
+    r.exporting = .Some(500)
+    let (ex, ey) = middle(r, .Export)
+    press_at(mut r, ex, ey)
+    assert r.wish == .Some(.StopExport)
+    r.exporting = .None
+    let (bx, by) = middle(r, .Tab { i: 4 })
+    let was = r.browser_w()
+    press_at(mut r, bx, by)
+    assert (r.browser_w() > 0.0) != (was > 0.0)
+}
+
+test "the start of the loop is typed as a place, and dragged by bars" {
+    let r = two()
+    r.set_loop(0.0, 7680.0)
+    r.finish()
+    let (x, y) = middle(r, .LoopFrom)
+    press_at(mut r, x, y)
+    for ch in "5.3".chars() { told(mut r, .Type { ch }) }
+    told(mut r, .Enter)
+    assert r.loop_from == 17280.0 && r.loop_ticks == 7680.0 && r.typing is .None && place_text(r.loop_from) == "5.3.1"
+    told(mut r, .Press { x, y, mods: ui.Mods {} })
+    told(mut r, .Point { x, y: y + 24.0, mods: ui.Mods {} })
+    told(mut r, .Release)
+    assert r.loop_from == 9600.0 && r.typing is .None
+    // What is not a place leaves it alone.
+    press_at(mut r, x, y)
+    told(mut r, .Type { ch: '0' })
+    told(mut r, .Enter)
+    assert r.loop_from == 9600.0
+    for tick in [0.0f32, 240.0, 3840.0, 17280.0] { assert tick_of(place_text(tick)) == .Some(tick) }
+}
+
+priv fn in_view(r: Roll, tick: f32, pitch: u8) -> bool {
+    let p = r.place(.Notes)
+    let (x, y) = (r.cam.x_of(tick), r.cam.y_of(pitch))
+    x >= KEYS_W && x < p.w && y >= TOP && y + r.cam.row <= p.h
+}
+
+test "the notes frame the clip of the track, and each track gets its own camera back" {
+    let r = two()
+    assert in_view(r, 0.0, 40) && in_view(r, 7600.0, 40)
+    r.focus(1)
+    let _ = r.song_ready(0)
+    assert in_view(r, 15360.0, 90) && in_view(r, 22900.0, 90) && !in_view(r, 0.0, 40)
+    r.cam.zoom_x(400.0, 1.5)
+    let mine = r.cam
+    r.focus(0)
+    let _ = r.song_ready(0)
+    assert in_view(r, 0.0, 40)
+    r.focus(1)
+    let _ = r.song_ready(0)
+    assert r.cam.x == mine.x && r.cam.y == mine.y && r.cam.per_tick == mine.per_tick
+}
+
+test "the camera stays still while the mouse is at work, and finds the notes afterwards" {
+    let r = two()
+    let was = r.cam
+    // The clip of the other track is pressed and dragged a bar.
+    let (x, y) = (r.place(.Song).x + r.song.x_of(16000.0), r.place(.Song).y + r.lane_y(1) + 30.0)
+    told(mut r, .Press { x, y, mods: ui.Mods {} })
+    told(mut r, .Point { x: x + 48.0, y, mods: ui.Mods {} })
+    let _ = r.song_ready(0)
+    let held = r.cam
+    told(mut r, .Point { x: x + 60.0, y, mods: ui.Mods {} })
+    let _ = r.song_ready(0)
+    assert r.cam.x == held.x && r.cam.per_tick == held.per_tick
+    told(mut r, .Release)
+    let _ = r.song_ready(0)
+    assert r.cur == 1 && r.cam.x != was.x && r.clip_shown() is .Some(i) && r.cam.x_of(r.tracks[1].clips[i].start.to_f32()) >= KEYS_W
+}

@@ -165,7 +165,7 @@ fn sound_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
         device_paint(r, mut v, mut marks, ui.Rect.new(DEVICE_AT, DEVICE_AT, DEVICE_LEAST, 64.0), px, py)
         let b = WINDOW_AT
         if daw.inst.is_plugin(r.tracks[r.cur].sound.path) {
-            switch(mut v, "Open its window", b, false, ACCENT, r.free() && b.contains(px, py))
+            switch(mut v, "Open its window", b, .None, r.free() && b.contains(px, py))
             words(mut v, "Or press E. Its presets are there too.", b.right() + 10.0, b.y, 220.0, b.h, SMALL, FAINT, .Left)
         } else { words(mut v, "It has no controls.", b.x, b.y, 200.0, b.h, SMALL, FAINT, .Left) }
     } else {

@@ -85,17 +85,31 @@ fn frame(mut v: ui.View<Msg>, at: ui.Rect, inside: ui.Color, edge: ui.Color) {
     let _ = v.paint_rect(ui.PaintRect { at, fill: inside, border_w: 1.0, border_color: edge })
 }
 
+/// No text is wider than this, for a size of 1. Measuring it for real is slow.
+fn widest(s: str) -> f32 {
+    let w: f32 = 0.0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        w += if b >= 'a' && b <= 'z' { if b == 'm' || b == 'w' { 0.95f32 } else if b == 'i' || b == 'l' || b == 'j' { 0.35 } else { 0.64 } }
+            else if b >= '0' && b <= '9' { 0.6 } else if b == ' ' || b == '.' || b == ',' || b == '-' { 0.36 } else { 0.95 }
+    }
+    w
+}
+
+/// As much of a text as fits in `w`, and a dot.
+fn cut(mut v: ui.View<Msg>, s: str, w: f32, font: ui.Font) -> str {
+    let n = s.len()
+    while n > 0 && v.measure_text("${s[0..n]}.", font) > w { n = s.floor_char_boundary(n - 1) }
+    "${s[0..n]}."
+}
+
 /// One line of text, cut to `w`, in the middle of a strip `h` tall.
 fn words(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, h: f32, size: f32, c: u32, align: ui.TextAlign) {
     if w < 6.0 || s.is_empty() { return }
     let font = ui.Font.aligned(size, ui.FACE_REGULAR, align)
-    let text = s.clone()
-    // What does not fit ends in a dot. No letter is wider than its size.
-    if text.len().to_f32() * size > w && v.measure_text(text, font) > w {
-        let n = text.len()
-        while n > 0 && v.measure_text("${text[0..n]}.", font) > w { n = text.floor_char_boundary(n - 1) }
-        text = "${text[0..n]}."
-    }
+    // What does not fit ends in a dot.
+    let long = widest(s) * size > w && v.measure_text(s, font) > w
+    let text = if long { cut(mut v, s, w, font) } else { s.clone() }
     // A line takes about a third more than its size.
     let line = size * 1.36
     let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (h - line) * 0.5, w, line), color: rgb(c), font })
@@ -107,10 +121,13 @@ fn title(mut v: ui.View<Msg>, name: str, x: f32, y: f32, w: f32, h: f32, color: 
     words(mut v, name, x + 5.0, y, w - 8.0, h, BIG, DARK, .Left)
 }
 
-/// A button that says something, on or off. `hot` is under the pointer.
-fn switch(mut v: ui.View<Msg>, s: str, at: ui.Rect, on: bool, lit: u32, hot: bool = false) {
-    round(mut v, at.x, at.y, at.w, at.h, if on { lit } else if hot { HOT } else { SURFACE })
-    words(mut v, s, at.x, at.y, at.w, at.h, SMALL, if on { DARK } else { TEXT }, .Center)
+/// The colour of what is on.
+fn lit_if(on: bool, c: u32) -> Option<u32> { if on { .Some(c) } else { .None } }
+
+/// A button that says something, `lit` if it is on. `hot` is under the pointer.
+fn switch(mut v: ui.View<Msg>, s: str, at: ui.Rect, lit: Option<u32>, hot: bool) {
+    round(mut v, at.x, at.y, at.w, at.h, lit ?? if hot { HOT } else { SURFACE })
+    words(mut v, s, at.x, at.y, at.w, at.h, SMALL, if lit is .Some(_) { DARK } else { TEXT }, .Center)
 }
 
 /// A number that can be changed, with as much of it filled as `part`. Its usual place has a mark.

@@ -3,7 +3,7 @@
 namespace daw.roll
 
 @derive(Copy, Eq)
-pub enum Field { Tempo, LoopFrom, Loop, Name { track: u64 }, Clip { track: u64, start: u32 } }
+pub enum Field { Tempo, LoopFrom, Loop, Name { track: u64 }, Clip { track: u64, start: u32 }, Search }
 
 @derive(Copy)
 pub enum What { Tempo, LoopFrom, Loop, Seek, Level { track: u64 } }
@@ -17,7 +17,7 @@ pub struct Typing { field: Field, text: str = "", fresh: bool = false }
 
 /// What there is in the bar. `Tab` is one of `Roll.tabs`, and `Switch` one of `Roll.switches`.
 @derive(Copy, Eq, Show)
-pub enum Slot { File, Tempo, Switch { i: u64 }, Position, Play, Stop, Record, LoopFrom, Loop, Tab { i: u64 } }
+pub enum Slot { File, Tempo, Switch { i: u64 }, Position, Play, Stop, Record, LoopFrom, Loop, Export, Tab { i: u64 } }
 
 @derive(Copy)
 pub struct Seat { slot: Slot, at: ui.Rect }
@@ -28,6 +28,7 @@ pub struct Switch { name: str, icon: Icon = .None, msg: Msg, on: bool }
 fn Roll.switches(r: Roll) -> Vec<Switch> {
     [
         Switch { name: "Click", icon: .Metronome, msg: .Click, on: r.click }
+        Switch { name: "Keys", msg: .Piano, on: r.piano.on }
     ]
 }
 
@@ -36,6 +37,8 @@ const SEAT_H: f32 = 20.0
 const APART: f32 = 10.0
 const BUTTON_W: f32 = 28.0
 const TAB_W: f32 = 48.0
+/// The progress of an export. Pressing it stops it.
+const EXPORT_W: f32 = 118.0
 
 /// Sits something down at `x`, and says where the next one goes.
 fn sit(mut out: Vec<Seat>, slot: Slot, x: f32, w: f32) -> f32 {
@@ -44,7 +47,8 @@ fn sit(mut out: Vec<Seat>, slot: Slot, x: f32, w: f32) -> f32 {
 }
 
 /// Everything in the bar, from left to right in three groups. The middle one gives way to the others,
-/// and loses first the loop, which is in the ruler too, and then the position.
+/// and loses first the loop, which is in the ruler too, and then the position. In a window too narrow
+/// even for that, the buttons of the views shrink.
 pub fn Roll.seats(r: Roll) -> Vec<Seat> {
     let out: Vec<Seat> = []
     let w = r.place(.Bar).w
@@ -54,8 +58,13 @@ pub fn Roll.seats(r: Roll) -> Vec<Seat> {
     for i in 0..all.len() { x = sit(mut out, .Switch { i }, x, if all[i].icon is .None { 36.0 } else { BUTTON_W }) }
     let left = x + APART
     let tabs = r.tabs()
-    x = w - 6.0 - tabs.len().to_f32() * (TAB_W + 1.0) - APART
-    let right = x - APART
+    let count = tabs.len().to_f32()
+    let buttons = 3.0 * (BUTTON_W + 1.0)
+    let export = if r.exporting is .Some(_) { EXPORT_W + APART } else { 0.0 }
+    let tab = std.num.clamp((w - left - buttons - export - APART * 2.0 - 6.0) / count - 1.0, 20.0, TAB_W)
+    x = w - 6.0 - count * (tab + 1.0) - APART
+    if r.exporting is .Some(_) { let _ = sit(mut out, .Export, x - APART - EXPORT_W, EXPORT_W) }
+    let right = x - APART - export
     let panels = false
     for i in 0..tabs.len() {
         // What opens under the main part goes apart from what fills it.
@@ -63,9 +72,9 @@ pub fn Roll.seats(r: Roll) -> Vec<Seat> {
             panels = true
             x += APART
         }
-        x = sit(mut out, .Tab { i }, x, TAB_W)
+        x = sit(mut out, .Tab { i }, x, tab)
     }
-    let (buttons, position, loops) = (3.0 * (BUTTON_W + 1.0), 66.0 + APART, 156.0 + APART)
+    let (position, loops) = (66.0 + APART, 156.0 + APART)
     let room = right - left
     let (with_loop, with_position) = (room >= buttons + position + loops, room >= buttons + position)
     let wide = buttons + (if with_position { position } else { 0.0 }) + if with_loop { loops } else { 0.0 }
@@ -95,6 +104,7 @@ fn Roll.bar_msg(r: Roll, x: f32, y: f32) -> Option<Msg> {
         .Record => .Some(.Record)
         .Switch { i } => .Some(r.switches()[i].msg)
         .Tab { i } => .Some(r.tabs()[i].1)
+        .Export => .Some(.Do { wish: .StopExport })
         _ => .None
     }
 }
@@ -179,7 +189,6 @@ pub fn Roll.focus(mut r: Roll, i: u64) {
     if r.edit is .Some(_) || i == r.cur { return }
     r.go(i)
     r.sel = []
-    r.outbox.push(.Arm { track: i.to_u8() })
 }
 
 /// Goes to a track that exists if the current one was removed.
@@ -435,7 +444,7 @@ fn tick_of(text: str) -> Option<f32> {
     let n: u64 = 0
     let parts = std.text.split(text, ".")
     for i in 0..3u64 {
-        let one = if i < parts.len() && !parts[i].is_empty() { try { std.num.parse_u64(parts[i])? } catch { _ => return .None } } else { 1u64 }
+        let one = if i < parts.len() && !parts[i].is_empty() { try { std.num.parse_u64(parts[i])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None } } else { 1u64 }
         if one == 0 || i == 0 && parts[0].is_empty() { return .None }
         n = n * (if i == 0 { 1 } else { 4 }) + std.num.min(one, 100_000) - 1
     }

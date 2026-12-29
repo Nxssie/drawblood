@@ -1,0 +1,245 @@
+/// Recording against a clock of our own, and against the real sequencer.
+namespace daw.roll
+
+priv fn hit(pitch: u8, on: bool) -> daw.midi.Hit { daw.midi.Hit { pitch, vel: if on { 90 } else { 0 }, on, at: 0 } }
+
+/// Recording, with one bar of loop.
+priv fn tape() -> Roll {
+    let r = Roll { loop_ticks: 3840.0 }
+    r.toggle_record()
+    assert r.playing && r.record
+    r
+}
+
+priv fn live(r: Roll) -> Vec<daw.song.Note> {
+    let out: Vec<daw.song.Note> = []
+    for n in r.tracks[0].notes { if n.len > 0 { out.push(n) } }
+    out
+}
+
+test "a note grows with its key and keeps its place, length and strength" {
+    let r = tape()
+    r.roll_tape(0.0)
+    r.played(hit(60, true), 101.7)
+    r.roll_tape(150.0)
+    assert live(r) == [daw.song.Note { start: 101, len: 48, pitch: 60, vel: 90 }] && r.tape.is_down(60)
+    r.roll_tape(500.0)
+    // It went up a little before the last frame.
+    r.played(hit(60, false), 490.7)
+    assert live(r)[0].len == 389 && !r.tape.is_down(60)
+    r.roll_tape(900.0)
+    assert live(r)[0].len == 389 && r.undo.is_empty()
+    play(mut r)
+    r.roll_tape(900.0)
+    assert !r.record && r.undo.len() == 1
+    r.step_back(false)
+    assert live(r).is_empty()
+}
+
+test "a note held across the end of the loop is as long as it was held" {
+    let r = tape()
+    r.roll_tape(3700.0)
+    r.played(hit(60, true), 3740.0)
+    r.roll_tape(3800.0)
+    r.roll_tape(20.0)
+    r.roll_tape(200.0)
+    r.played(hit(60, false), 180.0)
+    assert live(r) == [daw.song.Note { start: 3740, len: 280, pitch: 60, vel: 90 }]
+    // Held for more than a turn, it stops growing where it would start again.
+    r.played(hit(62, true), 1000.0)
+    for i in 1..30u64 { r.roll_tape((1000 + i * 300).to_f32() % 3840.0) }
+    assert r.tape.takes.is_empty() && live(r)[1].len == 3840
+}
+
+test "every turn of the loop is a step of undo, once no key is down" {
+    let r = tape()
+    r.roll_tape(3000.0)
+    r.played(hit(60, true), 3000.0)
+    r.played(hit(60, false), 3100.0)
+    r.played(hit(64, true), 3800.0)
+    r.roll_tape(3830.0)
+    r.roll_tape(100.0)
+    assert r.undo.is_empty()
+    r.played(hit(64, false), 110.0)
+    r.roll_tape(120.0)
+    assert r.undo.len() == 1
+    r.played(hit(67, true), 500.0)
+    r.roll_tape(600.0)
+    // Undo with a key down takes back this turn, and the key does not bring its note back.
+    r.step_back(false)
+    r.roll_tape(700.0)
+    r.played(hit(67, false), 700.0)
+    assert live(r).len() == 2 && r.undo.len() == 1
+    r.step_back(false)
+    assert live(r).is_empty()
+    r.step_back(true)
+    assert live(r).len() == 2
+}
+
+test "erasing a note that is being recorded ends it" {
+    let r = tape()
+    r.played(hit(60, true), 100.0)
+    r.roll_tape(300.0)
+    r.set(0, 0, NOTHING)
+    r.roll_tape(400.0)
+    r.played(hit(60, false), 500.0)
+    assert live(r).is_empty()
+}
+
+test "a recorded note is in view, wherever it is" {
+    let r = tape()
+    for pitch in [0u8, 127, 60, 61, 20] {
+        r.played(hit(pitch, true), 100.0)
+        r.played(hit(pitch, false), 200.0)
+        assert r.cam.y_of(pitch) >= TOP && r.cam.y_of(pitch) + r.cam.row <= TOP + r.grid_h() + 0.01
+    }
+    let y = r.cam.y
+    r.played(hit(22, true), 300.0)
+    assert r.cam.y == y
+}
+
+test "nothing is recorded while stopped, and the keys play the track on screen" {
+    let r = Roll {}
+    r.played(hit(60, true), 0.0)
+    r.roll_tape(0.0)
+    assert live(r).is_empty() && r.outbox == [daw.song.Cmd.Arm { track: 0 }]
+    r.add_track()
+    r.roll_tape(0.0)
+    r.outbox = []
+    // Undo changes the track by itself.
+    r.step_back(false)
+    r.roll_tape(0.0)
+    assert r.cur == 0 && r.outbox.contains(.Arm { track: 0 })
+}
+
+test "quantise moves what is selected, or everything, in one step" {
+    let r = Roll { loop_ticks: 3840.0 }
+    for start in [110u32, 130, 480, 3830] { let _ = r.add(daw.song.Note { start, len: 77, pitch: 60 }) }
+    r.finish()
+    r.pick(1, true)
+    r.quantise()
+    assert r.tracks[0].notes[0].start == 110 && r.tracks[0].notes[1].start == 240 && r.tracks[0].notes[1].len == 77
+    r.sel = []
+    r.quantise()
+    assert r.tracks[0].notes[0].start == 0 && r.tracks[0].notes[2].start == 480 && r.tracks[0].notes[3].start == 0
+    assert r.undo.len() == 3 && r.says == "2 notes moved to the grid"
+    r.step_back(false)
+    assert r.tracks[0].notes[0].start == 110 && r.tracks[0].notes[3].start == 3830
+}
+
+/// A sequencer in cycles of 128 frames whose sound is heard `delay` frames later, and a window that
+/// looks at it every `frame` cycles. The card says its cycles started `skew` frames before they did. Plays the keys of `keys`, each from one frame of the song to
+/// another, and returns the frames at which the track started a note, by a key or by itself.
+priv fn session(delay: u64, skew: u64, frame: u64, keys: [(u64, u64)], cycles: u64) -> (Vec<(u64, bool)>, Vec<daw.song.Note>) {
+    let r = Roll { loop_ticks: 960.0 }
+    let s = daw.song.Song.new(12000, 960)
+    s.parts[0].synth.hosted = true
+    let l = daw.song.Link.new()
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    let out: Vec<(u64, bool)> = []
+    let hits: Vec<daw.midi.Hit> = []
+    r.toggle_record()
+    for c in 0..cycles {
+        while l.pop() is .Some(x) { s.apply(x) }
+        for i in 0..keys.len {
+            for on in [true, false] {
+                let at = if on { keys[i].0 } else { keys[i].1 }
+                if at < c * 128 || at >= c * 128 + 128 { continue }
+                s.apply(.Key { pitch: 60, vel: 90, on })
+                hits.push(daw.midi.Hit { pitch: 60, vel: 90, on, at: at * 1_000_000 / 48 + 1_000_000_000 })
+                if on { out.push((c * 128, true)) }
+            }
+        }
+        let clock = s.clock()
+        clock.when = c * 128_000_000 / 48 + 1_000_000_000 - skew * 1_000_000 / 48
+        clock.delay = delay
+        s.render(mut mix, 128)
+        for i in 0..s.parts[0].synth.count {
+            let n = s.parts[0].synth.notes[i]
+            // The key itself comes on frame 0 of the cycle, before the song's own.
+            if n.on && !(i <= 1 && n.at == 0 && out.len() > 0 && out[out.len() - 1] == (c * 128, true)) { out.push((c * 128 + n.at.to_u64(), false)) }
+        }
+        s.parts[0].synth.handed()
+        l.publish(clock)
+        if c % frame != frame - 1 { continue }
+        for h in hits { r.played(h, l.heard_then(h.at) ?? 0.0) }
+        hits = []
+        r.roll_tape(l.heard(c * 128_000_000 / 48 + 1_001_000_000) ?? 0.0)
+        for x in r.outbox { assert l.push(x) }
+        r.outbox = []
+    }
+    (out, live(r))
+}
+
+test "a recorded note does not start again in the pass it is recorded in, and does in the next" {
+    // The loop has 24,000 frames. Fast and slow windows, and cards that tell nothing of their delay.
+    for delay in [0u64, 128, 256, 2000] {
+        for frame in [1u64, 3, 13] {
+            for at in [5000u64, 5001, 5120, 23_990] {
+                // Short and long keys, and one that crosses the end of the loop.
+                for len in [30u64, 500, 6000] {
+                    let from = at + 24_000
+                    let (starts, notes) = session(delay, 0, frame, [(from, from + len)], 700)
+                    assert notes.len() == 1
+                    // The key once, and then the song by itself, one loop later as it was heard.
+                    assert starts.len() > 1 && starts[0].1 && !starts[1].1
+                    let heard = from - delay + 24_000
+                    assert starts[1].0 <= heard && starts[1].0 + 153 > heard
+                }
+            }
+        }
+    }
+}
+
+test "a card with a wrong clock does not make a recorded note start twice" {
+    // It claims that up to 20 ms not even computed are being heard already.
+    for skew in [100u64, 400, 960] {
+        for at in [5000u64, 5120, 17_300] {
+            let (starts, notes) = session(0, skew, 1, [(at + 24_000, at + 24_030)], 380)
+            assert notes.len() == 1 && starts.len() == 1 && starts[0].1
+        }
+    }
+}
+
+test "a key held for a whole turn goes on, and the song takes over when it is let go" {
+    let (starts, notes) = session(256, 0, 3, [(29_000, 59_000)], 800)
+    assert notes.len() == 1 && notes[0].len == 960
+    // At 53,000 the key was still down: the note waited for the turn after that.
+    assert starts[0].1 && starts[1].0 > 76_000 && starts[1].0 < 77_000
+}
+
+test "an old moment is told by the clock of now, also from before the loop turned" {
+    let l = daw.song.Link.new()
+    l.publish(daw.song.Clock { playing: true, played: 48_100, when: 1_000_000_000, delay: 0, loop_len: 48_000 })
+    // 10 ms ago are 480 frames: 47,620, or tick 1904.8.
+    let .Some(t) = l.heard_then(990_000_000) else { assert false; return }
+    assert (t - 1904.8).abs() < 0.01
+    // After the clock nothing is computed yet.
+    let .Some(n) = l.heard_then(1_050_000_000) else { assert false; return }
+    assert (n - 4.0).abs() < 0.01
+}
+
+test "the row of A is a piano: chords, octaves, and nothing left sounding" {
+    let r = Roll {}
+    assert r.tap(30, true, 1) is .None
+    r.toggle_piano()
+    assert !r.piano.on
+    r.piano.able = true
+    r.toggle_piano()
+    assert r.tap(30, true, 1) == .Some(daw.midi.Hit { pitch: 60, vel: 100, on: true, at: 1 })
+    // Held keys that repeat play once.
+    assert r.tap(30, true, 2) is .None
+    let .Some(p) = r.tap(25, true, 2) else { assert false; return }
+    assert p.pitch == 75
+    let _ = r.tap(45, true, 3)
+    let _ = r.tap(46, true, 3)
+    let .Some(q) = r.tap(17, true, 3) else { assert false; return }
+    assert q.pitch == 73 && q.vel == 80
+    // A goes up as it went down, an octave lower.
+    let .Some(u) = r.tap(30, false, 4) else { assert false; return }
+    assert u.pitch == 60 && !u.on
+    // Turned off with keys down, they still go up.
+    r.toggle_piano()
+    assert r.tap(25, false, 5) is .Some(_) && r.tap(31, true, 5) is .None
+    assert r.let_keys_go(6) == [daw.midi.Hit { pitch: 73, vel: 0, on: false, at: 6 }] && r.piano.down.is_empty()
+}

@@ -19,9 +19,10 @@ pub const MENU_W: f32 = 220.0
 pub const ITEM_H: f32 = 20.0
 
 /// The list under "File".
-const FILES: [(str, Msg); 9] = [
+const FILES: [(str, Msg); 10] = [
     ("New song   Ctrl+N", .Do { wish: .New }), ("Open...   Ctrl+O", .Do { wish: .Open }), ("Save   Ctrl+S", .Save), ("Save as...", .Do { wish: .SaveAs })
-    ("Export WAV...   Ctrl+R", .Do { wish: .Export }), ("Import MIDI...", .Do { wish: .ImportMidi }), ("Export MIDI...", .Do { wish: .ExportMidi })
+    ("Export song...   Ctrl+R", .Do { wish: .Export }), ("Export loop...", .Do { wish: .ExportLoop })
+    ("Import MIDI...", .Do { wish: .ImportMidi }), ("Export MIDI...", .Do { wish: .ExportMidi })
     ("Change layout   Ctrl+L", .Relayout), ("Quit   Ctrl+Q", .Quit)
 ]
 
@@ -31,7 +32,10 @@ pub fn Roll.open_menu(mut r: Roll, what: Menus, x: f32, y: f32) { r.menu = .Some
 pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
     let out: Vec<(str, bool)> = []
     match what {
-        .Files => for f in FILES { out.push((f.0.clone(), false)) }
+        .Files => {
+            for f in FILES { out.push((f.0.clone(), false)) }
+            for path in r.recent { out.push((song_label(path), false)) }
+        }
         .Instrument { track } => {
             let now = r.tracks[track].sound.path.clone()
             out.push((label(""), now.is_empty()))
@@ -45,6 +49,15 @@ pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
         }
     }
     out
+}
+
+/// What a song is called, and the folder it is in, which tells apart two with the same name.
+fn song_label(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    let n = parts.len()
+    let name = parts[n - 1].clone()
+    if std.text.ends_with(name, ".vein") { name = name[0..name.len() - 5].clone() }
+    if n > 2 { "$name   ${parts[n - 2]}" } else { name }
 }
 
 /// Where the list is, and how many lines show.
@@ -73,13 +86,13 @@ fn Roll.menu_wheel(mut r: Roll, m: Menu, dy: f32) {
 /// Does what line `i` says, and hands back what `update` has to do for it.
 fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
     match what {
-        .Files => return if i < FILES.len { .Some(FILES[i].1) } else { .None }
+        .Files => return .Some(if i < FILES.len { FILES[i].1 } else { .Do { wish: .Recent { index: i - FILES.len } } })
         .Instrument { track } => {
             let n = r.instruments.len()
             if i == n + 1 { return .Some(.Do { wish: .Sample { track } }) }
             if i > n { return .Some(.Editor) }
             let path = if i == 0 { "" } else { r.instruments[i - 1].clone() }
-            if path != r.tracks[track].sound.path { r.swap = .Some(Swap { track, path }) }
+            r.play_on(track, path, .None)
         }
         .Preset { track } => r.set_preset(track, i)
     }
@@ -95,11 +108,13 @@ fn menu_paint(r: Roll, mut v: ui.View<Msg>, m: Menu) {
         let y = p.y + k.to_f32() * ITEM_H
         let hot = r.line_at(m, r.px, r.py) == .Some(i)
         if hot { fill(mut v, p.x, y, p.w, ITEM_H, rgb(HOT)) }
+        // The songs opened lately, apart from the rest.
+        if m.what is .Files && i == FILES.len { fill(mut v, p.x, y, p.w, 1.0, rgb(LINE)) }
         // What is chosen now has a mark of its own.
         if all[i].1 { fill(mut v, p.x, y, 3.0, ITEM_H, rgb(ACCENT)) }
-        // The keys that do the same go on the right.
+        // After three spaces, the keys that do the same or the folder it is in.
         let parts = std.text.split(all[i].0, "   ")
-        let keys = if parts.len() > 1 { 60.0f32 } else { 0.0 }
+        let keys = if parts.len() > 1 { 78.0f32 } else { 0.0 }
         words(mut v, parts[0], p.x + 10.0, y, p.w - 20.0 - keys, ITEM_H, BIG, if hot || all[i].1 { STRONG } else { TEXT }, .Left)
         if keys > 0.0 { words(mut v, parts[1], p.x + p.w - 10.0 - keys, y, keys, ITEM_H, SMALL, if hot { TEXT } else { FAINT }, .Right) }
     }

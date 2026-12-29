@@ -1,0 +1,137 @@
+/// Files that are right, files that are strange and files that are broken.
+namespace daw.smf
+
+priv fn note(start: u32, len: u32, pitch: u8, vel: u8) -> daw.song.Note { daw.song.Note { start, len, pitch, vel } }
+
+/// A file of these tracks, each given as its bytes.
+priv fn file(format: u8, division: u16, tracks: Vec<Vec<u8>>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("MThd")
+    out.push_bytes([0u8, 0, 0, 6, 0, format, 0, tracks.len().to_u8()])
+    out.push_u16_be(division)
+    for t in tracks {
+        out.push_str("MTrk")
+        out.push_u32_be(t.len().to_u32())
+        out.push_bytes(t)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn song() -> daw.roll.Roll {
+    let r = daw.roll.Roll { tempo: 9350 }
+    r.tracks = [daw.roll.Track { name: "Baño" }, daw.roll.Track { name: "Gone" }, daw.roll.Track { name: "Kit" }]
+    r.alive = 5
+    r.tracks[0].notes = [note(0, 960, 60, 100), note(960, 1, 60, 1), note(960, 5000, 127, 127), note(100_000, 240, 0, 64)]
+    r.tracks[1].notes = [note(0, 960, 1, 1)]
+    r.tracks[2].notes = [note(0, 0, 0, 0), note(7, 13, 36, 90)]
+    r.tracks[2].sound.path = daw.inst.DRUMS.clone()
+    r
+}
+
+test "what is written is read back, without the removed tracks" {
+    let r = song()
+    let b = read(write(r))?
+    assert b.tempo == 9350 && b.tracks.len() == 2 && b.alive == 3 && b.says == ""
+    assert b.tracks[0].name == "Baño" && b.tracks[1].name == "Kit"
+    assert b.tracks[0].notes == r.tracks[0].notes
+    assert b.tracks[1].notes == [note(7, 13, 36, 90)]
+    assert b.tracks[0].sound.path == "" && b.tracks[1].sound.path == daw.inst.DRUMS
+    // 100,240 ticks are 26.1 bars.
+    assert b.loop_ticks == 27.0 * 3840.0
+    assert write(b) == write(read(write(b))?)
+}
+
+test "a demo song survives, whatever overlaps in it cut as it sounds" {
+    let r = daw.roll.Roll.demo(2000)
+    let b = read(write(r))?
+    let again = read(write(b))?
+    assert b.tracks[0].notes == again.tracks[0].notes && b.tracks[0].notes.len() > 1500
+    // No pitch sounds twice at once.
+    let free: [u32; 128] = [0u32; 128]
+    for n in b.tracks[0].notes {
+        assert n.start >= free[n.pitch.to_u64()]
+        free[n.pitch.to_u64()] = n.start + n.len
+    }
+}
+
+test "format 0 is split by channel, with running status, another resolution and drums on 10" {
+    // 96 ticks per quarter: a note on channel 1 with running status, one on 10, one on 3.
+    let t: Vec<u8> = [0u8, 0xff, 3, 2, 72, 105, 0, 0xff, 0x51, 3, 7, 0xa1, 0x20, 96, 0xff, 0x51, 3, 1, 0, 0
+        0, 0x90, 60, 100, 48, 60, 0, 0, 62, 90, 0, 0x99, 36, 127, 48, 0x82, 5, 0, 0, 0x92, 5, 80, 0, 0x80, 62, 0, 0, 0x89, 36, 0, 0x81, 0, 0x82, 5, 0, 0, 0xff, 0x2f, 0]
+    let r = read(file(0, 96, [t]))?
+    assert r.tempo == 12000 && r.tracks.len() == 3
+    assert r.tracks[0].name == "Channel 1" && r.tracks[1].name == "Drums" && r.tracks[2].name == "Channel 3"
+    assert r.tracks[0].notes == [note(960, 480, 60, 100), note(1440, 480, 62, 90)]
+    assert r.tracks[1].notes == [note(1440, 480, 36, 127)] && r.tracks[1].sound.path == daw.inst.DRUMS
+    assert r.tracks[2].notes == [note(1920, 1280, 5, 80)]
+}
+
+test "a pitch played again before it is let go is cut, and nobody hangs" {
+    // On, on again, off, off: the second one lasts until the last off.
+    let a: Vec<u8> = [0u8, 0x90, 60, 100, 10, 60, 90, 10, 60, 0, 10, 60, 0]
+    assert read(file(1, 960, [a]))?.tracks[0].notes == [note(0, 10, 60, 100), note(10, 20, 60, 90)]
+    // Only one off: it is over there, not at the end of the track.
+    let b: Vec<u8> = [0u8, 0x90, 60, 100, 10, 60, 90, 10, 60, 0, 100, 0xff, 0x2f, 0]
+    assert read(file(1, 960, [b]))?.tracks[0].notes == [note(0, 10, 60, 100), note(10, 10, 60, 90)]
+    // None: it ends with the track.
+    let c: Vec<u8> = [0u8, 0x90, 60, 100, 100, 0xff, 0x2f, 0]
+    assert read(file(1, 960, [c]))?.tracks[0].notes == [note(0, 100, 60, 100)]
+    // On and off at once: a hit of one tick.
+    let d: Vec<u8> = [5u8, 0x99, 36, 100, 0, 36, 0]
+    assert read(file(1, 960, [d]))?.tracks[0].notes == [note(5, 1, 36, 100)]
+}
+
+test "of more than 16 tracks the ones with most notes stay, and it says so" {
+    let tracks: Vec<Vec<u8>> = []
+    for i in 0..20u64 {
+        let t: Vec<u8> = [0u8, 0xff, 3, 1, (65 + i).to_u8()]
+        // The first four have one note and the others two.
+        for _ in 0..if i < 4 { 1u64 } else { 2 } { for x in [0u8, 0x90, 60, 100, 10, 60, 0] { t.push(x) } }
+        tracks.push(t)
+    }
+    let r = read(file(1, 480, tracks))?
+    assert r.tracks.len() == 16 && r.tracks[0].name == "E" && r.tracks[15].name == "T"
+    assert r.says == "Only the 16 tracks with most notes of 20"
+}
+
+test "the least and the most: no notes, film time, old text and a tempo out of range" {
+    let empty = read(file(1, 480, [[0u8, 0xff, 0x2f, 0]]))?
+    assert empty.tracks.len() == 1 && empty.tracks[0].notes.is_empty() && empty.says == "There are no notes in it"
+    assert read(write(daw.roll.Roll {}))?.tracks.len() == 1
+    // 25 frames of 40: a tick is a millisecond, and half a second a quarter.
+    let film = read(file(1, 0xe728, [[0u8, 0x90, 60, 100, 0x83, 0x74, 60, 0]]))?
+    assert film.tracks[0].notes == [note(0, 960, 60, 100)]
+    let old = read(file(1, 480, [[0u8, 0xff, 3, 5, 66, 97, 0xf1, 10, 111, 0, 0xff, 0x51, 3, 0, 0, 1, 0, 0x90, 60, 100, 10, 60, 0]]))?
+    assert old.tracks[0].name == "Bañ o" && old.tempo == daw.song.MAX_TEMPO.to_u32()
+}
+
+priv fn refused(b: [u8]) -> bool { (try read(b)) is .Err(_) }
+
+test "what is not a song is refused, and half a song is half read" {
+    assert refused([]) && refused(std.bytes.of_str("MThd")) && refused(std.bytes.of_str("RIFF of something else")) && refused(file(2, 480, [])) && refused(file(1, 0, [])) && refused(file(1, 480, []))
+    let whole = write(daw.roll.Roll.demo(300))
+    let half = read(whole[0..whole.len() / 2])?
+    assert half.tracks[0].notes.len() > 100 && half.tracks[0].notes.len() < 200
+    assert half.says == "The file is damaged; this is what could be read"
+}
+
+test "no damage makes it crash, and what it reads can always be played" {
+    let whole = write(song())
+    let seed: u64 = 7
+    let good: u64 = 0
+    for round in 0..20_000u64 {
+        let b = whole.clone()
+        for _ in 0..1 + round % 6 {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            let at = seed / 64 % b.len()
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            b[at] = if seed % 65536 < 20_000 { 255 } else { (seed / 256 % 256).to_u8() }
+        }
+        if round % 3 == 0 { b.truncate(seed / 64 % b.len()) }
+        let r = try { read(b)? } catch { Bad { .. } => continue }
+        good += 1
+        assert r.tracks.len() >= 1 && r.tracks.len() <= 16 && r.loop_ticks >= 3840.0
+        for t in r.tracks { for n in t.notes { assert n.len > 0 && n.pitch < 128 && n.vel > 0 && n.vel < 128 && n.start.to_u64() + n.len.to_u64() <= LAST } }
+    }
+    assert good > 1000
+}

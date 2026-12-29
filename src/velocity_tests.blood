@@ -1,7 +1,7 @@
 /// The gestures over the velocities.
 namespace daw.roll
 
-/// 48 points per beat. The lane is 72 tall.
+/// 48 points per beat. The lane is 64 tall.
 priv fn lane(vels: Vec<u8>) -> Roll {
     let r = Roll { w: 1280.0, h: 800.0, velocity: true }
     for i in 0..vels.len() { let _ = r.add(daw.song.Note { start: (i * 960).to_u32(), len: 240, pitch: 60, vel: vels[i] }) }

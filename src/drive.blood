@@ -1,5 +1,7 @@
 /// Runs the window without a screen from a script, for tests and pictures of the interface:
-/// `drawblood drive SCRIPT [SONG]`. There is no sound. One order per line:
+/// `drawblood drive SCRIPT [SONG]`. There is no sound, but there is an engine: during `wait` the song
+/// plays, the plugins load, without their windows, and files are read and written, as in the real
+/// program. One order per line:
 ///
 ///     size 1280 800
 ///     down X Y [ctrl|shift|alt]...     right X Y       move X Y [...]     up
@@ -7,8 +9,15 @@
 ///     double X Y [...]                 type TEXT       (each letter, as keys)
 ///     key CHAR|F2|Backspace|Tab|Enter|Escape|Delete|Left|Right|Up|Down|Space [...]
 ///     instrument TRACK PATH            meters LEVEL    play               head TICK
+///     tap CODE TICK                    untap CODE TICK (keys of the piano)      midi FILE.mid (writes it)
+///     import FILE.mid (reads it in place of the song)
 ///     shot FILE.png                    save FILE.vein  time    remake     say
+///     wait MS                          close              autosave
+///     home FOLDER                      settings FILE      engine
 ///
+/// `close` is the window's own button, and `autosave` makes it time for the recovery copy. Copies of
+/// songs without a name go to `home`, and settings are only kept with `settings`. `engine` prints
+/// what the engine is playing, and the longest that a frame has taken since the last time.
 /// `time` prints how long 200 whole frames take to build, `remake` how long the miniatures of the
 /// arrangement take when the zoom changes, and `say` what the song is like.
 namespace daw.drive
@@ -35,7 +44,26 @@ priv fn press(mut sh: ui.Window, mut scene: ui.Scene<daw.roll.Msg>, mut r: daw.r
     }
 }
 
-pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+/// A frame of the program without drawing it, and what the sound card would have asked for.
+priv fn live(mut r: daw.roll.Roll, mut f: daw.files.Files, mut k: daw.host.Desk, mut v: daw.out.Voice, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires) -> bool needs { std.sys.Stdio, std.Unsafe, daw.vst3.Sys } {
+    k.step(mut r, link, w.asks, w.told)
+    let going = daw.files.step(mut f, mut r, mut k, link, w)
+    let _ = daw.win.sync(mut r, link, r.parts_w(), 0.007)
+    let _ = r.browser_ready()
+    for _ in 0..2u64 {
+        v.obey(link)
+        let clock = v.song.clock()
+        clock.when = std.perf.now_ns()
+        let peak = v.cycle(128)
+        link.with() { l =>
+            l.publish(clock)
+            l.meter(daw.song.MAX_TRACKS, peak)
+        }
+    }
+    going
+}
+
+pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw.files.Wires) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.Unsafe, daw.vst3.Sys } fails { std.sys.IoError } {
     let (w, h) = (1280.0f32, 800.0f32)
     for l in std.text.lines(script) {
         let o = std.text.split(std.text.trim(l), " ")
@@ -54,11 +82,22 @@ pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.s
     scene.reserve_paint(4096)
     r.w = w
     r.h = h
+    let _ = r.browser_ready()
     // As if the window had been clicked, or letters would not reach it.
     let _ = scene.step_host_with(r, mut sh, daw.roll.draw)
     for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
         let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0, a: 9600, b: 8000, t_ns: 1000 }, mut scene, mut r, daw.roll.draw) { _, move _msg, move cmds => move cmds }
     }
+    let link = std.sync.Shared.new(daw.song.Link.new())
+    defer std.sync.Shared.release(move link)
+    let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
+    r.give(mut song)
+    let voice = daw.out.Voice.playing(.Song, 1.0, song)
+    let k = daw.host.Desk.new()
+    k.hidden = true
+    k.start(r, wires.asks)
+    let slowest: u64 = 0
+    r.piano.able = true
     for l in std.text.lines(script) {
         let line = std.text.trim(l)
         if line.is_empty() || std.text.starts_with(line, "#") { continue }
@@ -82,8 +121,8 @@ pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.s
             let (x1, y1) = (number(o, 3), number(o, 4))
             send(mut r, .Press { x, y, mods: m })
             for i in 1..=8u64 {
-                let f = i.to_f32() / 8.0
-                send(mut r, .Point { x: x + (x1 - x) * f, y: y + (y1 - y) * f, mods: m })
+                let part = i.to_f32() / 8.0
+                send(mut r, .Point { x: x + (x1 - x) * part, y: y + (y1 - y) * part, mods: m })
             }
             send(mut r, .Release)
         } else if o[0] == "wheel" { send(mut r, .Wheel { x, y, dx: number(o, 3), dy: number(o, 4), mods: m }) }
@@ -101,17 +140,57 @@ pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.s
             }
         }
         else if o[0] == "play" { daw.roll.play(mut r) }
-        else if o[0] == "head" { r.head = x }
+        else if o[0] == "head" {
+            r.head = x
+            r.roll_tape(x)
+        } else if o[0] == "tap" || o[0] == "untap" {
+            if r.tap(x.to_u32(), o[0] == "tap", 0) is .Some(h) { r.played(h, y) }
+        } else if o[0] == "midi" { std.sys.Fs.write(o[1], daw.smf.write(r))? }
+        else if o[0] == "import" {
+            let song = try { daw.smf.read(std.sys.Fs.read(o[1])?)? } catch {
+                daw.smf.Bad { why } => {
+                    std.sys.Stdio.eprintln("${o[1]}: $why")
+                    return 1
+                }
+                e => fail e
+            }
+            f.adopt(mut r, move song)
+        }
         else if o[0] == "save" { std.sys.Fs.write(o[1], std.bytes.of_str(daw.vein.write(r)))? }
         else if o[0] == "say" {
             let n: u64 = 0
             for k in r.tracks[r.cur].notes { if k.len > 0 { n += 1 } }
             std.sys.Stdio.eprintln("track=${r.cur}/${r.tracks.len()} notes=$n selected=${r.selected()} tempo=${r.tempo} loop=${r.loop_from}+${r.loop_ticks} head=${r.head} undo=${r.undo.len()} says='${r.says}'")
+        } else if o[0] == "wait" {
+            let until = std.perf.now_ns() + x.to_u64() * 1_000_000
+            while std.perf.now_ns() < until {
+                let start = std.perf.now_ns()
+                let going = live(mut r, mut f, mut k, mut voice, link, wires)
+                slowest = std.num.max(slowest, std.perf.now_ns() - start)
+                if !going {
+                    std.sys.Stdio.eprintln("closed")
+                    return 0
+                }
+                std.sys.Clock.sleep(std.time.millis(4))
+            }
+        } else if o[0] == "close" { if r.ask is .None { r.wish = .Some(.Quit) } }
+        else if o[0] == "autosave" { f.copied_at = 0 }
+        else if o[0] == "home" { f.home = o[1].clone() }
+        else if o[0] == "settings" { f.settings_file = o[1].clone() }
+        else if o[0] == "engine" {
+            let (n, plugins) = (0u64, 0u64)
+            for p in voice.song.parts {
+                for note in p.notes { if note.len > 0 { n += 1 } }
+                if p.plugin is .Some(_) { plugins += 1 }
+            }
+            std.sys.Stdio.eprintln("engine notes=$n plugins=$plugins playing=${voice.song.playing} tempo=${voice.song.tempo} title='${f.title(k)}' slowest_us=${slowest / 1000}")
+            slowest = 0
         } else if o[0] == "time" {
             let _ = r.song_ready(1)
             let start = std.perf.now_ns()
             for _ in 0..200u64 {
                 scene.invalidate()
+                let _ = r.browser_ready()
                 let _ = r.song_ready(1)
                 let _ = scene.step_host_with(r, mut sh, daw.roll.draw)
             }
@@ -124,13 +203,15 @@ pub fn run(script: str, mut r: daw.roll.Roll) -> u8 needs { ui.WindowHost, std.s
             }
             std.sys.Stdio.eprintln("the miniatures take ${(std.perf.now_ns() - start) / 200_000} us")
         } else if o[0] == "shot" {
+            let _ = r.browser_ready()
             let _ = r.song_ready(1)
             scene.invalidate()
             let kind = scene.step_host_with(r, mut sh, daw.roll.draw)
             let _ = sh.present(mut scene, kind, true)
             if !sh.screenshot(o[1]) { std.sys.Stdio.eprintln("could not take ${o[1]}") }
         }
-        r.outbox = []
+        let _ = daw.win.sync(mut r, link, r.parts_w(), 0.007)
+        voice.obey(link)
     }
     0
 }

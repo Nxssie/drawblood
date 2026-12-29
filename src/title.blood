@@ -109,7 +109,7 @@ fn title_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     if r.layout == .Split {
         let b = others_at(w)
         let (x, y) = r.pointer(.Title)
-        switch(mut v, "Other tracks", b, r.others, ACCENT, r.free() && b.contains(x, y))
+        switch(mut v, "Other tracks", b, lit_if(r.others, ACCENT), r.free() && b.contains(x, y))
         end = b.x - 8.0
     }
     let .Some(i) = r.clip_shown() else {
