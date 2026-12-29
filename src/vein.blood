@@ -1,16 +1,21 @@
 /// `.vein` files. Plain text: a version line, the tempo, the loop and the tracks, in ticks:
 ///
-///     vein 3
+///     vein 4
 ///     bpm 120
 ///     loop 30720
 ///     from 3840
 ///     master 700
 ///     effects 500 400 700 4 450 700
+///     scale C# Minor
+///     swing 58 16
 ///     track NAME
 ///     level 1000
 ///     pan 1000
 ///     reverb 200
 ///     delay 100
+///     drive 300
+///     duck 600
+///     key
 ///     mute
 ///     solo
 ///     plugin /PATH/TO/NAME.vst3
@@ -26,10 +31,14 @@
 /// inside it; notes without one get theirs when the song is opened. `from` is where the loop
 /// starts. `effects` has the controls of the reverb and the delay, in the order of
 /// `daw.mix.Effects`.
-/// What is at its usual value is left out. Version 1 had one track and no `track` line.
+/// `swing` is how much of each pair the first note takes, in hundredths, and whether of sixteenths
+/// or eighths. `drive` is a track's distortion, `duck` how much it gives way when the track with
+/// `key` plays.
+/// What is at its usual value is left out. Version 1 had one track and no `track` line. A song that
+/// uses nothing newer is written as version 3, which drawblood 0.1 opens.
 namespace daw.vein
 
-const VERSION: u64 = 3
+const VERSION: u64 = 4
 /// No note ends after this tick, more than a day at 120 bpm. It keeps every sum in 32 bits.
 const MAX_TICK: u32 = 1_000_000_000
 
@@ -42,7 +51,9 @@ pub struct Bad { line: u64, why: str }
 pub struct Sound { path: str = "", state: str = "", params: Vec<u32> = [] }
 
 pub fn write(r: daw.roll.Roll) -> str {
-    let lines: Vec<str> = ["vein $VERSION", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
+    let newer = r.tune.kind != 0 || r.swing.part != 50
+    for i in 0..r.tracks.len() { if r.is_alive(i) && (r.tracks[i].drive > 0 || r.tracks[i].duck > 0 || r.key == .Some(i)) { newer = true } }
+    let lines: Vec<str> = ["vein ${if newer { VERSION } else { 3 }}", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
     if r.loop_from > 0.0 { lines.push("from ${r.loop_from.to_u32()}") }
     lines.push("master ${r.master}")
     if r.effects != daw.mix.usual() {
@@ -50,6 +61,8 @@ pub fn write(r: daw.roll.Roll) -> str {
         for v in r.effects { l.push(" $v") }
         lines.push(l)
     }
+    if r.tune.kind != 0 { lines.push("scale ${daw.roll.ROOTS[r.tune.root.to_u64()]} ${daw.roll.scale_names()[r.tune.kind.to_u64()]}") }
+    if r.swing.part != 50 { lines.push("swing ${r.swing.part} ${if r.swing.eighths { "8" } else { "16" }}") }
     for i in 0..r.tracks.len() {
         if !r.is_alive(i) { continue }
         lines.push("track ${r.tracks[i].name}")
@@ -57,6 +70,9 @@ pub fn write(r: daw.roll.Roll) -> str {
         if r.tracks[i].pan != 1000 { lines.push("pan ${r.tracks[i].pan}") }
         if r.tracks[i].reverb > 0 { lines.push("reverb ${r.tracks[i].reverb}") }
         if r.tracks[i].delay > 0 { lines.push("delay ${r.tracks[i].delay}") }
+        if r.tracks[i].drive > 0 { lines.push("drive ${r.tracks[i].drive}") }
+        if r.tracks[i].duck > 0 { lines.push("duck ${r.tracks[i].duck}") }
+        if r.key == .Some(i) { lines.push("key") }
         if r.tracks[i].mute { lines.push("mute") }
         if r.tracks[i].solo { lines.push("solo") }
         if !r.tracks[i].sound.path.is_empty() {
@@ -114,7 +130,19 @@ pub fn read(text: str) -> daw.roll.Roll fails { Bad } {
             r.master = number(w[1], 0, daw.roll.LOUDEST.to_u32(), line)?
         } else if w[0] == "effects" && w.len() == daw.mix.EFFECTS + 1 {
             for k in 0..daw.mix.EFFECTS { r.effects[k] = number(w[k + 1], 0, daw.mix.most(k), line)? }
-        } else if w[0] == "pan" && w.len() == 2 {
+        } else if w[0] == "scale" && w.len() >= 3 {
+            let root = daw.roll.ROOTS.find_index({ n => n == w[1] })
+            let kind = daw.roll.scale_names().find_index({ n => n == l[7 + w[1].len()..l.len()] })
+            if root is .None || kind is .None { fail Bad { line, why: "\"$l\" is not a scale" } }
+            r.tune = daw.roll.Tune { root: (root ?? 0).to_u32(), kind: (kind ?? 0).to_u32() }
+        } else if w[0] == "swing" && w.len() == 3 && (w[2] == "8" || w[2] == "16") {
+            r.swing = daw.song.Swing { part: number(w[1], 50, 75, line)?, eighths: w[2] == "8" }
+        } else if w[0] == "drive" && w.len() == 2 {
+            r.tracks[t].drive = number(w[1], 0, 1000, line)?
+        } else if w[0] == "duck" && w.len() == 2 {
+            r.tracks[t].duck = number(w[1], 0, 1000, line)?
+        } else if w[0] == "key" && w.len() == 1 { r.key = .Some(t) }
+        else if w[0] == "pan" && w.len() == 2 {
             r.tracks[t].pan = number(w[1], 0, 2000, line)?
         } else if w[0] == "reverb" && w.len() == 2 {
             r.tracks[t].reverb = number(w[1], 0, 1000, line)?

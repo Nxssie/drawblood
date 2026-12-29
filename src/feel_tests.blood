@@ -1,0 +1,75 @@
+/// Swing, distortion and giving way, as the realtime thread plays them.
+namespace daw.song
+
+test "swing leaves the first of each pair where it is, and is undone" {
+    for eighths in [false, true] {
+        for part in 50..=75u32 {
+            let s = Swing { part, eighths }
+            let pair = s.half() * 2
+            assert s.at(pair * 3) == pair * 3
+            assert s.at(pair * 3 + s.half()) == pair * 3 + pair * part.to_u64() / 100
+            for t in 0..pair * 2 {
+                assert s.at(t) >= t && s.at(t) <= t + LATEST && s.at(t + 1) >= s.at(t)
+                let back = s.undo(s.at(t))
+                assert back <= t && t - back <= 2
+            }
+        }
+    }
+}
+
+/// The frames where the first track starts a note, playing in cycles of `block`.
+priv fn beats_of(s: Song, frames: u64, block: u64) -> Vec<u64> {
+    let own = s.clone()
+    let mix: Vec<f32> = Vec.filled(block * 2, 0.0)
+    let out: Vec<u64> = []
+    own.apply(.Play)
+    for c in 0..frames / block {
+        own.render(mut mix, block)
+        for i in 0..64u64 { if own.parts[0].beats[0] >> i & 1 == 1 { out.push(c * block + i * daw.duck.STEP) } }
+        let _ = own.mix(mut mix, block)
+    }
+    out
+}
+
+test "with swing every note sounds once a turn, late when it has to be" {
+    let s = Song.new(TEMPO, 1920)
+    for i in 0..8u32 { s.apply(.Set { track: 0, slot: i, note: Note { start: i * 240, len: 100, pitch: 60 + i.to_u8() } }) }
+    s.apply(.Swing { swing: Swing { part: 67 } })
+    // Two turns of 48000 frames. A sixteenth is 6000, and the second of each pair comes 2040 later.
+    let all = beats_of(s, 96000, 64)
+    assert all.len() == 16
+    for i in 0..16u64 {
+        let want = i * 6000 + if i % 2 == 1 { 2025 } else { 0 }
+        assert all[i] + 64 > want && all[i] <= want + 64
+    }
+}
+
+/// How loud the track sounds in each of `n` cycles of 128 frames, one with a note held all along.
+priv fn levels(duck: u32, kick: bool, n: u64) -> Vec<f32> {
+    let s = Song.new(TEMPO, 30720)
+    s.apply(.Set { track: 0, slot: 0, note: Note { start: 0, len: 30000, pitch: 57 } })
+    s.apply(.Set { track: 1, slot: 0, note: Note { start: 960, len: 100, pitch: if kick { 36 } else { 42 } } })
+    s.apply(.Level { track: 1, level: 0 })
+    s.apply(.Duck { track: 0, value: duck })
+    s.apply(.KeyTrack { track: 1, kick: true })
+    s.apply(.Play)
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    let out: Vec<f32> = []
+    for _ in 0..n {
+        for i in 0..256u64 { mix[i] = 0.0 }
+        s.render(mut mix, 128)
+        out.push(s.mix(mut mix, 128))
+    }
+    out
+}
+
+test "a track gives way to a kick that is not even heard, and comes back" {
+    let (plain, ducked, hat) = (levels(0, true, 400), levels(1000, true, 400), levels(1000, false, 400))
+    // The kick comes at frame 24000, cycle 187.
+    assert plain[..180] == ducked[..180] && hat == plain
+    let low: f32 = 1.0
+    for i in 190..196u64 { low = std.num.min(low, ducked[i] / plain[i]) }
+    assert low < 0.05
+    // An eighth later, 12000 frames, it is whole again.
+    assert plain[290..] == ducked[290..]
+}

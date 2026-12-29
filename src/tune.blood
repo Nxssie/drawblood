@@ -1,0 +1,235 @@
+/// The key of the song and what comes with it: new notes and those that are moved land on its scale,
+/// and one click can put a whole chord. What is already written never changes by itself, and Alt
+/// leaves the scale aside. Then the feel: swing, and notes a little less exact than a machine's.
+namespace daw.roll
+
+/// `kind` counts in `SCALES`; 0 is no scale. `root` is how many semitones over C.
+@derive(Copy, Eq, Show)
+pub struct Tune { root: u32 = 0, kind: u32 = 0 }
+
+/// Each with its semitones over the root, a digit each: `a` is 10 and `b` is 11.
+const SCALES: [(str, str); 13] = [
+    ("No scale", "0123456789ab"), ("Major", "024579b"), ("Minor", "023578a"), ("Harmonic minor", "023578b"), ("Melodic minor", "023579b")
+    ("Dorian", "023579a"), ("Phrygian", "013578a"), ("Lydian", "024679b"), ("Mixolydian", "024579a"), ("Spanish", "014578a")
+    ("Major pentatonic", "02479"), ("Minor pentatonic", "0357a"), ("Blues", "03567a")
+]
+pub const ROOTS: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+/// What a click puts, in steps of a scale of seven.
+const CHORDS: [(str, str); 8] = [("One note", "0"), ("Triad", "024"), ("Seventh", "0246"), ("Ninth", "02468"), ("Sus 2", "014"), ("Sus 4", "034"), ("Fifth", "04"), ("Octave", "07")]
+
+pub fn scale_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for s in SCALES { out.push(s.0.clone()) }
+    out
+}
+
+/// A scale as steps that go up and down. Step 0 is the root under pitch 0, so none is negative.
+struct Ladder { root: u64, steps: Vec<u64> }
+
+fn digit(b: u8) -> u64 { if b >= 'a' { (b - 'a').to_u64() + 10 } else { (b - '0').to_u64() } }
+
+fn digits(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.len() { out.push(digit(s.byte(i))) }
+    out
+}
+
+fn Tune.ladder(t: Tune) -> Ladder { Ladder { root: t.root.to_u64(), steps: digits(SCALES[t.kind.to_u64()].1) } }
+
+/// The step a pitch is on, or the one under it.
+fn Ladder.step(l: Ladder, pitch: u64) -> u64 {
+    let over = pitch + 12 - l.root
+    let i = l.steps.len()
+    while l.steps[i - 1] > over % 12 { i -= 1 }
+    over / 12 * l.steps.len() + i - 1
+}
+
+fn Ladder.pitch(l: Ladder, step: u64) -> i64 {
+    let n = l.steps.len()
+    (l.root + step / n * 12 + l.steps[step % n]).to_i64() - 12
+}
+
+fn Ladder.has(l: Ladder, pitch: u64) -> bool { l.steps.contains((pitch + 12 - l.root) % 12) }
+
+/// The closest pitch of the scale; between two, the lower one.
+fn Ladder.nearest(l: Ladder, pitch: i64) -> u64 {
+    let p = std.num.clamp(pitch, 0, 127)
+    let under = l.step(p.to_u64())
+    let (low, high) = (l.pitch(under), l.pitch(under + 1))
+    if low >= 0 && (p - low <= high - p || high > 127) { low.to_u64() } else { high.to_u64() }
+}
+
+/// The scale notes have to be on, if there is one. The pads of a drum kit are not notes.
+fn Roll.ladder(r: Roll) -> Option<Ladder> {
+    if r.tune.kind == 0 || r.tracks[r.cur].sound.path == daw.inst.DRUMS { .None } else { .Some(r.tune.ladder()) }
+}
+
+pub fn Roll.set_tune(mut r: Roll, t: Tune) {
+    if t.kind.to_u64() >= SCALES.len || t.root > 11 || t == r.tune { return }
+    r.tune = t
+    r.dirty = true
+}
+
+/// The pitches a click at `pitch` puts, the one clicked first. Without a scale, or with `exact`,
+/// chords are major.
+fn Roll.chord_at(r: Roll, pitch: u8, exact: bool) -> Vec<u8> {
+    let scale: Option<Ladder> = if exact { .None } else { r.ladder() }
+    let base = pitch.to_i64()
+    if scale is .Some(l) { base = l.nearest(base).to_i64() }
+    let out: Vec<u8> = [base.to_u8()]
+    if r.tracks[r.cur].sound.path == daw.inst.DRUMS { return out }
+    let major = digits(SCALES[1].1)
+    for d in digits(CHORDS[r.chord].1) {
+        let p = base + (d / 7 * 12 + major[d % 7]).to_i64()
+        if scale is .Some(l) {
+            // A scale with fewer steps, or more, has no thirds to count: the closest it has.
+            if l.steps.len() == 7 { p = l.pitch(l.step(base.to_u64()) + d) } else if p <= 127 { p = l.nearest(p).to_i64() }
+        }
+        if p <= 127 && !out.contains(p.to_u8()) { out.push(p.to_u8()) }
+    }
+    out
+}
+
+/// Moves `r.group` as `shift` does, but `steps` steps along the scale, on which every note ends.
+fn Roll.climb(mut r: Roll, l: Ladder, ticks: i64, steps: i64) {
+    let (low, high) = (127u64, 0u64)
+    for b in r.group {
+        low = std.num.min(low, l.step(b.note.pitch.to_u64()))
+        high = std.num.max(high, l.step(b.note.pitch.to_u64()))
+    }
+    let by = std.num.max(steps, -(low.to_i64()))
+    while l.pitch((low.to_i64() + by).to_u64()) < 0 { by += 1 }
+    while high.to_i64() + by > 0 && l.pitch((high.to_i64() + by).to_u64()) > 127 { by -= 1 }
+    let was = r.group.clone()
+    for i in 0..was.len() {
+        let to = std.num.clamp(l.pitch((l.step(was[i].note.pitch.to_u64()).to_i64() + by).to_u64()), 0, 127)
+        was[i].note.pitch = to.to_u8()
+    }
+    let kept = std.mem.replace(mut r.group, move was)
+    r.shift(ticks, 0)
+    r.group = move kept
+}
+
+/// Puts the selected notes, or all of the track's if none are, on the scale.
+fn Roll.fit_scale(mut r: Roll) {
+    let .Some(l) = r.ladder() else {
+        r.says = if r.tune.kind == 0 { "Choose a scale first" } else { "A drum kit has no scale" }
+        return
+    }
+    if r.busy() { return }
+    let all = r.selected() == 0
+    let moved: u64 = 0
+    for i in 0..r.tracks[r.cur].notes.len() {
+        let n = r.tracks[r.cur].notes[i]
+        if n.len == 0 || !all && !r.picked(i) || l.has(n.pitch.to_u64()) { continue }
+        r.set(r.cur, i, daw.song.Note { pitch: l.nearest(n.pitch.to_i64()).to_u8(), ..n })
+        moved += 1
+    }
+    r.says = if moved == 0 { "Every note is already in the scale" } else if moved == 1 { "1 note moved to the scale" } else { "$moved notes moved to the scale" }
+    r.finish()
+}
+
+/// How far each note can go from where it is, in ticks, and how much harder or softer it can be.
+const LOOSE_TICKS: u64 = 12
+const LOOSE_VEL: u64 = 10
+
+/// Moves the selected notes, or all of the track's if none are, a little, each one its own way. None
+/// leaves its clip.
+fn Roll.humanise(mut r: Roll) {
+    if r.busy() { return }
+    let all = r.selected() == 0
+    // Another time, another way.
+    let seed = r.strokes * 7919 + 1
+    let moved: u64 = 0
+    for i in 0..r.tracks[r.cur].notes.len() {
+        let n = r.tracks[r.cur].notes[i]
+        if n.len == 0 || !all && !r.picked(i) { continue }
+        seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+        let by = (seed / 65536 % (LOOSE_TICKS * 2 + 1)).to_i64() - LOOSE_TICKS.to_i64()
+        seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+        let harder = (seed / 65536 % (LOOSE_VEL * 2 + 1)).to_i64() - LOOSE_VEL.to_i64()
+        let (low, high) = (0i64, LAST)
+        if clip_in(r.tracks[r.cur].clips, n.start) is .Some(k) {
+            low = r.tracks[r.cur].clips[k].start.to_i64()
+            high = r.tracks[r.cur].clips[k].end().to_i64() - 1
+        }
+        r.set(r.cur, i, daw.song.Note {
+            start: std.num.clamp(n.start.to_i64() + by, low, high).to_u32()
+            vel: std.num.clamp(n.vel.to_i64() + harder, 1, 127).to_u8(), ..n
+        })
+        moved += 1
+    }
+    r.says = if moved == 0 { "There are no notes here" } else { "Humanised ${if moved == 1 { "1 note" } else { "$moved notes" }}. Q puts them back on the grid" }
+    r.finish()
+}
+
+/// The swings of the list: how much of each pair the first half takes, in hundredths, and of what.
+const SWINGS: [daw.song.Swing; 9] = [
+    daw.song.Swing {}, daw.song.Swing { part: 54 }, daw.song.Swing { part: 58 }, daw.song.Swing { part: 62 }, daw.song.Swing { part: 67 }
+    daw.song.Swing { part: 54, eighths: true }, daw.song.Swing { part: 58, eighths: true }, daw.song.Swing { part: 62, eighths: true }, daw.song.Swing { part: 67, eighths: true }
+]
+
+fn swing_text(s: daw.song.Swing) -> str { if s.part == 50 { "No swing" } else { "${if s.eighths { "1/8" } else { "1/16" }}  ${s.part} %" } }
+
+pub fn Roll.set_swing(mut r: Roll, s: daw.song.Swing) {
+    if s.part < 50 || s.part > 75 || s == r.swing { return }
+    r.swing = s
+    r.dirty = true
+    r.outbox.push(.Swing { swing: s })
+}
+
+/// What the strip over the notes offers, from right to left, and how wide each one is.
+@derive(Copy, Eq, Show)
+pub enum Aid { Humanise, Swing, Chord, Scale, Root }
+
+const AIDS: [(Aid, f32); 5] = [(.Humanise, 60.0), (.Swing, 72.0), (.Chord, 64.0), (.Scale, 104.0), (.Root, 28.0)]
+
+/// Where each one is in the strip, in a window with room for it.
+fn Roll.aids(r: Roll) -> Vec<(Aid, ui.Rect)> {
+    let out: Vec<(Aid, ui.Rect)> = []
+    let x = r.place(.Title).w - 4.0 - if r.layout == .Split { OTHERS_W + APART } else { 0.0 }
+    for a in AIDS {
+        // The key and the scale go together.
+        if x - a.1 < CHIP_W + 8.0 + if a.0 == .Scale { AIDS[4].1 + 1.0 } else { 0.0 } { break }
+        x -= a.1
+        out.push((a.0, ui.Rect.new(x, 1.0, a.1, HEADER_H - 3.0)))
+        x -= if a.0 == .Scale { 1.0 } else { 5.0 }
+    }
+    out
+}
+
+/// A click on the strip. Says whether it was on one of them.
+fn Roll.aid_down(mut r: Roll, x: f32, y: f32) -> bool {
+    let p = r.place(.Title)
+    for a in r.aids() {
+        if !a.1.contains(x, y) { continue }
+        match a.0 {
+            .Humanise => r.humanise()
+            .Swing => r.open_menu(.Swing, p.x + a.1.x, p.bottom())
+            .Chord => r.open_menu(.Chord, p.x + a.1.x, p.bottom())
+            .Scale => r.open_menu(.Scale, p.x + a.1.x, p.bottom())
+            .Root => r.open_menu(.Root, p.x + a.1.x, p.bottom())
+        }
+        return true
+    }
+    false
+}
+
+fn aids_paint(r: Roll, mut v: ui.View<Msg>) -> f32 {
+    let (x, y) = r.pointer(.Title)
+    let left = r.place(.Title).w
+    for a in r.aids() {
+        let on = match a.0 { .Humanise => false, .Swing => r.swing.part != 50, .Chord => r.chord != 0, _ => r.tune.kind != 0 }
+        let says = match a.0 {
+            .Humanise => "Humanise"
+            .Swing => if on { swing_text(r.swing) } else { "Swing" }
+            .Chord => if on { CHORDS[r.chord].0.clone() } else { "Chord" }
+            .Scale => if on { SCALES[r.tune.kind.to_u64()].0.clone() } else { "Scale" }
+            .Root => ROOTS[r.tune.root.to_u64()].clone()
+        }
+        switch(mut v, says, a.1, lit_if(on, CHOSEN), r.free() && a.1.contains(x, y))
+        left = a.1.x
+    }
+    left
+}

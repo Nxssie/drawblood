@@ -136,6 +136,8 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
     let looks = r.look_back(step.looks)
     r.set_tempo(step.globals.tempo)
     r.set_loop(step.globals.loop_from, step.globals.loop_ticks)
+    r.set_tune(step.globals.tune)
+    r.set_swing(step.globals.swing)
     if step.globals.alive != r.alive {
         r.alive = step.globals.alive
         r.push_levels()
@@ -151,6 +153,16 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
 /// Lets a stopped song be heard while it is edited.
 fn Roll.preview(mut r: Roll, n: daw.song.Note) {
     if !r.playing { r.outbox.push(.Preview { track: r.cur.to_u8(), pitch: n.pitch, vel: n.vel }) }
+}
+
+/// The notes being dragged that start with the one the hand is on: a chord sounds whole.
+fn Roll.preview_group(mut r: Roll, start: u32) {
+    let done: u64 = 0
+    for i in 0..r.group.len() {
+        if r.group[i].note.start != start || done == 6 { continue }
+        r.preview(r.tracks[r.cur].notes[r.group[i].slot])
+        done += 1
+    }
 }
 
 pub fn Roll.picked(r: Roll, slot: u64) -> bool { slot < r.sel.len() && r.sel[slot] && r.tracks[r.cur].notes[slot].len > 0 }
@@ -211,11 +223,19 @@ pub fn Roll.press(mut r: Roll, x: f32, y: f32, exact: bool) {
     }
     r.sel = []
     let start = if exact { tick } else { std.f32.floor(tick / SNAP) * SNAP }
-    let n = daw.song.Note { start: std.num.max(start, 0.0).to_u32(), len: r.last_len, pitch: (127.0 - row).to_u8() }
-    let .Some(slot) = r.add(n) else { return }
-    r.preview(n)
-    r.group = [Before { track: r.cur, slot, note: n }]
-    r.edit = .Some(Edit { tool: .Move, slot, was: n, tick, row, x, y })
+    let chord = r.chord_at((127.0 - row).to_u8(), exact)
+    let all: Vec<Before> = []
+    for pitch in chord {
+        let n = daw.song.Note { start: std.num.max(start, 0.0).to_u32(), len: r.last_len, pitch }
+        let .Some(slot) = r.add(n) else { break }
+        r.preview(n)
+        // The notes of a chord stay together.
+        if chord.len() > 1 { r.pick(slot, true) }
+        all.push(Before { track: r.cur, slot, note: n })
+    }
+    if all.is_empty() { return }
+    r.edit = .Some(Edit { tool: .Move, slot: all[0].slot, was: all[0].note, tick, row: 127.0 - all[0].note.pitch.to_f32(), x, y })
+    r.group = all
 }
 
 /// The right button.
@@ -253,9 +273,12 @@ pub fn Roll.drag(mut r: Roll, x: f32, y: f32, exact: bool) {
         .Move => {
             let heard = r.tracks[r.cur].notes[e.slot].pitch
             let up = e.row - r.cam.row_at(y)
-            r.shift(round_to(by, step).to_i64(), up.to_i64())
-            let n = r.tracks[r.cur].notes[e.slot]
-            if n.pitch != heard { r.preview(n) }
+            let ticks = round_to(by, step).to_i64()
+            if up != 0.0 && !exact && r.ladder() is .Some(l) {
+                let to = l.nearest(e.was.pitch.to_i64() + up.to_i64())
+                r.climb(l, ticks, l.step(to).to_i64() - l.step(e.was.pitch.to_u64()).to_i64())
+            } else { r.shift(ticks, up.to_i64()) }
+            if r.tracks[r.cur].notes[e.slot].pitch != heard { r.preview_group(e.was.start) }
         }
         .Stretch => {
             let start = e.was.start.to_f32()
@@ -315,7 +338,11 @@ fn Roll.nudge(mut r: Roll, ticks: i64, pitch: i64) {
     if r.edit is .Some(_) { return }
     r.gather()
     if r.group.is_empty() { return }
-    r.shift(ticks, pitch)
+    if pitch != 0 && r.ladder() is .Some(l) {
+        // An arrow goes to the next step of the scale, and with Shift, a whole octave.
+        let steps = if pitch.abs() >= 12 { l.steps.len().to_i64() } else { 1 }
+        r.climb(l, ticks, if pitch > 0 { steps } else { -steps })
+    } else { r.shift(ticks, pitch) }
     if pitch != 0 { r.preview(r.tracks[r.cur].notes[r.group[0].slot]) }
     r.finish()
 }

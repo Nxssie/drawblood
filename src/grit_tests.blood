@@ -1,0 +1,88 @@
+/// The distortion on its own.
+namespace daw.grit
+
+priv fn wave(turns: f32, level: f32, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..n {
+        let x = std.f32.sin(i.to_f32() * turns * 6.2831855) * level
+        out.push(x)
+        out.push(-x)
+    }
+    out
+}
+
+priv fn bent(xs: Vec<f32>, value: u32, block: u64) -> Vec<f32> {
+    let g = Grit {}
+    g.set(value)
+    g.drive = g.to
+    let out = xs.clone()
+    let at: u64 = 0
+    while at < out.len() {
+        let n = std.num.min(block * 2, out.len() - at)
+        g.render(mut out[at..at + n], n / 2)
+        at += n
+    }
+    out
+}
+
+priv fn loud(xs: Vec<f32>) -> f32 {
+    let sum: f32 = 0.0
+    for x in xs { sum += x * x }
+    std.f32.sqrt(sum / xs.len().to_f32())
+}
+
+test "at 0 it touches nothing" {
+    let xs = wave(0.01, 0.8, 1000)
+    assert bent(xs, 0, 128) == xs
+}
+
+test "it keeps the loudness, stays in range and does not mind the size of the cycles" {
+    let xs = wave(0.004583, 0.3, 9600)
+    for value in [1u32, 200, 500, 800, 1000] {
+        let ys = bent(xs, value, 128)
+        let by = loud(ys) / loud(xs)
+        assert by > 0.7 && by < 1.6
+        for y in ys { assert y.abs() < 1.0 }
+        let zs = bent(xs, value, 37)
+        for i in 0..ys.len() { assert (ys[i] - zs[i]).abs() < 0.00001 }
+    }
+}
+
+test "the more drive, the squarer" {
+    let xs = wave(0.004583, 0.3, 9600)
+    let last: f32 = 10.0
+    for value in [0u32, 300, 600, 1000] {
+        let ys = bent(xs, value, 128)
+        let peak: f32 = 0.0
+        for y in ys { peak = std.num.max(peak, y.abs()) }
+        // How far the peak is over the mean: 1.41 for a sine, 1 for a square.
+        let crest = peak / loud(ys)
+        assert crest < last
+        last = crest
+    }
+    assert last < 1.1
+}
+
+test "turning it on and off does not click" {
+    let xs = wave(0.004583, 0.3, 4800)
+    let g = Grit {}
+    for c in 0..37u64 {
+        if c == 10 { g.set(1000) }
+        if c == 20 { g.set(0) }
+        g.render(mut xs[c * 256..(c + 1) * 256], 128)
+    }
+    let jump: f32 = 0.0
+    for i in 2..xs.len() { jump = std.num.max(jump, (xs[i] - xs[i - 2]).abs()) }
+    assert jump < 0.4
+}
+
+test "it never allocates" { let _ = quiet() }
+
+@budget(max_heap_allocs: 0)
+priv fn quiet() -> f32 {
+    let g = Grit {}
+    let xs: [f32; 256] = [0.1f32; 256]
+    g.set(700)
+    g.render(mut xs, 128)
+    xs[9]
+}

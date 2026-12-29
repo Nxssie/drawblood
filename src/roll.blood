@@ -70,6 +70,9 @@ pub struct Track {
     /// How much of it goes to the reverb and to the delay, in thousandths.
     reverb: u32 = 0
     delay: u32 = 0
+    /// Its distortion, and how much it gives way when the track of `Roll.key` plays.
+    drive: u32 = 0
+    duck: u32 = 0
     mute: bool = false
     solo: bool = false
     /// What it plays on, as it was when last saved or opened. An empty path is our own synth;
@@ -104,7 +107,7 @@ pub fn Track.hear(mut t: Track, state: str) -> bool {
 
 /// What undo takes back besides notes. `alive` has a bit for each track that was not removed.
 @derive(Copy, Eq)
-pub struct Globals { tempo: u32 = 12000, loop_from: f32 = 0.0, loop_ticks: f32 = 30720.0, alive: u32 = 1 }
+pub struct Globals { tempo: u32 = 12000, loop_from: f32 = 0.0, loop_ticks: f32 = 30720.0, alive: u32 = 1, tune: Tune = Tune {}, swing: daw.song.Swing = daw.song.Swing {} }
 
 pub struct Step { notes: Vec<Before>, globals: Globals, looks: Vec<Look> = [] }
 
@@ -131,6 +134,14 @@ pub struct Roll {
     loop_from: f32 = 0.0
     loop_ticks: f32 = 30720.0
     alive: u32 = 1
+    /// The scale, the swing, and which of `CHORDS` a click puts: `src/tune.blood`.
+    tune: Tune = Tune {}
+    swing: daw.song.Swing = daw.song.Swing {}
+    chord: u64 = 0
+    /// The track the others give way to. None is the first drum kit.
+    key: Option<u64> = .None
+    /// What the realtime thread was last told of it.
+    key_told: Option<daw.song.Cmd> = .None
     playing: bool = false
     /// Volume of everything, in thousandths.
     master: u32 = 700
@@ -240,7 +251,7 @@ pub struct Roll {
 
 pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.place(.Notes).h - TOP, 1.0) }
 pub fn Roll.is_alive(r: Roll, i: u64) -> bool { r.alive >> i.to_u32() & 1 == 1 }
-fn Roll.globals(r: Roll) -> Globals { Globals { tempo: r.tempo, loop_from: r.loop_from, loop_ticks: r.loop_ticks, alive: r.alive } }
+fn Roll.globals(r: Roll) -> Globals { Globals { tempo: r.tempo, loop_from: r.loop_from, loop_ticks: r.loop_ticks, alive: r.alive, tune: r.tune, swing: r.swing } }
 
 /// The tempo, the loop and the tracks as they are now are where undo stops. For a song just read.
 pub fn Roll.settle(mut r: Roll) {
@@ -282,6 +293,8 @@ pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
         if r.tracks[i].sound.path.is_empty() { for c in r.params_of(i) { s.apply(c) } }
     }
     s.apply(.Master { level: r.master })
+    s.apply(.Swing { swing: r.swing })
+    s.apply(r.key_cmd())
     for k in 0..daw.mix.EFFECTS { s.apply(.Effect { index: k.to_u8(), value: r.effects[k] }) }
     s.apply(.Arm { track: r.cur.to_u8() })
     s.apply(.Click { on: r.click })
@@ -291,7 +304,7 @@ pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
 /// How track `i` is mixed.
 pub fn Roll.strip_of(r: Roll, i: u64) -> Vec<daw.song.Cmd> {
     let track = i.to_u8()
-    [daw.song.Cmd.Level { track, level: r.level_of(i) }, .Pan { track, pan: r.tracks[i].pan }, .Reverb { track, send: r.tracks[i].reverb }, .Delay { track, send: r.tracks[i].delay }]
+    [daw.song.Cmd.Level { track, level: r.level_of(i) }, .Pan { track, pan: r.tracks[i].pan }, .Reverb { track, send: r.tracks[i].reverb }, .Delay { track, send: r.tracks[i].delay }, .Drive { track, value: r.tracks[i].drive }, .Duck { track, value: r.tracks[i].duck }]
 }
 
 /// The controls of its instrument, which the plugins do not have here.
@@ -398,6 +411,8 @@ pub enum Msg {
     Record
     /// Moves the notes to the nearest sixteenth.
     Quantise
+    /// Makes the notes a little less exact.
+    Humanise
     /// Turns the computer keyboard into a piano, or back.
     Piano
     Do { wish: Wish }
@@ -562,6 +577,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Find => r.find()
         .Record => r.toggle_record()
         .Quantise => r.quantise()
+        .Humanise => r.humanise()
         .Piano => r.toggle_piano()
         .Do { wish } => r.wish = .Some(wish)
         .Help => r.show_help()

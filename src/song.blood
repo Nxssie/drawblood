@@ -36,6 +36,40 @@ pub fn ticks_of(frame: f64, tempo: u64) -> f64 { frame * tempo.to_f64() / SCALE.
 @budget(max_heap_allocs: 0)
 fn tick_from(frame: u64, tempo: u64) -> u64 { (frame * tempo + SCALE - 1) / SCALE }
 
+/// The second of each pair of sixteenths, or of eighths, comes later than written. `part` is how much
+/// of the pair the first one takes, in hundredths: 50 is none and 67 a triplet. The notes stay as
+/// they are; only when they sound changes.
+@derive(Copy, Eq, Show)
+pub struct Swing { part: u32 = 50, eighths: bool = false }
+
+/// The most that a note comes late: to 75 hundredths of a pair of eighths.
+const LATEST: u64 = 240
+
+@budget(max_heap_allocs: 0)
+fn Swing.half(s: Swing) -> u64 { if s.eighths { 480 } else { 240 } }
+
+/// When what is written at `tick` sounds. Whatever is in between goes along, so nothing overtakes
+/// anything.
+@budget(max_heap_allocs: 0)
+pub fn Swing.at(s: Swing, tick: u64) -> u64 {
+    if s.part <= 50 { return tick }
+    let half = s.half()
+    let pair = half * 2
+    let first = pair * s.part.to_u64() / 100
+    let x = tick % pair
+    tick - x + if x < half { x * first / half } else { first + (x - half) * (pair - first) / half }
+}
+
+/// The last tick that sounds at `tick` or before: for what is played while hearing the swing.
+pub fn Swing.undo(s: Swing, tick: u64) -> u64 {
+    if s.part <= 50 { return tick }
+    let half = s.half()
+    let pair = half * 2
+    let first = pair * s.part.to_u64() / 100
+    let x = tick % pair
+    tick - x + if x < first { x * half / first } else { half + (x - first) * half / (pair - first) }
+}
+
 @derive(Copy, Eq, Show)
 pub enum Cmd {
     /// Puts `note` in `slot`, replacing what was there.
@@ -46,6 +80,7 @@ pub enum Cmd {
     /// Sounds a short note now.
     Preview { track: u8, pitch: u8, vel: u8 }
     Tempo { tempo: u32 }
+    Swing { swing: Swing }
     /// Plays over and over from `from`, for `ticks`.
     Loop { from: u32, ticks: u32 }
     /// How a track is mixed, in thousandths. `pan` goes from 0, left, to 2000, right.
@@ -53,6 +88,11 @@ pub enum Cmd {
     Pan { track: u8, pan: u32 }
     Reverb { track: u8, send: u32 }
     Delay { track: u8, send: u32 }
+    /// Its distortion, and how much it gives way, in thousandths.
+    Drive { track: u8, value: u32 }
+    Duck { track: u8, value: u32 }
+    /// The track the others give way to: at its kick, if `kick`, or at any note. 255 is none.
+    KeyTrack { track: u8, kick: bool }
     Master { level: u32 }
     /// A control of one of our instruments, in thousandths.
     Param { track: u8, index: u8, value: u32 }
@@ -132,6 +172,12 @@ pub struct Part {
     silent: u64 = 0
     /// About how long its cycles take lately, in nanoseconds.
     cost: u64 = 0
+    /// Its distortion.
+    grit: daw.grit.Grit = daw.grit.Grit {}
+    /// The frames of this cycle where notes started: a bit for each stretch of `daw.duck.STEP` frames,
+    /// for all of them and for kicks.
+    beats: [u64; 2] = [0u64; 2]
+    at: u64 = 0
     /// Its loudest sample since the window last looked.
     peak: f32 = 0.0
 }
@@ -166,6 +212,8 @@ fn Part.start(mut p: Part, pitch: u8, vel: u8, frames: u64) {
     let i = pitch.to_u64() % 128
     p.release(i)
     p.synth.note(i, vel.to_f32() / 127.0, true)
+    p.beats[0] |= daw.duck.bit(p.at)
+    if pitch == 35 || pitch == 36 { p.beats[1] |= daw.duck.bit(p.at) }
     // One more than its length: 1 means "release now".
     p.left[i] = frames + 1
     p.held[i / 64] |= 1u64 << i % 64
@@ -182,12 +230,12 @@ fn Part.put(mut p: Part, slot: u64, note: Note) {
 
 /// Whether any note starts in ticks `[lo, hi)`.
 @budget(max_heap_allocs: 0)
-fn Part.starts(p: Part, lo: u64, hi: u64) -> bool {
-    let (a, b) = daw.index.chains(lo, hi)
+fn Part.starts(p: Part, lo: u64, hi: u64, swing: Swing) -> bool {
+    let (a, b) = daw.index.chains(if swing.part > 50 { lo - std.num.min(lo, LATEST) } else { lo }, hi)
     for c in a..b {
         let i = p.index.at(c)
         while i != daw.index.NONE {
-            let start = p.notes[i].start.to_u64()
+            let start = swing.at(p.notes[i].start.to_u64())
             if start >= lo && start < hi { return true }
             i = p.index.after(i)
         }
@@ -198,14 +246,15 @@ fn Part.starts(p: Part, lo: u64, hi: u64) -> bool {
 /// Finds the notes that start in ticks `[lo, hi)` and leaves them in `p.hits` in order; those on
 /// the same frame, by slot. If there are too many, the last ones are lost.
 @budget(max_heap_allocs: 0)
-fn Part.collect(mut p: Part, lo: u64, hi: u64, from: u64, tempo: u64) -> u64 {
+fn Part.collect(mut p: Part, lo: u64, hi: u64, from: u64, tempo: u64, swing: Swing) -> u64 {
     let n: u64 = 0
-    let (a, b) = daw.index.chains(lo, hi)
+    // Late ones are written a little before.
+    let (a, b) = daw.index.chains(if swing.part > 50 { lo - std.num.min(lo, LATEST) } else { lo }, hi)
     for c in a..b {
         let i = p.index.at(c)
         while i != daw.index.NONE {
             let note = p.notes[i]
-            let start = note.start.to_u64()
+            let start = swing.at(note.start.to_u64())
             if start >= lo && start < hi {
                 // Right after a change of tempo its frame may be just behind.
                 n = p.hit(n, Hit { at: std.num.max(frames_of(start, tempo), from), slot: i, note })
@@ -230,7 +279,7 @@ fn Part.hit(mut p: Part, n: u64, h: Hit) -> u64 {
 
 /// Plays `span` frames from `from`, with the `n` notes in `p.hits`, on their exact sample.
 @budget(max_heap_allocs: 0)
-fn Part.play(mut p: Part, n: u64, from: u64, span: u64, tempo: u64, mut mix: [f32]) {
+fn Part.play(mut p: Part, n: u64, from: u64, span: u64, tempo: u64, swing: Swing, done: u64, mut mix: [f32]) {
     let next: u64 = 0
     let t: u64 = 0
     while t < span {
@@ -244,7 +293,8 @@ fn Part.play(mut p: Part, n: u64, from: u64, span: u64, tempo: u64, mut mix: [f3
             next += 1
             // The key that holds this pitch goes on: it may be the very note being recorded.
             if p.keyed(note.pitch.to_u64() % 128) { continue }
-            let len = frames_of(note.start.to_u64() + note.len.to_u64(), tempo) - frames_of(note.start.to_u64(), tempo)
+            let len = frames_of(swing.at(note.start.to_u64() + note.len.to_u64()), tempo) - frames_of(swing.at(note.start.to_u64()), tempo)
+            p.at = done + t
             p.start(note.pitch, note.vel, len)
         }
         let step = span - t
@@ -267,6 +317,7 @@ fn Part.play(mut p: Part, n: u64, from: u64, span: u64, tempo: u64, mut mix: [f3
 pub struct Song {
     parts: Vec<Part>
     tempo: u64
+    swing: Swing = Swing {}
     /// The loop, in ticks and in frames.
     loop_from: u64 = 0
     loop_ticks: u64
@@ -281,6 +332,10 @@ pub struct Song {
     armed: u64 = 0
     click: Click = Click {}
     bus: daw.mix.Bus
+    /// The track the others give way to, or one there is not, and whether only its kick counts.
+    key: u64 = 255
+    kick: bool = false
+    duck: daw.duck.Duck
 }
 
 /// The metronome.
@@ -300,7 +355,7 @@ pub fn Part.new(slots: u64) -> Part {
 pub fn Song.new(tempo: u64, loop_ticks: u64) -> Song {
     let parts: Vec<Part> = []
     for _ in 0..MAX_TRACKS { parts.push(Part.new(MAX_NOTES)) }
-    Song { parts, tempo, loop_ticks, loop_len: frames_of(loop_ticks, tempo), bus: daw.mix.Bus.new() }
+    Song { parts, tempo, loop_ticks, loop_len: frames_of(loop_ticks, tempo), bus: daw.mix.Bus.new(), duck: daw.duck.Duck.new() }
 }
 
 @budget(max_heap_allocs: 0)
@@ -345,11 +400,11 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             let old = s.parts[k].notes[i]
             let p = old.pitch.to_u64() % 128
             let at = s.pos()
-            let tempo = s.tempo
-            if old.len > 0 && s.playing && s.parts[k].left[p] > 0 && !s.parts[k].keyed(p) && at >= frames_of(old.start.to_u64(), tempo) && at < frames_of(old.start.to_u64() + old.len.to_u64(), tempo) {
+            let (tempo, swing) = (s.tempo, s.swing)
+            if old.len > 0 && s.playing && s.parts[k].left[p] > 0 && !s.parts[k].keyed(p) && at >= frames_of(swing.at(old.start.to_u64()), tempo) && at < frames_of(swing.at(old.start.to_u64() + old.len.to_u64()), tempo) {
                 // A sounding note that is only stretched goes on to its new end; any other edit
                 // stops it, so it can never hang.
-                let end = frames_of(note.start.to_u64() + note.len.to_u64(), tempo)
+                let end = frames_of(swing.at(note.start.to_u64() + note.len.to_u64()), tempo)
                 if note.pitch == old.pitch && note.start == old.start && end > at { s.parts[k].left[p] = end - at + 1 }
                 else { s.parts[k].release(p) }
             }
@@ -373,6 +428,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
                 }
             }
         }
+        .Swing { swing } => s.swing = swing
         .Loop { from, ticks } => {
             let at = s.pos()
             s.loop_from = from.to_u64()
@@ -386,6 +442,12 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
         .Pan { track, pan } => s.parts[track.to_u64() % MAX_TRACKS].strip.pan = pan.to_f32() / 1000.0 - 1.0
         .Reverb { track, send } => s.parts[track.to_u64() % MAX_TRACKS].strip.reverb = send.to_f32() / 1000.0
         .Delay { track, send } => s.parts[track.to_u64() % MAX_TRACKS].strip.delay = send.to_f32() / 1000.0
+        .Drive { track, value } => s.parts[track.to_u64() % MAX_TRACKS].grit.set(value)
+        .Duck { track, value } => s.parts[track.to_u64() % MAX_TRACKS].strip.duck = std.num.min(value, 1000).to_f32() / 1000.0
+        .KeyTrack { track, kick } => {
+            s.key = track.to_u64()
+            s.kick = kick
+        }
         .Master { level } => s.bus.level = level.to_f32() / 1000.0
         .Param { track, index, value } => s.parts[track.to_u64() % MAX_TRACKS].synth.own.set(index.to_u64(), value)
         .Host { .. } | .Load => {}
@@ -416,12 +478,12 @@ pub fn Song.render(mut s: Song, mut mix: [f32], frames: u64) {
 /// Where the next cycle starts.
 @budget(max_heap_allocs: 0)
 pub fn Song.here(s: Song) -> Walk {
-    Walk { from: s.origin + s.played, next: s.next, tempo: s.tempo, loop_at: s.loop_at, loop_len: s.loop_len, loop_from: s.loop_from, playing: s.playing }
+    Walk { from: s.origin + s.played, next: s.next, tempo: s.tempo, loop_at: s.loop_at, loop_len: s.loop_len, loop_from: s.loop_from, playing: s.playing, swing: s.swing }
 }
 
 /// Where a cycle starts, for every track.
 @derive(Copy)
-pub struct Walk { from: u64, next: u64, tempo: u64, loop_at: u64, loop_len: u64, loop_from: u64, playing: bool }
+pub struct Walk { from: u64, next: u64, tempo: u64, loop_at: u64, loop_len: u64, loop_from: u64, playing: bool, swing: Swing = Swing {} }
 
 /// The next stretch that does not cross the end of the loop: its first frame, how long it is, the
 /// tick where it ends, and the first one of the stretch that follows.
@@ -445,7 +507,7 @@ pub fn Part.quiet(p: Part, start: Walk, frames: u64) -> bool {
     let done: u64 = 0
     while done < frames {
         let (from, span, hi, next) = w.span(frames - done)
-        if p.starts(w.next, hi) { return false }
+        if p.starts(w.next, hi, w.swing) { return false }
         w.next = next
         w.from = from + span
         done += span
@@ -470,15 +532,17 @@ pub fn Part.walk(mut p: Part, start: Walk, frames: u64) {
     let done: u64 = 0
     while done < frames {
         let (from, span, hi, next) = w.span(frames - done)
-        let n: u64 = if w.playing { p.collect(w.next, hi, from, w.tempo) } else { 0 }
+        let n: u64 = if w.playing { p.collect(w.next, hi, from, w.tempo, w.swing) } else { 0 }
         // Its own buffer, out of the way while it plays into it.
         let one = std.mem.take(mut p.one)
-        p.play(n, from, span, w.tempo, mut one[done * 2..(done + span) * 2])
+        p.play(n, from, span, w.tempo, w.swing, done, mut one[done * 2..(done + span) * 2])
         p.one = move one
         w.next = next
         w.from = from + span
         done += span
     }
+    // What the window and the keyboards ask for sounds at the start of a cycle.
+    p.at = 0
 }
 
 /// Moves the song on, and sounds the metronome.
@@ -523,8 +587,13 @@ fn Click.sound(mut c: Click, mut mix: [f32], frames: u64) {
 @budget(max_heap_allocs: 0)
 pub fn Song.mix(mut s: Song, mut mix: [f32], frames: u64) -> f32 {
     s.bus.start(frames)
+    let beats: u64 = if s.key < MAX_TRACKS { s.parts[s.key].beats[if s.kick { 1 } else { 0 }] } else { 0 }
+    s.duck.follow(beats, frames, s.tempo)
     for k in 0..MAX_TRACKS {
+        s.parts[k].beats = [0u64; 2]
         if s.parts[k].silent < frames {
+            // It would only give way to itself.
+            if k != s.key { s.duck.press(mut s.parts[k].one, s.parts[k].now.duck, s.parts[k].strip.duck, frames) }
             let peak = s.bus.add(s.parts[k].one, s.parts[k].now, s.parts[k].strip, mut mix, frames)
             s.parts[k].peak = std.num.max(s.parts[k].peak, peak)
         }
@@ -646,6 +715,10 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .Key { pitch, vel, on } => (16, key_word(pitch, vel, on))
         .Effect { index, value } => (17, index.to_u64() << 32 | value.to_u64())
         .Load => (18, 0)
+        .Drive { track, value } => (20, track.to_u64() << 32 | value.to_u64())
+        .Duck { track, value } => (21, track.to_u64() << 32 | value.to_u64())
+        .KeyTrack { track, kick } => (22, track.to_u64() << 1 | if kick { 1 } else { 0 })
+        .Swing { swing } => (19, swing.part.to_u64() << 1 | if swing.eighths { 1 } else { 0 })
     }
     let i = tail % QUEUE * 2
     l.words[i].store(a, .Relaxed)
@@ -685,6 +758,10 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         16 => key_of(b)
         17 => .Effect { index: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
         18 => .Load
+        20 => .Drive { track: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
+        21 => .Duck { track: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
+        22 => .KeyTrack { track: (b >> 1).to_u8(), kick: b & 1 == 1 }
+        19 => .Swing { swing: Swing { part: (b >> 1).to_u32(), eighths: b & 1 == 1 } }
         _ => .Host { track: b.to_u8() }
     })
 }

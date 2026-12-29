@@ -11,6 +11,13 @@ pub enum Menus {
     Preset { track: u64 }
     /// How many frames the sound card asks for at a time.
     Buffer
+    /// Of the strip over the notes: `src/tune.blood`.
+    Root
+    Scale
+    Chord
+    Swing
+    /// Which track the others give way to.
+    Key
 }
 
 /// An open list and the point of the window it grows from: down, or up if there is no room.
@@ -58,6 +65,17 @@ pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
             let tenths = (b * 10 + 24) / 48
             out.push(("$b samples   ${tenths / 10}.${tenths % 10} ms", b == r.buffer))
         }
+        .Root => for i in 0..ROOTS.len { out.push((ROOTS[i].clone(), r.tune.kind != 0 && r.tune.root.to_u64() == i)) }
+        .Scale => {
+            for i in 0..SCALES.len { out.push((SCALES[i].0.clone(), r.tune.kind.to_u64() == i)) }
+            out.push(("Move the notes to it", false))
+        }
+        .Chord => for i in 0..CHORDS.len { out.push((CHORDS[i].0.clone(), r.chord == i)) }
+        .Key => {
+            out.push(("Give way to the drum kit", r.key is .None))
+            for i in r.lanes() { out.push(("Give way to ${r.tracks[i].name}", r.key == .Some(i))) }
+        }
+        .Swing => for s in SWINGS { out.push((swing_text(s), s == r.swing)) }
     }
     out
 }
@@ -107,6 +125,24 @@ fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
         }
         .Preset { track } => r.set_preset(track, i)
         .Buffer => if i < BUFFERS.len { return .Some(.Do { wish: .Buffer { frames: BUFFERS[i] } }) }
+        .Root => {
+            r.set_tune(Tune { root: i.to_u32(), kind: if r.tune.kind == 0 { 1 } else { r.tune.kind } })
+            r.finish()
+        }
+        .Scale => if i == SCALES.len { r.fit_scale() } else {
+            r.set_tune(Tune { kind: i.to_u32(), ..r.tune })
+            r.finish()
+        }
+        .Chord => r.chord = std.num.min(i, CHORDS.len - 1)
+        .Key => {
+            let all = r.lanes()
+            r.key = if i == 0 || i > all.len() { .None } else { .Some(all[i - 1]) }
+            r.dirty = true
+        }
+        .Swing => if i < SWINGS.len {
+            r.set_swing(SWINGS[i])
+            r.finish()
+        }
     }
     .None
 }

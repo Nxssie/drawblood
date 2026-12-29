@@ -12,11 +12,16 @@ fn black(pitch: u8) -> bool {
 fn grid(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     let c = r.cam
     let (dark, line) = (rgb(ROW_BLACK), rgb(GRID_BEAT))
+    let scale = r.ladder()
+    let root = over(SURFACE, COLORS[r.cur % 8], 0.13)
     for p in 0..128u64 {
         let pitch = p.to_u8()
         let y = c.y_of(pitch)
         if y + c.row < TOP || y > h { continue }
-        if black(pitch) { fill(mut v, KEYS_W, y, w - KEYS_W, c.row, dark) }
+        // With a scale, what is dark is what is not in it.
+        let out = if scale is .Some(l) { !l.has(p) } else { black(pitch) }
+        if out { fill(mut v, KEYS_W, y, w - KEYS_W, c.row, dark) }
+        else if scale is .Some(l) && l.root == p % 12 { fill(mut v, KEYS_W, y, w - KEYS_W, c.row, root) }
         if pitch % 12 == 0 { fill(mut v, KEYS_W, y + c.row - 1.0, w - KEYS_W, 1.0, line) }
     }
     // Lines disappear before they get closer than 8 points; bars, only when there are too many.
@@ -441,6 +446,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'k' }, ctrl, .Piano)
     v.key(ui.KeyIn.Char { ch: 'r' }, none, .Record)
     v.key(ui.KeyIn.Char { ch: 'q' }, none, .Quantise)
+    v.key(ui.KeyIn.Char { ch: 'h' }, none, .Humanise)
     v.key(ui.KeyIn.Char { ch: 's' }, ctrl, .Save)
     v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
     // With Shift, Wayland sends the capital.

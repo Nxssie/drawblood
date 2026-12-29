@@ -41,7 +41,8 @@ pub fn Roll.played(mut r: Roll, h: daw.midi.Hit, tick: f32) {
     for i in 0..r.tape.takes.len() { if r.tape.takes[i].note.pitch == h.pitch { let _ = r.grow(i, tick) } }
     r.tape.takes.retain() { t => t.note.pitch != h.pitch }
     if !h.on || !r.record || !r.playing { return }
-    let note = daw.song.Note { start: std.num.max(tick, 0.0).to_u32(), len: 1, pitch: h.pitch, vel: std.num.max(h.vel, 1) }
+    // Heard with swing, written without it.
+    let note = daw.song.Note { start: r.swing.undo(std.num.max(tick, 0.0).to_u64()).to_u32(), len: 1, pitch: h.pitch, vel: std.num.max(h.vel, 1) }
     if r.add(note) is .Some(slot) {
         r.tape.takes.push(Take { track: r.cur, slot, note, at: tick })
         r.reveal_pitch(h.pitch)

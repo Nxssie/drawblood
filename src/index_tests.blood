@@ -35,9 +35,9 @@ test "the index finds the same notes as looking at all of them" {
         let hi = lo + if round % 50 == 0 { 2_000_000 } else { next(mut seed) % 600 }
         let from = frames_of(lo, 11_111) + next(mut seed) % 40
         let want = naive(p, lo, hi, from, 11_111)
-        let n = p.collect(lo, hi, from, 11_111)
+        let n = p.collect(lo, hi, from, 11_111, Swing {})
         assert n == want.len()
-        assert p.starts(lo, hi) == (n > 0)
+        assert p.starts(lo, hi, Swing {}) == (n > 0)
         for i in 0..n { assert p.hits[i].slot == want[i].slot && p.hits[i].at == want[i].at }
         found += n
         if n == MAX_HITS { full += 1 }

@@ -19,6 +19,14 @@ priv fn played(hands: u64, cycles: u64) -> (Vec<f32>, u64) needs { Sys, daw.vst3
         if i == 40 { v.song.apply(.Loop { from: 960, ticks: 700 }) }
         if i % 7 == 3 { v.song.apply(.Set { track: (i % 16).to_u8(), slot: 2, note: daw.song.Note { start: (i * 9 % 1500).to_u32(), len: 90, pitch: 50 } }) }
         if i == 60 { v.song.apply(.Click { on: true }) }
+        if i == 70 {
+            for track in 1..16u8 {
+                v.song.apply(.Drive { track, value: track.to_u32() * 60 })
+                v.song.apply(.Duck { track, value: 800 })
+            }
+            v.song.apply(.KeyTrack { track: 0, kick: false })
+            v.song.apply(.Swing { swing: daw.song.Swing { part: 62 } })
+        }
         let frames = 64 + i % 3 * 64
         one_cycle(mut v, mut lead, frames)
         for k in 0..frames * 2 { out.push(v.mix[k]) }

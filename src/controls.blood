@@ -11,6 +11,8 @@ pub enum Aim {
     Pan { track: u64 }
     Reverb { track: u64 }
     Delay { track: u64 }
+    Drive { track: u64 }
+    Duck { track: u64 }
     Master
     Effect { index: u64 }
     /// A control of the track's instrument.
@@ -36,6 +38,8 @@ pub fn Roll.aim_value(r: Roll, a: Aim) -> u32 {
         .Pan { track } => r.tracks[track].pan
         .Reverb { track } => r.tracks[track].reverb
         .Delay { track } => r.tracks[track].delay
+        .Drive { track } => r.tracks[track].drive
+        .Duck { track } => r.tracks[track].duck
         .Master => r.master
         .Effect { index } => r.effects[index]
         .Param { track, index } => r.param(track, index)
@@ -48,6 +52,8 @@ pub fn Roll.set_aim(mut r: Roll, a: Aim, value: u32) {
         .Pan { track } => r.set_pan(track, value)
         .Reverb { track } => r.set_send(track, false, value)
         .Delay { track } => r.set_send(track, true, value)
+        .Drive { track } => r.set_drive(track, value)
+        .Duck { track } => r.set_duck(track, value)
         .Master => r.set_master(value)
         .Effect { index } => r.set_effect(index, value)
         .Param { track, index } => r.set_param(track, index, value)
@@ -60,7 +66,7 @@ fn Aim.most(a: Aim) -> f32 { match a { .Level { .. } | .Master => LOUDEST, .Pan 
 fn Roll.usual(r: Roll, a: Aim) -> u32 {
     match a {
         .Level { .. } | .Pan { .. } => 1000
-        .Reverb { .. } | .Delay { .. } => 0
+        .Reverb { .. } | .Delay { .. } | .Drive { .. } | .Duck { .. } => 0
         .Master => Roll {}.master
         .Effect { index } => Roll {}.effects[index]
         .Param { track, index } => {

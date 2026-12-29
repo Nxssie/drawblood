@@ -262,6 +262,44 @@ fn Roll.set_send(mut r: Roll, track: u64, delay: bool, value: u32) {
     r.outbox.push(if delay { .Delay { track: track.to_u8(), send: v } } else { .Reverb { track: track.to_u8(), send: v } })
 }
 
+fn Roll.set_drive(mut r: Roll, track: u64, value: u32) {
+    let v = std.num.min(value, 1000)
+    if v == r.tracks[track].drive { return }
+    r.tracks[track].drive = v
+    r.dirty = true
+    r.outbox.push(.Drive { track: track.to_u8(), value: v })
+}
+
+fn Roll.set_duck(mut r: Roll, track: u64, value: u32) {
+    let v = std.num.min(value, 1000)
+    if v == r.tracks[track].duck { return }
+    r.tracks[track].duck = v
+    r.dirty = true
+    r.outbox.push(.Duck { track: track.to_u8(), value: v })
+    r.says = if r.key_track() is .Some(k) { if k == track { "${r.tracks[k].name} is the one the others give way to" } else { "" } } else { "Right click on Duck to choose the track it gives way to" }
+}
+
+/// The track the others give way to: the one chosen, or the first drum kit.
+pub fn Roll.key_track(r: Roll) -> Option<u64> {
+    if r.key is .Some(k) && k < r.tracks.len() && r.is_alive(k) { return .Some(k) }
+    for i in 0..r.tracks.len() { if r.is_alive(i) && r.tracks[i].sound.path == daw.inst.DRUMS { return .Some(i) } }
+    .None
+}
+
+/// The same, as the realtime thread is told. A drum kit counts only when its kick plays.
+fn Roll.key_cmd(r: Roll) -> daw.song.Cmd {
+    let .Some(k) = r.key_track() else { return .KeyTrack { track: 255, kick: false } }
+    .KeyTrack { track: k.to_u8(), kick: r.tracks[k].sound.path == daw.inst.DRUMS }
+}
+
+/// Runs once per frame: the track may have been removed, or be on another instrument.
+pub fn Roll.tell_key(mut r: Roll) {
+    let now = r.key_cmd()
+    if r.key_told == .Some(now) { return }
+    r.key_told = .Some(now)
+    r.outbox.push(now)
+}
+
 fn Roll.set_master(mut r: Roll, value: u32) {
     let v = std.num.min(value, LOUDEST.to_u32())
     if v == r.master { return }

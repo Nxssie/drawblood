@@ -77,6 +77,7 @@ fn listen(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, hits: std.
 /// Hands over what the realtime thread has room for and asks it what is being heard, `dt` seconds
 /// after the last time. Says whether the meters moved.
 pub fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, dt: f32) -> bool {
+    r.tell_key()
     let sent = link.with() { l =>
         let n: u64 = 0
         while n < r.outbox.len() && l.push(r.outbox[n]) { n += 1 }

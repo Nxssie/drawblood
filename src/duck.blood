@@ -1,0 +1,58 @@
+/// Tracks that give way to another one, usually to the kick: what a compressor with a side chain is
+/// mostly used for. It follows the notes of that track and not its sound, so it is exact, it works
+/// with the track muted, and a hi-hat never sets it off.
+namespace daw.duck
+
+/// Notes are told apart to this many frames, a millisecond and a half.
+pub const STEP: u64 = 64
+/// Frames it takes to give way, short enough to make room and long enough not to click.
+const FALL: u64 = 192
+
+pub struct Duck {
+    /// How much way is given at each frame of this cycle, from 0 to 1.
+    curve: Vec<f32>
+    /// Whether it is 0 all along.
+    idle: bool = true
+    /// Frames since the last note, and how far down it was when that came.
+    age: u64 = 1_000_000_000_000
+    from: f32 = 0.0
+    now: f32 = 0.0
+}
+
+pub fn Duck.new() -> Duck { Duck { curve: Vec.filled(daw.out.MAX_FRAMES, 0.0) } }
+
+/// The bit of a note that starts at `frame`. The last one stands for all that come after.
+@budget(max_heap_allocs: 0)
+pub fn bit(frame: u64) -> u64 { 1u64 << std.num.min(frame / STEP, 63) }
+
+/// Works out the curve of a cycle. It lets go in an eighth note.
+@budget(max_heap_allocs: 0)
+pub fn Duck.follow(mut d: Duck, beats: u64, frames: u64, tempo: u64) {
+    let back = daw.song.frames_of(480, tempo)
+    d.idle = beats == 0 && d.age >= FALL + back
+    if d.idle { return }
+    for i in 0..frames {
+        if i % STEP == 0 && i / STEP < 64 && beats >> i / STEP & 1 == 1 {
+            d.age = 0
+            d.from = d.now
+        }
+        d.now = if d.age < FALL { d.from + (1.0 - d.from) * d.age.to_f32() / FALL.to_f32() } else {
+            let x = std.num.max(1.0 - (d.age - FALL).to_f32() / back.to_f32(), 0.0)
+            x * x * (3.0 - 2.0 * x)
+        }
+        d.curve[i] = d.now
+        d.age += 1
+    }
+}
+
+/// Turns a track down along the curve. `was` and `to` are how much, sliding from one to the other.
+@budget(max_heap_allocs: 0)
+pub fn Duck.press(d: Duck, mut one: [f32], was: f32, to: f32, frames: u64) {
+    if d.idle || was == 0.0 && to == 0.0 { return }
+    let by = (to - was) / frames.to_f32()
+    for i in 0..frames {
+        let gain = 1.0 - (was + by * i.to_f32()) * d.curve[i]
+        one[i * 2] = one[i * 2] * gain
+        one[i * 2 + 1] = one[i * 2 + 1] * gain
+    }
+}

@@ -97,6 +97,7 @@ pub fn daw.song.Part.perform(mut p: daw.song.Part, at: daw.song.Walk, clock: daw
         v.render(p.synth.notes, p.synth.count, clock, mut p.one, frames)
         p.synth.handed()
     }
+    p.grit.render(mut p.one, frames)
     let spent = std.perf.now_ns() - start
     // Up at once and down slowly, so that the next chord finds the workers ready.
     p.cost = if spent > p.cost { spent } else { p.cost - (p.cost - spent) / 256 }

@@ -395,6 +395,7 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     song.click = r.click
     song.help = r.help
     song.buffer = r.buffer
+    song.chord = r.chord
     song.piano = r.piano.clone()
     song.exporting = r.exporting
     song.clip = std.mem.take(mut r.clip)

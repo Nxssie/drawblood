@@ -47,6 +47,8 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
             delay: fuzz_range(mut seed, 0, 1000).to_u32()
             mute: fuzz_rnd(mut seed, 2) == 1
             solo: fuzz_rnd(mut seed, 2) == 1
+            drive: fuzz_range(mut seed, 0, 1000).to_u32()
+            duck: fuzz_range(mut seed, 0, 1000).to_u32()
             sound: Sound { path, state, params }
         })
     }
@@ -63,6 +65,9 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
         alive: ((1u64 << count) - 1).to_u32()
         master: fuzz_range(mut seed, 0, daw.roll.LOUDEST.to_u64()).to_u32()
         effects
+        tune: daw.roll.Tune { root: fuzz_rnd(mut seed, 12).to_u32(), kind: fuzz_rnd(mut seed, 13).to_u32() }
+        swing: daw.song.Swing { part: fuzz_range(mut seed, 50, 75).to_u32(), eighths: fuzz_rnd(mut seed, 2) == 1 }
+        key: if fuzz_rnd(mut seed, 2) == 0 { .None } else { .Some(fuzz_rnd(mut seed, count)) }
     }
 }
 
@@ -75,6 +80,7 @@ test "random songs survive two writes and a read" {
         let back = read(first)?
         let second = write(back)
         assert second == first
+        assert (r.tune.kind == 0 || back.tune == r.tune) && back.swing.part == r.swing.part && back.key == r.key
     }
 }
 

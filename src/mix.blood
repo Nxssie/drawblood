@@ -17,6 +17,8 @@ pub struct Strip {
     /// How much goes to the reverb and to the delay.
     reverb: f32 = 0.0
     delay: f32 = 0.0
+    /// How much it gives way: `src/duck.blood`.
+    duck: f32 = 0.0
 }
 
 /// The controls of the reverb and the delay, from 0 to 1000. `delay_time` counts in `times()`.

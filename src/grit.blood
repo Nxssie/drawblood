@@ -1,0 +1,66 @@
+/// The distortion of a track: from a little warmth to a square wave, about as loud all the way. The
+/// curve is `x / sqrt(1 + x²)`, and each sample is its mean between the last input and this one, which
+/// is `(a + b) / (sqrt(1 + a²) + sqrt(1 + b²))`: far less of what is over half the sample rate folds
+/// back than with the curve alone.
+namespace daw.grit
+
+pub struct Grit {
+    /// The gain into the curve and the one after it, now and wanted. 0 leaves the sound as it is.
+    drive: f32 = 0.0
+    to: f32 = 0.0
+    /// The last frame that came in.
+    left: f32 = 0.0
+    right: f32 = 0.0
+}
+
+/// The gain into the curve: 44 dB from end to end.
+@budget(max_heap_allocs: 0)
+fn into(v: f32) -> f32 { 0.25 * audio.fast_exp2(v * 7.31) }
+
+/// What brings a sound that peaks at 0.3 back to where it was.
+@budget(max_heap_allocs: 0)
+fn after(g: f32) -> f32 { std.f32.sqrt(1.0 + 0.09 * g * g) / g }
+
+@budget(max_heap_allocs: 0)
+pub fn Grit.set(mut g: Grit, value: u32) { g.to = std.num.min(value, 1000).to_f32() / 1000.0 }
+
+/// `one` has `frames` interleaved stereo frames.
+@budget(max_heap_allocs: 0)
+pub fn Grit.render(mut g: Grit, mut one: [f32], frames: u64) {
+    if frames == 0 { return }
+    let (l, r) = (one[frames * 2 - 2], one[frames * 2 - 1])
+    if g.drive > 0.0 || g.to > 0.0 { g.bend(mut one, frames) }
+    g.drive = g.to
+    g.left = l
+    g.right = r
+}
+
+@budget(max_heap_allocs: 0)
+fn Grit.bend(g: Grit, mut one: [f32], frames: u64) {
+    let (a, b) = (into(g.drive), into(g.to))
+    let (from, to) = (after(a), after(b))
+    let (up, down) = ((b - a) / frames.to_f32(), (to - from) / frames.to_f32())
+    let unit = std.simd.f32x8.splat(1.0)
+    let steps = std.simd.f32x8.from_array([0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0])
+    // Backwards, so the sample before each one is still as it came.
+    let i = frames
+    while i >= 5 {
+        i -= 4
+        let n = std.simd.f32x8.splat(i.to_f32()) + steps
+        let gain = std.simd.f32x8.splat(a) + std.simd.f32x8.splat(up) * n
+        let x = std.simd.f32x8.load_slice(one, i * 2) * gain
+        let y = std.simd.f32x8.load_slice(one, i * 2 - 2) * gain
+        let under = std.simd.f32x8.sqrt(unit + x * x) + std.simd.f32x8.sqrt(unit + y * y)
+        std.simd.f32x8.store_slice((x + y) / under * (std.simd.f32x8.splat(from) + std.simd.f32x8.splat(down) * n), mut one, i * 2)
+    }
+    while i > 0 {
+        i -= 1
+        let gain = a + up * i.to_f32()
+        let out = from + down * i.to_f32()
+        for c in 0..2u64 {
+            let x = one[i * 2 + c] * gain
+            let y = gain * if i > 0 { one[i * 2 + c - 2] } else if c == 0 { g.left } else { g.right }
+            one[i * 2 + c] = (x + y) / (std.f32.sqrt(1.0 + x * x) + std.f32.sqrt(1.0 + y * y)) * out
+        }
+    }
+}

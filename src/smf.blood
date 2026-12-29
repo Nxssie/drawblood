@@ -272,9 +272,14 @@ fn push_track(mut out: std.bytes.Bytes, body: std.bytes.Bytes) {
 
 /// Every note on and off of a track: when, whether it is on, its pitch and how hard. In order, the
 /// offs of a tick before its ons.
-fn events(t: daw.roll.Track) -> Vec<(u64, bool, u8, u8)> {
+/// With the swing in them, so that it sounds the same in another program.
+fn events(t: daw.roll.Track, swing: daw.song.Swing) -> Vec<(u64, bool, u8, u8)> {
     let notes: Vec<daw.song.Note> = []
-    for n in t.notes { if n.len > 0 { notes.push(n) } }
+    for n in t.notes {
+        if n.len == 0 { continue }
+        let start = swing.at(n.start.to_u64())
+        notes.push(daw.song.Note { start: start.to_u32(), len: std.num.max(swing.at(n.start.to_u64() + n.len.to_u64()) - start, 1).to_u32(), ..n })
+    }
     notes.sort_by() { a, b => std.Ord.cmp(a.start, b.start) }
     let out: Vec<(u64, bool, u8, u8)> = []
     // The note that last started at each pitch: like when it plays, the next one cuts it.
@@ -324,7 +329,7 @@ pub fn write(r: daw.roll.Roll) -> Vec<u8> {
         let body = std.bytes.Bytes.new()
         push_meta(mut body, 3, std.bytes.of_str(r.tracks[i].name))
         let at: u64 = 0
-        for e in events(r.tracks[i]) {
+        for e in events(r.tracks[i], r.swing) {
             push_packed(mut body, e.0 - at)
             at = e.0
             body.push_byte(((if e.1 { 0x90u64 } else { 0x80 }) | channel).to_u8())
