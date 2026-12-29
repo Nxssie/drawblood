@@ -104,6 +104,7 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, mut k: daw.h
         // The window may have grown since the last frame.
         let h = r.grid_h()
         r.cam.fit(h)
+        if r.song_ready(start) { scene.invalidate() }
         let kind = scene.step_host_with(r, mut sh, daw.roll.draw)
         let built = std.perf.now_ns()
         let shown = 0u64

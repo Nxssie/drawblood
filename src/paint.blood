@@ -111,6 +111,7 @@ fn keyboard(r: Roll, mut v: ui.View<Msg>, h: f32) {
 fn ruler(r: Roll, mut v: ui.View<Msg>, w: f32) {
     let c = r.cam
     fill(mut v, 0.0, 0.0, w, TOP, rgb(0x1c1e23))
+    keys_here(r, mut v, w, !r.clips_first())
     let end = std.num.clamp(c.x_of(r.loop_from + r.loop_ticks), KEYS_W, w)
     let start = std.num.max(c.x_of(r.loop_from), KEYS_W)
     if end > start { fill(mut v, start, TOP - 3.0, end - start, 3.0, rgb(0x4a505e)) }
@@ -187,7 +188,7 @@ fn rack_paint(r: Roll, mut v: ui.View<Msg>, w: f32) {
         let color = COLORS[i % 8]
         round(mut v, x + 3.0, y + 4.0, cw - 6.0, RACK_H - 8.0, if i == r.cur { 0x2a2d35 } else { 0x1e2025 })
         fill(mut v, x + 3.0, y + 8.0, 3.0, RACK_H - 16.0, if heard { rgb(color) } else { rgb(0x3a3d45) })
-        words(mut v, r.tracks[i].name, x + 11.0, y + 6.0, cw - 32.0, 16.0, 12.0, if i == r.cur { 0xffffff } else { INK }, .Left)
+        words(mut v, r.shown_name(i), x + 11.0, y + 6.0, cw - 32.0, 16.0, 12.0, if i == r.cur { 0xffffff } else { INK }, .Left)
         words(mut v, "x", x + cw - 20.0, y + 5.0, 14.0, 16.0, 11.0, FAINT, .Center)
         words(mut v, label(r.tracks[i].sound.path), x + 11.0, y + 22.0, cw - 20.0, 16.0, 11.0, FAINT, .Left)
         button(mut v, "M", x + 10.0, y + 41.0, r.tracks[i].mute, 0xf08f7f)
@@ -250,6 +251,11 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
         }
         if r.menu is .Some(m) { v.stack("menu", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: over }) { mut v => menu_paint(r, mut v, m) } }
     }
+    if r.naming() {
+        v.on_input() { move e => name_input(e) }
+        name_keys(mut v)
+        return
+    }
     v.on_input() { move e => input(e) }
     let none = ui.Mods {}
     let ctrl = ui.Mods { cmd: true }
@@ -277,6 +283,9 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'x' }, ctrl, .Cut)
     v.key(ui.KeyIn.Char { ch: 'v' }, ctrl, .Paste)
     v.key(ui.KeyIn.Char { ch: 'b' }, ctrl, .Again)
+    v.key(ui.KeyIn.Char { ch: 'd' }, ctrl, .Again)
+    v.key(ui.KeyIn.Char { ch: 'e' }, ctrl, .Split)
+    v.key(ui.KeyIn.F { n: 2 }, none, .Rename)
     v.key(ui.KeyIn.Char { ch: 'e' }, none, .Editor)
     v.key(ui.KeyIn.Char { ch: 's' }, ctrl, .Save)
     v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)

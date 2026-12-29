@@ -1,0 +1,408 @@
+/// Clips: stretches of a track that own the notes that start inside them. The realtime thread knows
+/// nothing of them, it plays plain notes. What moves whole clips is worked out on a draft of the
+/// track, and only the notes that end up different are changed, once each.
+namespace daw.roll
+
+/// In ticks. The clips of a track are in order and never cover each other, and once a stroke is
+/// over every note is in one.
+pub struct Clip {
+    start: u32
+    len: u32
+    name: str = ""
+    /// Selected.
+    picked: bool = false
+}
+
+pub fn Clip.end(c: Clip) -> u32 { c.start + c.len }
+
+/// A clip away from its track. The notes count from its start, and `track` is where it goes.
+pub struct Piece { track: u64, clip: Clip, notes: Vec<daw.song.Note> }
+
+/// A track as undo puts it back.
+pub struct Look { track: u64, name: str, clips: Vec<Clip> }
+
+/// A track being worked on.
+struct Draft { track: u64, notes: Vec<daw.song.Note>, free: Vec<u64>, clips: Vec<Clip> }
+
+/// A bar, the least a clip made for a note takes.
+const BAR_T: u32 = 3840
+
+/// Which clip a tick falls in.
+pub fn clip_in(clips: Vec<Clip>, tick: u32) -> Option<u64> {
+    let (lo, hi) = (0u64, clips.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if clips[mid].end() <= tick { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < clips.len() && clips[lo].start <= tick { .Some(lo) } else { .None }
+}
+
+/// Puts a clip where its start says. Nothing may be there.
+fn place(mut clips: Vec<Clip>, move c: Clip) {
+    let i = clips.len()
+    let start = c.start
+    clips.push(move c)
+    while i > 0 && clips[i - 1].start > start {
+        clips.swap(i - 1, i)
+        i -= 1
+    }
+}
+
+/// Makes room for a note no clip has: grows the clip beside it, or makes one, by whole bars.
+/// Returns whether it had to.
+fn cover(mut clips: Vec<Clip>, n: daw.song.Note) -> bool {
+    if clip_in(clips, n.start) is .Some(_) { return false }
+    let from = n.start / BAR_T * BAR_T
+    let to = (n.start + n.len + BAR_T - 1) / BAR_T * BAR_T
+    let next: u64 = 0
+    while next < clips.len() && clips[next].start <= n.start { next += 1 }
+    if next < clips.len() { to = std.num.min(to, clips[next].start) }
+    if next > 0 && clips[next - 1].end() >= from { clips[next - 1].len = to - clips[next - 1].start }
+    else if next < clips.len() && clips[next].start == to {
+        clips[next].len += to - from
+        clips[next].start = from
+    } else { place(mut clips, Clip { start: from, len: to - from }) }
+    true
+}
+
+/// Gives a clip to every note without one. For a song just read; it is not a change.
+fn Track.cover_all(mut t: Track) {
+    let out: Vec<daw.song.Note> = []
+    for n in t.notes { if n.len > 0 && clip_in(t.clips, n.start) is .None { out.push(n) } }
+    out.sort_by { a, b => a.start.cmp(b.start) }
+    for n in out { let _ = cover(mut t.clips, n) }
+    t.stale = true
+}
+
+/// The same for the notes of the stroke that ends.
+fn Roll.cover_stroke(mut r: Roll) {
+    let out: Vec<Before> = []
+    for b in r.stroke {
+        let n = r.tracks[b.track].notes[b.slot]
+        if n.len > 0 && clip_in(r.tracks[b.track].clips, n.start) is .None { out.push(Before { note: n, ..b }) }
+    }
+    if out.is_empty() { return }
+    out.sort_by { a, b => a.note.start.cmp(b.note.start) }
+    for b in out {
+        r.touch(b.track)
+        let _ = cover(mut r.tracks[b.track].clips, b.note)
+        r.tracks[b.track].stale = true
+    }
+}
+
+/// To be called before the name or the clips of a track change, for undo.
+fn Roll.touch(mut r: Roll, track: u64) {
+    for l in r.looks { if l.track == track { return } }
+    let l = Look { track, name: r.tracks[track].name.clone(), clips: r.tracks[track].clips.clone() }
+    r.looks.push(move l)
+}
+
+/// Puts the names and clips of a step back, and returns what there was.
+fn Roll.look_back(mut r: Roll, looks: Vec<Look>) -> Vec<Look> {
+    r.pick_none()
+    r.looks = []
+    for l in looks {
+        r.touch(l.track)
+        r.tracks[l.track].name = l.name.clone()
+        r.tracks[l.track].clips = l.clips.clone()
+        r.tracks[l.track].stale = true
+        if r.is_alive(l.track) { r.cur = l.track }
+    }
+    std.mem.take(mut r.looks)
+}
+
+fn Roll.draft(r: Roll, track: u64) -> Draft {
+    let free: Vec<u64> = []
+    for i in 0..r.tracks[track].notes.len() { if r.tracks[track].notes[i].len == 0 { free.push(i) } }
+    Draft { track, notes: r.tracks[track].notes.clone(), free, clips: r.tracks[track].clips.clone() }
+}
+
+/// A copy of clip `i` and its notes.
+fn Draft.peek(d: Draft, i: u64) -> Piece {
+    let (from, to) = (d.clips[i].start, d.clips[i].end())
+    let notes: Vec<daw.song.Note> = []
+    for n in d.notes { if n.len > 0 && n.start >= from && n.start < to { notes.push(daw.song.Note { start: n.start - from, ..n }) } }
+    Piece { track: d.track, clip: d.clips[i].clone(), notes }
+}
+
+/// Erases the notes that start in `[from, to)`.
+fn Draft.wipe(mut d: Draft, from: u32, to: u32) {
+    // Backwards, so whatever is put next takes the slots in the same order.
+    let i = d.notes.len()
+    while i > 0 {
+        i -= 1
+        let n = d.notes[i]
+        if n.len == 0 || n.start < from || n.start >= to { continue }
+        d.notes[i] = NOTHING
+        d.free.push(i)
+    }
+}
+
+/// Takes clip `i` out with its notes.
+fn Draft.lift(mut d: Draft, i: u64) -> Piece {
+    let p = d.peek(i)
+    d.wipe(p.clip.start, p.clip.end())
+    let _ = d.clips.remove(i) ?? return p
+    p
+}
+
+/// Leaves nothing in `[from, to)`: clips are trimmed, and one that goes past both ends becomes two.
+fn Draft.clear(mut d: Draft, from: u32, to: u32) {
+    let kept: Vec<Clip> = []
+    let hit = false
+    for c in d.clips {
+        if c.end() <= from || c.start >= to {
+            kept.push(c.clone())
+            continue
+        }
+        hit = true
+        if c.start < from { kept.push(Clip { len: from - c.start, ..c.clone() }) }
+        if c.end() > to { kept.push(Clip { start: to, len: c.end() - to, ..c.clone() }) }
+    }
+    if !hit { return }
+    d.wipe(from, to)
+    for i in 0..d.notes.len() {
+        let n = d.notes[i]
+        if n.len > 0 && n.start < from && n.start + n.len > from { d.notes[i].len = from - n.start }
+    }
+    d.clips = kept
+}
+
+/// Puts a piece where its clip says, over whatever is there. False if its notes do not fit.
+fn Draft.put(mut d: Draft, p: Piece) -> bool {
+    d.clear(p.clip.start, p.clip.end())
+    for n in p.notes {
+        let slot = d.free.pop() ?? d.notes.len()
+        if slot >= daw.song.MAX_NOTES { return false }
+        if slot == d.notes.len() { d.notes.push(NOTHING) }
+        d.notes[slot] = daw.song.Note { start: p.clip.start + n.start, ..n }
+    }
+    place(mut d.clips, p.clip.clone())
+    true
+}
+
+/// Makes the track be like the draft.
+fn Roll.adopt(mut r: Roll, d: Draft) {
+    r.touch(d.track)
+    let t = d.track
+    for i in 0..d.notes.len() {
+        if i >= r.tracks[t].notes.len() {
+            r.tracks[t].notes.push(NOTHING)
+            r.tracks[t].free.push(i)
+        }
+        r.set(t, i, d.notes[i])
+    }
+    r.tracks[t].clips = d.clips.clone()
+    r.tracks[t].stale = true
+    if t == r.cur { r.sel = [] }
+}
+
+/// Takes the selected clips off if `lift`, and puts `pieces` where they say. All of it or nothing.
+fn Roll.rework(mut r: Roll, lift: bool, pieces: Vec<Piece>) {
+    let drafts: Vec<Draft> = []
+    for t in 0..r.tracks.len() {
+        let mine = lift && r.is_alive(t) && r.tracks[t].clips.any({ c => c.picked })
+        if !mine && !pieces.any({ p => p.track == t }) { continue }
+        let d = r.draft(t)
+        if lift {
+            let i = d.clips.len()
+            while i > 0 {
+                i -= 1
+                if d.clips[i].picked { let _ = d.lift(i) }
+            }
+        }
+        for i in 0..d.clips.len() { d.clips[i].picked = false }
+        for p in pieces {
+            if p.track == t && !d.put(p) {
+                r.says = "${r.tracks[t].name} has no room for so many notes"
+                return
+            }
+        }
+        drafts.push(move d)
+    }
+    r.pick_none()
+    for d in drafts { r.adopt(d) }
+}
+
+fn Roll.pick_none(mut r: Roll) {
+    for t in 0..r.tracks.len() { for i in 0..r.tracks[t].clips.len() { r.tracks[t].clips[i].picked = false } }
+}
+
+/// The selected clips and their notes, where they are.
+fn Roll.taken(r: Roll) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for t in 0..r.tracks.len() {
+        if !r.is_alive(t) || !r.tracks[t].clips.any({ c => c.picked }) { continue }
+        let d = r.draft(t)
+        for i in 0..d.clips.len() { if d.clips[i].picked { out.push(d.peek(i)) } }
+    }
+    out
+}
+
+pub fn Roll.clips_picked(r: Roll) -> u64 {
+    let n: u64 = 0
+    for t in 0..r.tracks.len() { if r.is_alive(t) { for c in r.tracks[t].clips { if c.picked { n += 1 } } } }
+    n
+}
+
+/// The tracks that were not removed, from top to bottom.
+pub fn Roll.lanes(r: Roll) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..r.tracks.len() { if r.is_alive(i) { out.push(i) } }
+    out
+}
+
+fn index_of(lanes: Vec<u64>, track: u64) -> i64 {
+    for i in 0..lanes.len() { if lanes[i] == track { return i.to_i64() } }
+    0
+}
+
+/// How far the selected clips can really go when asked to move by that much: they stop at the
+/// start of the song and at the first and last tracks.
+fn Roll.reach(r: Roll, ticks: i64, down: i64) -> (i64, i64) {
+    let lanes = r.lanes()
+    let (first, last) = (LAST, 0i64)
+    let (top, bottom) = (lanes.len().to_i64(), 0i64)
+    for k in 0..lanes.len() {
+        for c in r.tracks[lanes[k]].clips {
+            if !c.picked { continue }
+            first = std.num.min(first, c.start.to_i64())
+            last = std.num.max(last, c.end().to_i64())
+            top = std.num.min(top, k.to_i64())
+            bottom = std.num.max(bottom, k.to_i64())
+        }
+    }
+    if last == 0 { return (0, 0) }
+    (std.num.clamp(ticks, -first, std.num.max(LAST - last, 0)), std.num.clamp(down, -top, lanes.len().to_i64() - 1 - bottom))
+}
+
+/// Moves the selected clips, or leaves copies there, as far as `reach` lets them.
+fn Roll.move_clips(mut r: Roll, ticks: i64, down: i64, copy: bool) {
+    let (dt, dk) = r.reach(ticks, down)
+    if dt == 0 && dk == 0 { return }
+    let lanes = r.lanes()
+    let all = r.taken()
+    for i in 0..all.len() {
+        all[i].clip.start = (all[i].clip.start.to_i64() + dt).to_u32()
+        all[i].track = lanes[(index_of(lanes, all[i].track) + dk).to_u64()]
+    }
+    r.rework(!copy, all)
+}
+
+/// Moves the left or the right edge of the selected clips. What is left outside goes: notes that
+/// start there are erased, and those that only end there are cut.
+fn Roll.trim_clips(mut r: Roll, by: i64, left: bool, least: i64) {
+    let all = r.taken()
+    let d = r.trim_by(by, left, least)
+    if d == 0 { return }
+    for i in 0..all.len() {
+        let c = all[i].clip.clone()
+        let kept: Vec<daw.song.Note> = []
+        let shift = if left { d } else { 0 }
+        let len = (c.len.to_i64() + if left { -d } else { d }).to_u32()
+        for n in all[i].notes {
+            let s = n.start.to_i64() - shift
+            if s < 0 || s >= len.to_i64() { continue }
+            let start = s.to_u32()
+            // A note that already went past the end only gets shorter if the end comes closer.
+            let cut = !left && d < 0 && start + n.len > len
+            kept.push(daw.song.Note { start, len: if cut { len - start } else { n.len }, ..n })
+        }
+        all[i].clip.start = (c.start.to_i64() + shift).to_u32()
+        all[i].clip.len = len
+        all[i].notes = kept
+    }
+    r.rework(true, all)
+}
+
+/// How far those edges can go: no clip gets shorter than `least`, or than it was if it is less.
+fn Roll.trim_by(r: Roll, by: i64, left: bool, least: i64) -> i64 {
+    let d = by
+    for t in 0..r.tracks.len() {
+        if !r.is_alive(t) { continue }
+        for c in r.tracks[t].clips {
+            if !c.picked { continue }
+            let most = std.num.max(c.len.to_i64() - least, 0)
+            if left { d = std.num.clamp(d, -c.start.to_i64(), most) } else { d = std.num.clamp(d, -most, LAST - c.end().to_i64()) }
+        }
+    }
+    d
+}
+
+fn Roll.erase_clips(mut r: Roll) {
+    let none: Vec<Piece> = []
+    r.rework(true, none)
+}
+
+/// The clip at a point of time of a track becomes two. The notes stay as they are, so it sounds the
+/// same.
+fn Roll.split_at(mut r: Roll, track: u64, tick: u32) -> bool {
+    let .Some(i) = clip_in(r.tracks[track].clips, tick) else { return false }
+    let c = r.tracks[track].clips[i].clone()
+    if tick == c.start { return false }
+    r.touch(track)
+    r.tracks[track].clips[i].len = tick - c.start
+    place(mut r.tracks[track].clips, Clip { start: tick, len: c.end() - tick, ..c })
+    r.tracks[track].stale = true
+    true
+}
+
+/// An empty clip, which stops where the next one starts.
+fn Roll.new_clip(mut r: Roll, track: u64, start: u32, len: u32) -> bool {
+    let end = start + len
+    for c in r.tracks[track].clips {
+        if c.start <= start && c.end() > start { return false }
+        if c.start > start { end = std.num.min(end, c.start) }
+    }
+    r.touch(track)
+    r.pick_none()
+    place(mut r.tracks[track].clips, Clip { start, len: end - start, picked: true })
+    r.tracks[track].stale = true
+    true
+}
+
+/// Where the selection starts and ends.
+fn Roll.clips_extent(r: Roll) -> (u32, u32) {
+    let (from, to) = (std.u32.MAX, 0u32)
+    for t in r.lanes() {
+        for c in r.tracks[t].clips {
+            if !c.picked { continue }
+            from = std.num.min(from, c.start)
+            to = std.num.max(to, c.end())
+        }
+    }
+    (from, to)
+}
+
+/// The scrap keeps lanes counted from the highest one, and times from the first clip.
+fn Roll.copy_clips(mut r: Roll) {
+    let all = r.taken()
+    if all.is_empty() { return }
+    let lanes = r.lanes()
+    let from = r.clips_extent().0
+    let top = index_of(lanes, all[0].track)
+    for i in 0..all.len() {
+        all[i].clip.start -= from
+        all[i].track = (index_of(lanes, all[i].track) - top).to_u64()
+    }
+    r.scrap = all
+}
+
+/// Pastes at the marker, from the current track down, and leaves the marker after it.
+fn Roll.paste_clips(mut r: Roll) {
+    let lanes = r.lanes()
+    let base = index_of(lanes, r.cur).to_u64()
+    let at = r.mark.to_u32()
+    let all: Vec<Piece> = []
+    let end: u32 = 0
+    for p in r.scrap {
+        if base + p.track >= lanes.len() || p.clip.end().to_i64() + at.to_i64() > LAST { continue }
+        all.push(Piece { track: lanes[base + p.track], clip: Clip { start: p.clip.start + at, ..p.clip.clone() }, notes: p.notes.clone() })
+        end = std.num.max(end, p.clip.end() + at)
+    }
+    if all.is_empty() { return }
+    let lost = r.scrap.len() - all.len()
+    r.rework(false, all)
+    r.mark = end.to_f32()
+    if lost > 0 && r.says.is_empty() { r.says = "There are no tracks for $lost of the clips" }
+}

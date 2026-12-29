@@ -1,15 +1,646 @@
-/// Every track along time.
+/// The arrangement: a ruler with the loop, a lane for each track with its clips, and the heads of
+/// the tracks on the right. The mouse only draws a preview of what it does to clips; the notes
+/// change once, when the button is let go. `src/clips.blood` does the work.
 namespace daw.roll
 
+pub const SONG_TOP: f32 = 32.0
+pub const HEAD_W: f32 = 232.0
+pub const LANE_H: f32 = 64.0
+const LANE_LEAST: f32 = 28.0
+const LANE_MOST: f32 = 220.0
+/// A lane shorter than this has one line in its head.
+const LANE_SHORT: f32 = 54.0
+/// Points left of tick 0, so the start of the first clip can be grabbed.
+const SONG_L: f32 = 10.0
+/// The loop, along the bottom of the ruler.
+const LOOP_Y: f32 = 20.0
+const LOOP_H: f32 = 10.0
+/// Under the last lane, to add a track.
+const ADD_H: f32 = 34.0
+/// Parts of a head, from its left edge.
+const MUTE_X: f32 = 146.0
+const SOLO_X: f32 = 167.0
+const REMOVE_X: f32 = 189.0
+const SLIDER_X: f32 = 128.0
+const SLIDER_W: f32 = 78.0
+const METER_X: f32 = 216.0
+/// The shortest clip the mouse leaves with the grid, and without it.
+const CLIP_LEAST: i64 = 240
+const CLIP_TINY: i64 = 30
+
+/// What the arrangement shows. `x` is the tick at the left edge and `y` how far down it is, in points.
+@derive(Copy, Eq, Show)
+pub struct SongCam { x: f32 = 0.0, y: f32 = 0.0, per_tick: f32 = 0.0125 }
+
+pub fn SongCam.x_of(c: SongCam, tick: f32) -> f32 { SONG_L + (tick - c.x) * c.per_tick }
+pub fn SongCam.tick_at(c: SongCam, px: f32) -> f32 { c.x + (px - SONG_L) / c.per_tick }
+
+/// The grid at this zoom: from sixteenths up, each step four times the one before.
+pub fn SongCam.step(c: SongCam) -> f32 {
+    let s = SNAP
+    while s * c.per_tick < 10.0 { s *= 4.0 }
+    s
+}
+
+fn SongCam.snap(c: SongCam, tick: f32, exact: bool) -> f32 { std.num.max(if exact { std.f32.floor(tick) } else { round_to(tick, c.step()) }, 0.0) }
+
+/// What is at a point of the arrangement.
+@derive(Copy, Eq, Show)
+pub enum Place {
+    Ruler
+    LoopFrom
+    LoopTo
+    LoopBody
+    Clip { track: u64, i: u64, edge: Edge }
+    Lane { track: u64 }
+    /// Under the last lane.
+    Below
+    Head { track: u64, spot: Spot }
+    /// The line under a head, which makes the lane taller.
+    HeadEdge { track: u64 }
+    Add
+    Corner
+}
+
+@derive(Copy, Eq, Show)
+pub enum Edge { None, Left, Right }
+
+@derive(Copy, Eq, Show)
+pub enum Grip { Clips, Left, Right, Box, Scrub, LoopFrom, LoopTo, LoopBody, Height, Level, Erase }
+
+/// A drag in progress, which started at `x`, `y` and `tick`. `from` is what the edge, the loop,
+/// the volume or the height was then; for a box, how far down in the lanes.
+@derive(Copy)
+pub struct Hold {
+    grip: Grip
+    track: u64
+    x: f32
+    y: f32
+    tick: f32
+    from: f32
+    moved: bool = false
+    /// The clip was selected already.
+    was: bool = false
+    /// Where it would leave the clips: ticks later and tracks lower. As copies, with Ctrl.
+    by: i64 = 0
+    down: i64 = 0
+    copy: bool = false
+    mods: ui.Mods = ui.Mods {}
+}
+
+pub fn Roll.song_w(r: Roll) -> f32 { std.num.max(r.w - HEAD_W, 100.0) }
+
+fn Roll.lanes_h(r: Roll) -> f32 {
+    let h: f32 = 0.0
+    for t in r.lanes() { h += r.tracks[t].lane }
+    h
+}
+
+/// The top of a track's lane, in the arrangement.
+pub fn Roll.lane_y(r: Roll, track: u64) -> f32 {
+    let y = SONG_TOP - r.song.y
+    for t in r.lanes() {
+        if t == track { break }
+        y += r.tracks[t].lane
+    }
+    y
+}
+
+fn Roll.lane_at(r: Roll, y: f32) -> Option<u64> {
+    let top = SONG_TOP - r.song.y
+    for t in r.lanes() {
+        if y >= top && y < top + r.tracks[t].lane { return .Some(t) }
+        top += r.tracks[t].lane
+    }
+    .None
+}
+
+/// The lane nearest to a height, counting from the first.
+fn Roll.row_at(r: Roll, y: f32) -> i64 {
+    let lanes = r.lanes()
+    if r.lane_at(y) is .Some(t) { return index_of(lanes, t) }
+    if y < SONG_TOP - r.song.y { 0 } else { lanes.len().to_i64() - 1 }
+}
+
+/// The clip at `x` of a lane, or whose edge is a few points away.
+fn Roll.clip_near(r: Roll, track: u64, x: f32) -> Option<u64> {
+    for dx in [0.0f32, -4.0, 4.0] {
+        let tick = r.song.tick_at(x + dx)
+        if tick < 0.0 { continue }
+        if clip_in(r.tracks[track].clips, tick.to_u32()) is .Some(i) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Roll.song_at(r: Roll, x: f32, y: f32) -> Place {
+    let w = r.song_w()
+    if y < SONG_TOP {
+        if x >= w { return .Corner }
+        if y >= LOOP_Y - 3.0 {
+            let (a, b) = (r.song.x_of(r.loop_from), r.song.x_of(r.loop_from + r.loop_ticks))
+            let edge = std.num.min(7.0, std.num.max((b - a) * 0.25, 2.0))
+            if x >= a - 5.0 && x < a + edge { return .LoopFrom }
+            if x > b - edge && x <= b + 5.0 { return .LoopTo }
+            if x >= a && x <= b { return .LoopBody }
+        }
+        return .Ruler
+    }
+    let .Some(t) = r.lane_at(y) else {
+        let under = y - (SONG_TOP - r.song.y + r.lanes_h())
+        return if x >= w && under >= 0.0 && under < ADD_H { .Add } else if x >= w { .Corner } else { .Below }
+    }
+    let dy = y - r.lane_y(t)
+    let h = r.tracks[t].lane
+    if x >= w {
+        let dx = x - w
+        if dy >= h - 5.0 { return .HeadEdge { track: t } }
+        let short = h < LANE_SHORT
+        let spot: Spot = if short || dy < 31.0 {
+            if dx < MUTE_X - 2.0 { .Name } else if dx < SOLO_X - 2.0 { .Mute } else if dx < REMOVE_X - 2.0 { .Solo } else if dx < METER_X - 4.0 { .Remove } else { .Name }
+        } else if dy > 54.0 { .Name } else if dx < SLIDER_X - 6.0 { .Instrument } else if dx < METER_X - 4.0 { .Level } else { .Name }
+        return .Head { track: t, spot }
+    }
+    let .Some(i) = r.clip_near(t, x) else { return .Lane { track: t } }
+    let (a, b) = (r.song.x_of(r.tracks[t].clips[i].start.to_f32()), r.song.x_of(r.tracks[t].clips[i].end().to_f32()))
+    let side = std.num.min(7.0, (b - a) * 0.25)
+    .Clip { track: t, i, edge: if x >= b - side { .Right } else if x < a + side { .Left } else { .None } }
+}
+
+/// Keys go to the clips.
+pub fn Roll.clips_first(r: Roll) -> bool { r.place(.Song).h > 0.0 && (r.on_song || r.place(.Notes).h == 0.0) }
+
+fn Roll.pick_only(mut r: Roll, track: u64, i: u64) {
+    r.pick_none()
+    r.tracks[track].clips[i].picked = true
+}
+
 /// A button went down here. `right` is the right one.
-fn Roll.song_down(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods, _right: bool) {}
+fn Roll.song_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
+    let tick = r.song.tick_at(x)
+    let at = r.song_at(x, y)
+    let more = mods.shift || mods.cmd
+    let hold = Hold { grip: .Box, track: r.cur, x, y, tick, from: y + r.song.y, mods }
+    if right {
+        if at is .Clip { .. } | .Lane { .. } | .Below {
+            r.hold = .Some(Hold { grip: .Erase, ..hold })
+            r.erase_clip_at(x, y)
+        }
+        return
+    }
+    match at {
+        .Corner => {}
+        .Ruler => {
+            r.hold = .Some(Hold { grip: .Scrub, ..hold })
+            r.song_move(x, y, mods)
+        }
+        .LoopFrom => r.hold = .Some(Hold { grip: .LoopFrom, from: r.loop_from, ..hold })
+        .LoopTo => r.hold = .Some(Hold { grip: .LoopTo, from: r.loop_from + r.loop_ticks, ..hold })
+        .LoopBody => r.hold = .Some(Hold { grip: .LoopBody, from: r.loop_from, ..hold })
+        .Add => {
+            r.add_track()
+            // Its lane and the button stay in view.
+            r.song.y = std.f32.INFINITY
+            r.song_fit()
+        }
+        .HeadEdge { track } => r.hold = .Some(Hold { grip: .Height, track, from: r.tracks[track].lane, ..hold })
+        .Head { track, spot } => r.head_down(track, spot, hold)
+        .Below => {
+            if !more { r.pick_none() }
+            r.hold = .Some(hold)
+        }
+        .Lane { track } => {
+            r.focus(track)
+            if r.clicks == 2 {
+                let step = std.num.max(r.song.step(), BAR)
+                if r.new_clip(track, (std.f32.floor(std.num.max(tick, 0.0) / step) * step).to_u32(), step.to_u32()) { return }
+            }
+            if !more { r.pick_none() }
+            r.hold = .Some(Hold { track, ..hold })
+        }
+        .Clip { track, i, edge } => {
+            r.focus(track)
+            let was = r.tracks[track].clips[i].picked
+            if r.clicks == 2 && !more {
+                r.pick_only(track, i)
+                r.open_clip(track, i)
+                return
+            }
+            if !was { if more { r.tracks[track].clips[i].picked = true } else { r.pick_only(track, i) } }
+            let c = r.tracks[track].clips[i].clone()
+            let grip: Grip = match edge { .None => .Clips, .Left => .Left, .Right => .Right }
+            r.hold = .Some(Hold { grip, track, was, from: if grip == .Right { c.end().to_f32() } else { c.start.to_f32() }, ..hold })
+        }
+    }
+}
+
+fn Roll.head_down(mut r: Roll, track: u64, spot: Spot, hold: Hold) {
+    match spot {
+        .Name => {
+            r.focus(track)
+            if r.clicks == 2 { r.rename_track(track) }
+        }
+        .Remove => r.remove_track(track)
+        .Instrument => {
+            r.focus(track)
+            let p = r.place(.Song)
+            r.open_menu(.Instrument { track }, r.song_w() + 6.0, p.y + std.num.max(r.lane_y(track) + 52.0, SONG_TOP))
+        }
+        .Mute => {
+            r.tracks[track].mute = !r.tracks[track].mute
+            r.dirty = true
+            r.push_levels()
+        }
+        .Solo => {
+            r.tracks[track].solo = !r.tracks[track].solo
+            r.dirty = true
+            r.push_levels()
+        }
+        .Level => {
+            r.focus(track)
+            // Twice leaves the sound as it is.
+            let level = if r.clicks == 2 { 1000.0f32 } else { std.num.clamp((hold.x - r.song_w() - SLIDER_X) / SLIDER_W, 0.0, 1.0) * LOUDEST }
+            r.set_level(track, level)
+            r.hold = .Some(Hold { grip: .Level, track, from: level, ..hold })
+        }
+    }
+}
 
 /// The pointer moved, with that button still down.
-fn Roll.song_move(mut _r: Roll, _x: f32, _y: f32, _mods: ui.Mods) {}
+fn Roll.song_move(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
+    let .Some(old) = r.hold else { return }
+    let h = Hold { mods, moved: old.moved || (x - old.x).abs() > 3.0 || (y - old.y).abs() > 3.0, ..old }
+    r.hold = .Some(h)
+    let tick = r.song.tick_at(x)
+    let to = r.song.snap(h.from + tick - h.tick, mods.opt)
+    let least = if mods.opt { CLIP_TINY } else { CLIP_LEAST }
+    if h.grip == .Scrub {
+        r.mark = r.song.snap(tick, mods.opt)
+        r.seek(r.mark)
+        return
+    }
+    if h.grip == .Erase {
+        // A fast mouse skips points.
+        let steps = std.f32.floor((x - h.x).abs() / 4.0) + 1.0
+        for i in 1..=steps.to_u64() { r.erase_clip_at(h.x + (x - h.x) * i.to_f32() / steps, h.y + (y - h.y) * i.to_f32() / steps) }
+        r.hold = .Some(Hold { x, y, ..h })
+        return
+    }
+    if !h.moved { return }
+    match h.grip {
+        .Clips => {
+            let (by, down) = r.reach((to - h.from).to_i64(), r.row_at(y) - index_of(r.lanes(), h.track))
+            r.hold = .Some(Hold { by, down, copy: mods.cmd, ..h })
+        }
+        .Left | .Right => r.hold = .Some(Hold { by: r.trim_by((to - h.from).to_i64(), h.grip == .Left, least), ..h })
+        .LoopFrom => {
+            let end = r.loop_from + r.loop_ticks
+            let from = std.num.min(to, end - SNAP)
+            r.set_loop(from, end - from)
+        }
+        .LoopTo => r.set_loop(r.loop_from, to - r.loop_from)
+        .LoopBody => r.set_loop(to, r.loop_ticks)
+        .Height => r.tracks[h.track].lane = std.num.clamp(h.from + y - h.y, LANE_LEAST, LANE_MOST)
+        .Level => r.set_level(h.track, h.from + (x - h.x) / SLIDER_W * LOUDEST * if mods.opt { 0.2 } else { 1.0 })
+        .Box | .Scrub | .Erase => {}
+    }
+}
 
-fn Roll.song_up(mut _r: Roll) {}
+fn Roll.song_up(mut r: Roll) {
+    let .Some(h) = r.hold else { return }
+    if h.grip == .Box && h.moved {
+        for t in r.lanes() { for i in 0..r.tracks[t].clips.len() { if r.boxed(h, t, i) { r.tracks[t].clips[i].picked = true } } }
+    }
+    r.hold = .None
+    let more = h.mods.shift || h.mods.cmd
+    match h.grip {
+        .Clips => {
+            if h.moved {
+                let lanes = r.lanes()
+                r.move_clips(h.by, h.down, h.copy)
+                r.focus(lanes[(index_of(lanes, h.track) + h.down).to_u64()])
+                return
+            }
+            let .Some(i) = clip_in(r.tracks[h.track].clips, h.from.to_u32()) else { return }
+            if !more {
+                r.pick_only(h.track, i)
+                r.show_clip(h.track, i)
+            } else if h.was { r.tracks[h.track].clips[i].picked = false }
+        }
+        .Left | .Right => r.trim_clips(h.by, h.grip == .Left, 1)
+        .Box => {
+            if h.moved { return }
+            r.mark = r.song.snap(h.tick, h.mods.opt)
+            if !r.playing && r.mark < r.loop_from + r.loop_ticks { r.seek(r.mark) }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the box being drawn touches a clip.
+fn Roll.boxed(r: Roll, h: Hold, track: u64, i: u64) -> bool {
+    if h.grip != .Box || !h.moved { return false }
+    let (x, y) = (r.px, r.py - r.place(.Song).y)
+    let t = r.song.tick_at(x)
+    let row = y + r.song.y
+    let top = r.lane_y(track) + r.song.y
+    let c = r.tracks[track].clips[i].clone()
+    c.start.to_f32() < std.num.max(t, h.tick) && c.end().to_f32() > std.num.min(t, h.tick) && top < std.num.max(row, h.from) && top + r.tracks[track].lane > std.num.min(row, h.from)
+}
+
+fn Roll.erase_clip_at(mut r: Roll, x: f32, y: f32) {
+    let .Clip { track, i, .. } = r.song_at(x, y) else { return }
+    r.pick_only(track, i)
+    r.erase_clips()
+}
+
+fn Roll.song_view_h(r: Roll) -> f32 { std.num.max(r.place(.Song).h - SONG_TOP, 1.0) }
+
+/// Keeps the camera inside the song.
+fn Roll.song_fit(mut r: Roll) {
+    r.song.x = std.num.max(r.song.x, 0.0)
+    r.song.y = std.num.clamp(r.song.y, 0.0, std.num.max(r.lanes_h() + ADD_H - r.song_view_h(), 0.0))
+}
+
+fn Roll.song_pan(mut r: Roll, dx: f32, dy: f32) {
+    r.song.x += dx / r.song.per_tick
+    r.song.y += dy
+    r.song_fit()
+}
 
 /// `dy` is negative away from the user.
-fn Roll.song_wheel(mut _r: Roll, _x: f32, _y: f32, _dx: f32, _dy: f32, _mods: ui.Mods) {}
+fn Roll.song_wheel(mut r: Roll, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
+    let f = std.f32.exp(-dy * 0.008)
+    if mods.cmd {
+        let px = std.num.min(x, r.song_w())
+        let at = r.song.tick_at(px)
+        r.song.per_tick = std.num.clamp(r.song.per_tick * f, 0.0001, 0.5)
+        r.song.x = at - (px - SONG_L) / r.song.per_tick
+    } else if mods.opt {
+        // Every lane, around the one under the pointer.
+        let under = (y - SONG_TOP + r.song.y) / std.num.max(r.lanes_h(), 1.0)
+        for t in 0..r.tracks.len() { r.tracks[t].lane = std.num.clamp(r.tracks[t].lane * f, LANE_LEAST, LANE_MOST) }
+        r.song.y = under * r.lanes_h() - (y - SONG_TOP)
+    } else if mods.shift { r.song_pan(dy * 2.0, 0.0) }
+    else { r.song_pan(dx, dy * 2.0) }
+    r.song_fit()
+    // What is held goes along with what moves under it.
+    if r.hold is .Some(h) { r.song_move(x, y, h.mods) }
+}
 
-fn song_paint(_r: Roll, mut _v: ui.View<Msg>, _w: f32, _h: f32) {}
+/// Turns the page with the playhead, if it was in view.
+fn Roll.song_follow(mut r: Roll, head: f32) {
+    let w = r.song_w()
+    let (was, now) = (r.song.x_of(r.head), r.song.x_of(head))
+    if was >= 0.0 && was < w && !(now >= 0.0 && now < w) && r.hold is .None && r.grab is .None { r.song.x = head }
+}
+
+/// Before each frame: scrolls while something is dragged past an edge, and works out the
+/// miniatures of the lanes in view. Returns whether there is something new to paint.
+pub fn Roll.song_ready(mut r: Roll, now: u64) -> bool {
+    let p = r.place(.Song)
+    if p.h <= 0.0 { return false }
+    let moved = r.song_creep(now)
+    let old = r.song
+    r.song_fit()
+    if old != r.song { moved = true }
+    // What a frame can paint is shared by the clips in view, in steps so that it seldom changes.
+    let inked: f32 = 0.0
+    for t in r.lanes() {
+        let y = r.lane_y(t)
+        if y > p.h || y + r.tracks[t].lane < SONG_TOP { continue }
+        for c in r.tracks[t].clips { inked += std.num.max(std.num.min(r.song.x_of(c.end().to_f32()), r.song_w()) - std.num.max(r.song.x_of(c.start.to_f32()), 0.0), 0.0) }
+    }
+    let dense: f32 = 1.0
+    while dense * inked > DASHES { dense *= 0.75 }
+    for t in r.lanes() {
+        let y = r.lane_y(t)
+        if y > p.h || y + r.tracks[t].lane < SONG_TOP { continue }
+        let scale = Scale { per_tick: r.song.per_tick, h: notes_h(r.tracks[t].lane), dense }
+        if r.tracks[t].refresh(scale) { moved = true }
+    }
+    moved
+}
+
+fn Roll.song_creep(mut r: Roll, now: u64) -> bool {
+    let past = std.num.min(now - std.num.min(r.crept, now), 50_000_000).to_f32() / 1.0e9
+    r.crept = now
+    let .Some(h) = r.hold else { return false }
+    if !h.moved || h.grip == .Scrub || h.grip == .Height || h.grip == .Level || h.grip == .Erase { return false }
+    let (x, y) = (r.px, r.py - r.place(.Song).y)
+    let w = r.song_w()
+    let dx = if x > w - 24.0 { x - w + 24.0 } else if x < 24.0 { x - 24.0 } else { 0.0 }
+    let bottom = SONG_TOP + r.song_view_h()
+    let dy = if h.grip != .Clips && h.grip != .Box { 0.0 } else if y > bottom - 14.0 { y - bottom + 14.0 } else if y < SONG_TOP + 14.0 { y - SONG_TOP - 14.0 } else { 0.0 }
+    if dx == 0.0 && dy == 0.0 { return false }
+    let old = r.song
+    r.song_pan(std.num.clamp(dx, -40.0, 40.0) * 20.0 * past, std.num.clamp(dy, -40.0, 40.0) * 12.0 * past)
+    if old == r.song { return false }
+    r.song_move(x, y, h.mods)
+    true
+}
+
+/// Shows a clip in the piano roll, whole and with its notes in the middle.
+pub fn Roll.open_clip(mut r: Roll, track: u64, i: u64) {
+    r.focus(track)
+    r.detail = .Notes
+    if r.layout == .Full {
+        r.detail = .Closed
+        r.view = .Notes
+    }
+    r.on_song = false
+    r.frame_clip(track, i)
+}
+
+fn Roll.frame_clip(mut r: Roll, track: u64, i: u64) {
+    let c = r.tracks[track].clips[i].clone()
+    let (low, high) = (127u32, 0u32)
+    for n in r.tracks[track].notes {
+        if n.len == 0 || n.start < c.start || n.start >= c.end() { continue }
+        low = std.num.min(low, n.pitch.to_u32())
+        high = std.num.max(high, n.pitch.to_u32())
+    }
+    if high < low {
+        low = 55
+        high = 67
+    }
+    let h = r.grid_h()
+    let len = c.len.to_f32()
+    r.cam.per_tick = std.num.clamp((r.w - KEYS_W) / (len * 1.04), 0.002, 2.0)
+    r.cam.x = std.num.max(c.start.to_f32() - len * 0.02, 0.0)
+    r.cam.row = std.num.clamp(h / (high - low + 5).to_f32(), 8.0, 18.0)
+    r.cam.y = 127.5 - (low + high).to_f32() * 0.5 - h / r.cam.row * 0.5
+    r.cam.fit(h)
+}
+
+/// Brings a clip into the piano roll, if that is open and shows none of it.
+fn Roll.show_clip(mut r: Roll, track: u64, i: u64) {
+    if r.place(.Notes).h == 0.0 { return }
+    let c = r.tracks[track].clips[i].clone()
+    if r.cam.x_of(c.end().to_f32()) <= KEYS_W || r.cam.x_of(c.start.to_f32()) >= r.w { r.frame_clip(track, i) }
+}
+
+/// Splits the clip under the pointer there or, if there is none, the selected ones at the playhead.
+fn Roll.split_clips(mut r: Roll) {
+    if r.busy() || r.place(.Song).h == 0.0 { return }
+    let done = false
+    let y = r.py - r.place(.Song).y
+    if y >= 0.0 && r.song_at(r.px, y) is .Clip { track, .. } { done = r.split_at(track, r.song.snap(r.song.tick_at(r.px), false).to_u32()) }
+    else {
+        for t in r.lanes() {
+            let i = clip_in(r.tracks[t].clips, r.head.to_u32()) ?? continue
+            if r.tracks[t].clips[i].picked && r.split_at(t, r.head.to_u32()) { done = true }
+        }
+    }
+    if !done { r.says = "Point at a clip to split it, or select it and put the playhead on it" }
+    r.finish()
+}
+
+/// Scrolls so that a stretch of the song is in view.
+fn Roll.song_reveal(mut r: Roll, from: f32, to: f32) {
+    let w = r.song_w()
+    let view = (w - SONG_L * 2.0) / r.song.per_tick
+    if to > r.song.x + view { r.song.x = to - view }
+    if from < r.song.x { r.song.x = from }
+}
+
+/// A key while clips have them. False if it means what it means everywhere.
+fn Roll.song_key(mut r: Roll, m: Msg) -> bool {
+    if r.typing is .Some(_) || r.menu is .Some(_) || !r.clips_first() { return false }
+    if m is .Escape {
+        // What is being dragged stays where it was.
+        if r.hold is .Some(_) { r.hold = .None } else { r.pick_none() }
+        return true
+    }
+    if !(m is .All | .Copy | .Cut | .Paste | .Again | .Delete | .Nudge { .. }) { return false }
+    if r.busy() { return true }
+    r.says = ""
+    match m {
+        .All => for t in r.lanes() { for i in 0..r.tracks[t].clips.len() { r.tracks[t].clips[i].picked = true } }
+        .Copy | .Cut => {
+            if r.clips_picked() == 0 { return true }
+            r.copy_clips()
+            let (from, to) = r.clips_extent()
+            // So pasting goes right after them, on the same tracks.
+            r.mark = (if m is .Cut { from } else { to }).to_f32()
+            let top = r.cur
+            for t in r.lanes() { if r.tracks[t].clips.any({ c => c.picked }) { top = t; break } }
+            r.focus(top)
+            if m is .Cut { r.erase_clips() }
+        }
+        .Paste => {
+            let from = r.mark
+            r.paste_clips()
+            r.song_reveal(from, r.mark)
+        }
+        .Again => {
+            if r.clips_picked() == 0 { return true }
+            let (from, to) = r.clips_extent()
+            r.move_clips((to - from).to_i64(), 0, true)
+            r.song_reveal(to.to_f32(), (to + (to - from)).to_f32())
+        }
+        .Delete => r.erase_clips()
+        .Nudge { ticks, pitch } => {
+            if r.clips_picked() == 0 {
+                if pitch != 0 { r.next_track(-pitch) }
+                return true
+            }
+            let step = r.song.step().to_i64()
+            let down: i64 = if pitch > 0 { -1 } else if pitch < 0 { 1 } else { 0 }
+            let row = index_of(r.lanes(), r.cur) + r.reach(0, down).1
+            r.move_clips(if ticks > 0 { step } else if ticks < 0 { -step } else { 0 }, down, false)
+            let lanes = r.lanes()
+            r.focus(lanes[row.to_u64()])
+        }
+        _ => {}
+    }
+    r.finish()
+    true
+}
+
+/// A name is being typed.
+pub fn Roll.naming(r: Roll) -> bool { r.typing is .Some(t) && t.field is .Name { .. } | .Clip { .. } }
+
+fn Roll.rename_track(mut r: Roll, track: u64) {
+    r.hold = .None
+    r.typing = .Some(Typing { field: .Name { track }, text: r.tracks[track].name.clone(), fresh: true })
+}
+
+/// The first selected clip, or the current track.
+fn Roll.rename(mut r: Roll) {
+    if r.busy() { return }
+    if r.clips_first() {
+        for t in r.lanes() {
+            for c in r.tracks[t].clips {
+                if !c.picked { continue }
+                r.typing = .Some(Typing { field: .Clip { track: t, start: c.start }, text: c.name.clone(), fresh: true })
+                return
+            }
+        }
+    }
+    r.rename_track(r.cur)
+}
+
+/// The longest name, in letters.
+const NAME_MOST: u64 = 40
+
+/// 8 erases, and 0 keeps what was there.
+fn Roll.type_name(mut r: Roll, ch: u32) {
+    let .Some(t) = r.typing else { return }
+    let text = if t.fresh && ch != 0 { "" } else { t.text.clone() }
+    if ch == 8 { if !text.is_empty() { text = text[0..text.floor_char_boundary(text.len() - 1)].clone() } }
+    else if ch != 0 {
+        let n: u64 = 0
+        for _ in text.chars() { n += 1 }
+        if n < NAME_MOST { text.push(std.text.from_scalar(ch)) }
+    }
+    r.typing = .Some(Typing { field: t.field, text })
+}
+
+/// Enter, or a click elsewhere. A track keeps its name if there is nothing; a clip can have none.
+fn Roll.take_name(mut r: Roll, field: Field, typed: str) {
+    r.typing = .None
+    let name = std.text.trim(typed).clone()
+    if field is .Name { track } {
+        if name.is_empty() || name == r.tracks[track].name { return }
+        r.touch(track)
+        r.tracks[track].name = name
+    } else if field is .Clip { track, start } {
+        let changed = false
+        for t in r.lanes() {
+            for i in 0..r.tracks[t].clips.len() {
+                let it = t == track && r.tracks[t].clips[i].start == start
+                if !(it || r.tracks[t].clips[i].picked) || r.tracks[t].clips[i].name == name { continue }
+                r.touch(t)
+                r.tracks[t].clips[i].name = name.clone()
+                changed = true
+            }
+        }
+        if !changed { return }
+    }
+    r.finish()
+}
+
+/// A track's name, or what is being typed for it.
+pub fn Roll.shown_name(r: Roll, track: u64) -> str {
+    if r.typing is .Some(t) && t.field == (Field.Name { track }) { "${t.text}|" } else { r.tracks[track].name.clone() }
+}
+
+/// What the pointer should look like at a point.
+pub fn Roll.song_cursor(r: Roll, x: f32, y: f32) -> ui.PointerCursor {
+    if r.hold is .Some(h) {
+        return match h.grip {
+            .Left | .Right | .LoopFrom | .LoopTo => .ResizeEW
+            .Height => .ResizeNS
+            .Clips | .LoopBody => .Pointer
+            _ => .Default
+        }
+    }
+    match r.song_at(x, y) {
+        .LoopFrom | .LoopTo => .ResizeEW
+        .HeadEdge { .. } => .ResizeNS
+        .Clip { edge, .. } => if edge == .None { .Pointer } else { .ResizeEW }
+        .LoopBody | .Add => .Pointer
+        .Head { spot, .. } => if spot == .Name { .Default } else { .Pointer }
+        _ => .Default
+    }
+}

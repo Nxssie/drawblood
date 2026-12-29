@@ -80,6 +80,13 @@ pub struct Track {
     heard: str = ""
     /// Plugins it played on before, in case the user goes back to one.
     past: Vec<daw.vein.Sound> = []
+    clips: Vec<Clip> = []
+    /// How tall its lane is.
+    lane: f32 = LANE_H
+    /// The miniatures of its clips, what they were made for, and whether they are out of date.
+    minis: Vec<Mini> = []
+    scale: Scale = Scale {}
+    stale: bool = true
 }
 
 /// Takes the plugin's state of now, and says whether it really changed. If not, the saved one stays.
@@ -94,7 +101,7 @@ pub fn Track.hear(mut t: Track, state: str) -> bool {
 @derive(Copy, Eq)
 pub struct Globals { tempo: u32 = 12000, loop_from: f32 = 0.0, loop_ticks: f32 = 30720.0, alive: u32 = 1 }
 
-pub struct Step { notes: Vec<Before>, globals: Globals }
+pub struct Step { notes: Vec<Before>, globals: Globals, looks: Vec<Look> = [] }
 
 /// Another instrument for a track, which the window's loop has to fetch.
 pub struct Swap { track: u64, path: str }
@@ -175,6 +182,21 @@ pub struct Roll {
     save: bool = false
     /// Likewise, to open or close the window of the track's plugin.
     editor: bool = false
+    /// Of the arrangement: its camera, and what the mouse is doing there.
+    song: SongCam = SongCam {}
+    hold: Option<Hold> = .None
+    /// When `song_ready` was last called.
+    crept: u64 = 0
+    /// Clips copied.
+    scrap: Vec<Piece> = []
+    /// Where clips are pasted, in the current track.
+    mark: f32 = 0.0
+    /// How the tracks were whose name or clips the stroke in progress changed.
+    looks: Vec<Look> = []
+    /// Clips and not notes get the keys, because that was the last part clicked.
+    on_song: bool = true
+    /// How many times in a row the button went down at the same place.
+    clicks: u32 = 1
 }
 
 pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.place(.Notes).h - TOP, 1.0) }
@@ -182,11 +204,15 @@ pub fn Roll.is_alive(r: Roll, i: u64) -> bool { r.alive >> i.to_u32() & 1 == 1 }
 fn Roll.globals(r: Roll) -> Globals { Globals { tempo: r.tempo, loop_from: r.loop_from, loop_ticks: r.loop_ticks, alive: r.alive } }
 
 /// The tempo, the loop and the tracks as they are now are where undo stops. For a song just read.
-pub fn Roll.settle(mut r: Roll) { r.was = r.globals() }
+pub fn Roll.settle(mut r: Roll) {
+    for i in 0..r.tracks.len() { r.tracks[i].cover_all() }
+    r.was = r.globals()
+}
 
 /// Moves the playhead. If it was in view it stays in view, turning the page when it leaves.
 pub fn Roll.follow(mut r: Roll, head: f32, w: f32) {
     let was = r.cam.shows(r.head, w)
+    r.song_follow(head)
     r.head = head
     if was && r.grab is .None && r.edit is .None && !r.cam.shows(head, w) { r.cam.x = head }
 }
@@ -281,11 +307,11 @@ pub fn Roll.beats() -> Roll {
 pub enum Msg {
     Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods }
     Grab { x: f32, y: f32 }
-    Press { x: f32, y: f32, mods: ui.Mods }
+    Press { x: f32, y: f32, mods: ui.Mods, clicks: u32 = 1 }
     Erase { x: f32, y: f32 }
     Point { x: f32, y: f32, mods: ui.Mods }
     Release
-    /// A digit or a point, for the number being typed.
+    /// A digit or a point, for the number being typed, or any character for a name.
     Type { ch: u32 }
     Enter
     Delete
@@ -295,6 +321,8 @@ pub enum Msg {
     Cut
     Paste
     Again
+    Split
+    Rename
     /// The arrows: sixteenths and semitones.
     Nudge { ticks: i64, pitch: i64 }
     Turn { by: i64 }
@@ -318,7 +346,7 @@ fn input(e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {
         .Wheel { dx, dy, .. } => .Send(.Wheel { x: e.x, y: e.y, dx, dy, mods: e.mods })
         .Down { button: .Middle, .. } => .Send(.Grab { x: e.x, y: e.y })
-        .Down { button: .Left, .. } => .Send(.Press { x: e.x, y: e.y, mods: e.mods })
+        .Down { button: .Left, clicks } => .Send(.Press { x: e.x, y: e.y, mods: e.mods, clicks })
         .Down { button: .Right, .. } => .Send(.Erase { x: e.x, y: e.y })
         .Move => .Send(.Point { x: e.x, y: e.y, mods: e.mods })
         .Up { .. } => .Send(.Release)
@@ -362,11 +390,13 @@ fn Roll.down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) -> Option<
     let a = r.area_at(y)
     let p = r.place(a)
     r.held = .Some(a)
+    if a == .Song { r.on_song = true } else if a == .Notes || a == .Velocity { r.on_song = false }
     r.area_down(a, x - p.x, y - p.y, mods, right)
     .None
 }
 
 pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if r.song_key(msg) { return }
     match msg {
         .Wheel { x, y, dx, dy, mods } => {
             if r.menu is .Some(m) { r.menu_wheel(m, dy) } else {
@@ -375,8 +405,12 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 r.area_wheel(a, x - p.x, y - p.y, dx, dy, mods)
             }
         }
-        .Grab { x, y } => if r.held is .None && r.area_at(y) == .Notes { r.grab = .Some((x, y)) }
-        .Press { x, y, mods } => {
+        .Grab { x, y } => if r.held is .None && (r.area_at(y) == .Notes || r.area_at(y) == .Song) {
+            r.on_song = r.area_at(y) == .Song
+            r.grab = .Some((x, y))
+        }
+        .Press { x, y, mods, clicks } => {
+            r.clicks = clicks
             if r.down(x, y, mods, false) is .Some(m) { update(mut r, m, mut cmds) }
         }
         .Erase { x, y } => { let _ = r.down(x, y, ui.Mods {}, true) }
@@ -385,14 +419,14 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             r.py = y
             if r.grab is .Some(p) {
                 let h = r.grid_h()
-                r.cam.pan(p.0 - x, p.1 - y, h)
+                if r.on_song { r.song_pan(p.0 - x, p.1 - y) } else { r.cam.pan(p.0 - x, p.1 - y, h) }
                 r.grab = .Some((x, y))
             } else if r.held is .Some(a) {
                 let p = r.place(a)
                 r.area_move(a, x - p.x, y - p.y, mods)
             }
             let over = r.held ?? r.area_at(y)
-            r.cursor = if r.menu is .Some(_) { .Default } else if over == .Notes { r.cursor_at(x, y - r.place(.Notes).y) } else if over == .Split { .ResizeNS } else { .Default }
+            r.cursor = if r.menu is .Some(_) { .Default } else if over == .Notes { r.cursor_at(x, y - r.place(.Notes).y) } else if over == .Song { r.song_cursor(x, y - r.place(.Song).y) } else if over == .Split { .ResizeNS } else { .Default }
         }
         .Release => {
             r.grab = .None
@@ -416,6 +450,8 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Paste => r.paste()
         .Again => r.again()
+        .Split => r.split_clips()
+        .Rename => r.rename()
         .Nudge { ticks, pitch } => r.nudge(ticks, pitch)
         .Turn { by } => r.next_track(by)
         .Undo => r.step_back(false)
