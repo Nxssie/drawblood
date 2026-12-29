@@ -37,7 +37,7 @@ pub fn run(a: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.pw.Client, 
 }
 
 /// Loads a VST3 and renders ten seconds of chords without a sound card: `drawblood vst PATH`.
-pub fn plugin(path: str) -> u8 needs { std.sys.Stdio, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
+pub fn plugin(path: str) -> u8 needs { std.sys.Stdio, daw.vst3.Sys, daw.editor.X, std.Unsafe } fails { std.sys.IoError } {
     let p = try { daw.vst3.Plugin.load(path)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not load $path: ${e}")

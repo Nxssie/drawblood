@@ -69,7 +69,7 @@ fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32) {
 
 /// Runs the window until it closes, or for `m.secs` seconds when measuring. Returns 2 if it
 /// could not open.
-pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sync.Shared<daw.song.Link>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sync.Shared<daw.song.Link>, plugin: Option<daw.vst3.Plugin>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, daw.editor.X, daw.vst3.Sys, std.Unsafe } {
     let title = d.title(r.dirty)
     let sh = ui.Window.open(1280.0, 800.0, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
@@ -80,6 +80,8 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
     let first = std.perf.now_ns()
     let last: u64 = 0
     let cursor: ui.PointerCursor = .Default
+    let editor: Option<daw.editor.Editor> = .None
+    if plugin is .Some(p) { editor = daw.editor.Editor.open(p) }
     loop {
         let start = std.perf.now_ns()
         let live = m.secs > 0
@@ -109,6 +111,15 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
         }
         // With the window hidden nothing is shown and `present` may not wait, so this does.
         let wait: u64 = if live || r.playing { if shown > 0 { 0 } else { 8 } } else if scene.wants_frame_now() { 0 } else { 100 }
+        // The plugin's window lives on our loop too.
+        if editor is .Some(e) {
+            let own = e
+            if own.pump() { editor = .Some(own) } else {
+                own.close()
+                editor = .None
+            }
+            wait = std.num.min(wait, 8)
+        }
         let open = sh.poll_inputs_with(wait, mut ev, mut scene, mut r, ui.OutlineText {}, daw.roll.draw) { mut r, move msg, move cmds =>
             daw.roll.update(mut r, msg, mut cmds)
             move cmds
@@ -116,6 +127,13 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
         if r.save {
             r.save = false
             try { d.save(mut r)? } catch { e => std.sys.Stdio.eprintln("could not save ${d.path}: ${e}") }
+        }
+        if r.editor {
+            r.editor = false
+            if editor is .Some(e) {
+                e.close()
+                editor = .None
+            } else if plugin is .Some(p) { editor = daw.editor.Editor.open(p) }
         }
         if !open || scene.quit { break }
         let now_title = d.title(r.dirty)
@@ -128,6 +146,7 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
             let _ = sh.set_cursor(cursor)
         }
     }
+    if editor is .Some(e) { e.close() }
     0
 }
 

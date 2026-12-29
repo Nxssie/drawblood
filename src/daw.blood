@@ -7,7 +7,7 @@ namespace daw
 
 priv const QUANTUM: u32 = 128
 
-priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, gain: f32, plugin: Option<daw.vst3.Plugin>) -> u8 needs { std.sys.Stdio, std.sys.Fs, ui.WindowHost, daw.pw.Client, std.Unsafe } fails { std.sys.IoError } {
+priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, gain: f32, plugin: Option<daw.vst3.Plugin>) -> u8 needs { std.sys.Stdio, std.sys.Fs, ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X, std.Unsafe } fails { std.sys.IoError } {
     let notes = r.notes.len()
     let b = daw.win.Bench.new(secs)
     let song = daw.song.Song.new(r.notes, r.loop_ticks.to_u64())
@@ -22,7 +22,7 @@ priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, g
     }
     defer out.close()
     if secs > 0 && !sink.is_empty() { daw.roll.play(mut r) }
-    let code = daw.win.run(mut r, mut b, mut d, out.link)
+    let code = daw.win.run(mut r, mut b, mut d, out.link, plugin)
     if secs > 0 {
         std.sys.Stdio.write_out(b.report(notes))?
         let line = out.stats.with() { s => daw.probe.report(s, secs) }
@@ -51,7 +51,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
         return provide { daw.pw.Client, std.Unsafe } { daw.probe.run(args[1..args.len()])? }
     }
     if args.len() > 1 && args[0] == "vst" {
-        return provide { std.Unsafe } { provide { daw.vst3.Sys } { daw.probe.plugin(args[1])? } }
+        return provide { std.Unsafe } { provide { daw.vst3.Sys, daw.editor.X } { daw.probe.plugin(args[1])? } }
     }
     let secs: u64 = 0
     let sink = ""
@@ -94,7 +94,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
         }
     } else { daw.roll.Roll.demo(2000) }
     provide { std.Unsafe } {
-        provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys } {
+        provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X } {
             let plugin: Option<daw.vst3.Plugin> = .None
             if !vst.is_empty() {
                 plugin = try { .Some(daw.vst3.Plugin.load(vst)?) } catch {

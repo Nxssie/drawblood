@@ -77,6 +77,8 @@ pub struct Roll {
     dirty: bool = false
     /// The user asked to save; the window's loop does it.
     save: bool = false
+    /// Likewise, to open or close the plugin's window.
+    editor: bool = false
 }
 
 /// Moves the playhead. If it was in view it stays in view, turning the page when it leaves.
@@ -128,6 +130,7 @@ pub enum Msg {
     Undo
     Redo
     Save
+    Editor
     PlayStop
     Rewind
     Close
@@ -181,6 +184,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Undo => r.step_back(false)
         .Redo => r.step_back(true)
         .Save => r.save = true
+        .Editor => r.editor = true
         .PlayStop => play(mut r)
         .Rewind => {
             r.outbox.push(.Seek { tick: 0 })
@@ -259,6 +263,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.stack("roll", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v => paint(r, mut v, size.w, size.h) }
     v.on_input() { move e => input(e) }
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Close)
+    v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods {}, .Editor)
     v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .Save)
     v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
     // With Shift, Wayland sends the capital.

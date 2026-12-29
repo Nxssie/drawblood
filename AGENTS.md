@@ -47,9 +47,10 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - `src/edit.blood`: edición con el ratón. Las notas se cambian solo con `Roll.set`, que también avisa al audio. Una nota conserva su hueco (`slot`); borrar deja `len` a 0 y el hueco se reutiliza.
 - Deshacer (`Roll.step_back`) va por gestos: todo lo que cambia entre pulsar y soltar el botón es un paso. En Wayland, una letra con Shift llega en mayúscula.
 - `src/vein.blood`: archivos `.vein`, de texto y con versión. `drawblood cancion` abre o empieza `cancion.vein`; Ctrl+S guarda. Al cerrar con cambios se escribe `cancion.vein.recovered`; al abrir esa copia se sigue trabajando en `cancion.vein`, y al guardar se borra la copia. El archivo guarda los bpm, pero de momento solo se aceptan 120.
-- `src/vst3.blood`: carga un instrumento VST3 y lo toca dentro del proceso (si el plugin se cae, la app también). Las llamadas a C++ van por puntero con `@indirect`; los tamaños de las estructuras se compararon con los de Clang. Aún no hay ventana del plugin, ni parámetros, ni se guarda en el `.vein`.
+- `src/vst3.blood`: carga un instrumento VST3 y lo toca dentro del proceso (si el plugin se cae, la app también). Las llamadas a C++ van por puntero con `@indirect`; los tamaños de las estructuras se compararon con los de Clang. Los cambios de mandos solo se cuentan: a plugins de una pieza, como Vital, les llegan solos, pero a los demás habría que mandárselos a su procesador. Aún no se guarda en el `.vein`.
 - `drawblood CANCION --vst RUTA.vst3` suena con el plugin; `drawblood vst RUTA.vst3` lo prueba sin ventana ni sonido. Con Vital 1.x y 2.000 notas: 0,1 ms de media por ciclo, máximo 1,3 ms, 0 xruns y 143 fps en 18 s.
-- Vital está en `vst/` (fuera de git) y necesita `libcurl-gnutls`. No está instalada: hay una copia en `vst/lib`, que se usa con `LD_LIBRARY_PATH=vst/lib`.
+- `src/editor.blood`: ventana del plugin, en X11 (XWayland) y aparte de la nuestra. El plugin usa nuestro hilo de interfaz a través de `IRunLoop`; `Editor.pump` lo atiende entre frames. Con Vital abierto: 143 fps, 12 frames lentos de 2.156 (el peor, 23 ms) y 0 xruns en 15 s.
+- Vital está en `vst/` (fuera de git). Necesita `libcurl-gnutls`, ya instalada con pacman.
 - `drawblood sync` abre una nota por negra para juzgar la sincronía y `drawblood empty` abre vacío.
 - En `pkg/ui`, lee el tamaño de la ventana con `v.width()` y `v.height()`. Con `v.vp()` no se repinta al redimensionar.
 

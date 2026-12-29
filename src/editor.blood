@@ -1,0 +1,259 @@
+/// The plugin's own window. Plugins on Linux draw inside an X11 window that the host makes, and
+/// have no thread of their own to notice events: they ask the host, through `IRunLoop`, to call
+/// them when a file has something to read or a timer is due. `Editor.pump` does that, between
+/// frames of our own window.
+namespace daw.editor
+
+pub extern service X {
+    fn threads() -> i32 = "XInitThreads"
+    fn open(name: u64) -> u64 = "XOpenDisplay"
+    fn close(d: u64) -> i32 = "XCloseDisplay"
+    fn root(d: u64) -> u64 = "XDefaultRootWindow"
+    fn create(d: u64, parent: u64, x: i32, y: i32, w: u32, h: u32, border_w: u32, border: u64, back: u64) -> u64 = "XCreateSimpleWindow"
+    fn destroy(d: u64, w: u64) -> i32 = "XDestroyWindow"
+    fn name(d: u64, w: u64, title: u64) -> i32 = "XStoreName"
+    fn select(d: u64, w: u64, mask: i64) -> i32 = "XSelectInput"
+    fn atom(d: u64, name: std.ffi.CStr, only: i32) -> u64 = "XInternAtom"
+    fn protocols(d: u64, w: u64, atoms: u64, n: i32) -> i32 = "XSetWMProtocols"
+    fn map(d: u64, w: u64) -> i32 = "XMapWindow"
+    fn resize(d: u64, w: u64, width: u32, height: u32) -> i32 = "XResizeWindow"
+    fn sync(d: u64, discard: i32) -> i32 = "XSync"
+    fn pending(d: u64) -> i32 = "XPending"
+    fn next(d: u64, ev: u64) -> i32 = "XNextEvent"
+    fn poll(fds: u64, n: u64, ms: i32) -> i32 = "poll"
+    @c_symbol("daw_loop_watch") fn watch() -> std.ffi.CFn<fn(u64, u64, i32) -> i32>
+    @c_symbol("daw_loop_unwatch") fn unwatch() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("daw_loop_timer") fn timer() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("daw_loop_untimer") fn untimer() -> std.ffi.CFn<fn(u64, u64) -> i32>
+    @c_symbol("daw_frame_resize") fn on_resize() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+}
+
+// `IEditController`, `IPlugView`, `IEventHandler` and `ITimerHandler` slots.
+const CREATE_VIEW: u64 = 17
+const SUPPORTED: u64 = 3
+const ATTACHED: u64 = 4
+const REMOVED: u64 = 5
+const GET_SIZE: u64 = 9
+const ON_SIZE: u64 = 10
+const SET_FRAME: u64 = 12
+const CAN_RESIZE: u64 = 13
+const CONSTRAIN: u64 = 14
+const FIRE: u64 = 3
+
+// Where each thing is in the block `daw.vst3` gives us.
+const LOOP: u64 = 0
+const FRAME: u64 = 32
+const LOOP_TABLE: u64 = 64
+const FRAME_TABLE: u64 = 128
+const RECT: u64 = 192
+/// The size the plugin asked for: width and height, or zeros.
+const WANTED: u64 = 208
+const ATOM: u64 = 216
+const POLLFD: u64 = 224
+const EVENT: u64 = 256
+const TEXT: u64 = 512
+const FILES: u64 = 1024
+const TIMERS: u64 = 2048
+/// Entries in each list: a handler and its file, or a handler, its period and when it is due.
+const MOST: u64 = 32
+
+const CONFIGURE_NOTIFY: i32 = 22
+const CLIENT_MESSAGE: i32 = 33
+
+fn word(at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).read() }
+fn int(at: u64) -> i32 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(at).read() }
+fn put(at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).write(v) }
+fn put_int(at: u64, v: i32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(at).write(v) }
+
+fn put_text(at: u64, s: str) needs { std.Unsafe } {
+    let p = std.ffi.MutPtr.from_raw<u8>(at)
+    for i in 0..s.len() { p.write_at(i, s.byte(i)) }
+    p.write_at(s.len(), 0)
+}
+
+/// Makes the run loop in the zeroed block at `mem` and returns its address. Some plugins want it
+/// long before they have a window.
+pub fn prepare(mem: u64) -> u64 needs { X, daw.vst3.Sys, std.Unsafe } {
+    let table: [u64; 7] = [
+        daw.vst3.Sys.query().raw(), daw.vst3.Sys.count_ref().raw(), daw.vst3.Sys.count_ref().raw()
+        X.watch().raw(), X.unwatch().raw(), X.timer().raw(), X.untimer().raw()
+    ]
+    for i in 0..7u64 { put(mem + LOOP_TABLE + i * 8, table[i]) }
+    for i in 0..3u64 { put(mem + FRAME_TABLE + i * 8, table[i]) }
+    put(mem + FRAME_TABLE + 24, X.on_resize().raw())
+    std.ffi.MutPtr.from_raw<daw.vst3.Object>(mem + LOOP).write(daw.vst3.Object { table: mem + LOOP_TABLE, kind: daw.vst3.IS_RUNLOOP, a: mem })
+    std.ffi.MutPtr.from_raw<daw.vst3.Object>(mem + FRAME).write(daw.vst3.Object { table: mem + FRAME_TABLE, kind: daw.vst3.IS_FRAME, a: mem + LOOP, b: mem })
+    let _ = X.threads()
+    mem + LOOP
+}
+
+/// Puts `handler` in the first free entry of a list.
+fn add(list: u64, size: u64, handler: u64, x: u64, y: u64) -> i32 needs { std.Unsafe } {
+    for i in 0..MOST {
+        let at = list + i * size
+        if word(at) == 0 {
+            put(at + 8, x)
+            if size > 16 { put(at + 16, y) }
+            put(at, handler)
+            return 0
+        }
+    }
+    -1
+}
+
+fn drop(list: u64, size: u64, handler: u64) -> i32 needs { std.Unsafe } {
+    for i in 0..MOST { if word(list + i * size) == handler { put(list + i * size, 0) } }
+    0
+}
+
+@c_fn("daw_loop_watch")
+fn on_watch(this: u64, handler: u64, fd: i32) -> i32 {
+    provide { std.Unsafe } { add(word(this + 16) + FILES, 16, handler, fd.to_u64(), 0) }
+}
+
+@c_fn("daw_loop_unwatch")
+fn on_unwatch(this: u64, handler: u64) -> i32 { provide { std.Unsafe } { drop(word(this + 16) + FILES, 16, handler) } }
+
+@c_fn("daw_loop_timer")
+fn on_timer(this: u64, handler: u64, ms: u64) -> i32 {
+    let period = std.num.clamp(ms, 1, 1_000_000) * 1_000_000
+    provide { std.Unsafe } { add(word(this + 16) + TIMERS, 24, handler, period, std.perf.now_ns() + period) }
+}
+
+@c_fn("daw_loop_untimer")
+fn on_untimer(this: u64, handler: u64) -> i32 { provide { std.Unsafe } { drop(word(this + 16) + TIMERS, 24, handler) } }
+
+/// The plugin wants another size. `pump` does it, out of the plugin's own call.
+@c_fn("daw_frame_resize")
+fn on_frame_resize(this: u64, _view: u64, rect: u64) -> i32 {
+    provide { std.Unsafe } {
+        let mem = word(this + 24)
+        put_int(mem + WANTED, int(rect + 8) - int(rect))
+        put_int(mem + WANTED + 4, int(rect + 12) - int(rect + 4))
+    }
+    0
+}
+
+/// An open plugin window.
+@derive(Copy)
+pub struct Editor { display: u64, window: u64, view: u64, mem: u64, w: i32, h: i32 }
+
+/// Opens the plugin's window, or nothing if it has none or there is no X11 to show it on.
+pub fn Editor.open(p: daw.vst3.Plugin) -> Option<Editor> needs { X, daw.vst3.Sys, std.Unsafe } {
+    if p.controller == 0 { return .None }
+    let mem = p.mem + daw.vst3.UI
+    put_text(mem + TEXT, "editor")
+    let view = daw.vst3.Sys.get_ptr(daw.vst3.slot(p.controller, CREATE_VIEW), p.controller, mem + TEXT)
+    if view == 0 { return .None }
+    put_text(mem + TEXT, "X11EmbedWindowID")
+    let display = X.open(0)
+    if display == 0 || daw.vst3.Sys.call_ptr(daw.vst3.slot(view, SUPPORTED), view, mem + TEXT) != 0 {
+        let _ = daw.vst3.Sys.call0(daw.vst3.slot(view, 2), view)
+        if display != 0 { let _ = X.close(display) }
+        return .None
+    }
+    put(mem + WANTED, 0)
+    let _ = daw.vst3.Sys.call_ptr(daw.vst3.slot(view, SET_FRAME), view, mem + FRAME)
+    let (w, h) = (800i32, 600i32)
+    if daw.vst3.Sys.call_ptr(daw.vst3.slot(view, GET_SIZE), view, mem + RECT) == 0 {
+        w = std.num.clamp(int(mem + RECT + 8) - int(mem + RECT), 64, 8192)
+        h = std.num.clamp(int(mem + RECT + 12) - int(mem + RECT + 4), 64, 8192)
+    }
+    let window = X.create(display, X.root(display), 0, 0, w.to_u32(), h.to_u32(), 0, 0, 0)
+    let _ = X.name(display, window, p.mem + daw.vst3.NAME)
+    // StructureNotifyMask: only our own size matters here.
+    let _ = X.select(display, window, 131072)
+    put(mem + ATOM, X.atom(display, c"WM_DELETE_WINDOW", 0))
+    let _ = X.protocols(display, window, mem + ATOM, 1)
+    let _ = X.map(display, window)
+    // The plugin has its own connection, so the window must really exist before it hears of it.
+    let _ = X.sync(display, 0)
+    let e = Editor { display, window, view, mem, w, h }
+    if daw.vst3.Sys.call_ptr2(daw.vst3.slot(view, ATTACHED), view, window, mem + TEXT) != 0 {
+        e.close()
+        return .None
+    }
+    .Some(e)
+}
+
+/// Runs what is due, without waiting. Returns `false` once the user closes the window.
+pub fn Editor.pump(mut e: Editor) -> bool needs { X, daw.vst3.Sys, std.Unsafe } {
+    let mem = e.mem
+    let open = true
+    let (w, h) = (e.w, e.h)
+    while X.pending(e.display) > 0 {
+        let _ = X.next(e.display, mem + EVENT)
+        let kind = int(mem + EVENT)
+        if kind == CLIENT_MESSAGE && word(mem + EVENT + 56) == word(mem + ATOM) { open = false }
+        if kind == CONFIGURE_NOTIFY && word(mem + EVENT + 40) == e.window {
+            w = int(mem + EVENT + 56)
+            h = int(mem + EVENT + 60)
+        }
+    }
+    if !open { return false }
+    if int(mem + WANTED) > 0 && int(mem + WANTED + 4) > 0 {
+        w = int(mem + WANTED)
+        h = int(mem + WANTED + 4)
+        put(mem + WANTED, 0)
+        let _ = X.resize(e.display, e.window, w.to_u32(), h.to_u32())
+        e.fit(w, h)
+    } else if w != e.w || h != e.h {
+        // The user pulled at the border. The plugin has the last word on its shape.
+        if daw.vst3.Sys.call0(daw.vst3.slot(e.view, CAN_RESIZE), e.view) == 0 {
+            e.rect(w, h)
+            let _ = daw.vst3.Sys.call_ptr(daw.vst3.slot(e.view, CONSTRAIN), e.view, mem + RECT)
+            let (cw, ch) = (int(mem + RECT + 8), int(mem + RECT + 12))
+            e.fit(cw, ch)
+        }
+        e.w = w
+        e.h = h
+    }
+    let until = std.perf.now_ns() + 2_000_000
+    let ready = true
+    while ready && std.perf.now_ns() < until {
+        ready = false
+        for i in 0..MOST {
+            // Read again each time: a handler may remove others, or itself.
+            let handler = word(mem + FILES + i * 16)
+            if handler == 0 { continue }
+            let fd = word(mem + FILES + i * 16 + 8).to_i32()
+            put_int(mem + POLLFD, fd)
+            put_int(mem + POLLFD + 4, 1)
+            if X.poll(mem + POLLFD, 1, 0) > 0 {
+                daw.vst3.Sys.fire_fd(daw.vst3.slot(handler, FIRE), handler, fd)
+                ready = true
+            }
+        }
+    }
+    for i in 0..MOST {
+        let at = mem + TIMERS + i * 24
+        let handler = word(at)
+        let now = std.perf.now_ns()
+        if handler == 0 || now < word(at + 16) { continue }
+        put(at + 16, now + word(at + 8))
+        daw.vst3.Sys.fire(daw.vst3.slot(handler, FIRE), handler)
+    }
+    true
+}
+
+fn Editor.rect(e: Editor, w: i32, h: i32) needs { std.Unsafe } {
+    put(e.mem + RECT, 0)
+    put_int(e.mem + RECT + 8, w)
+    put_int(e.mem + RECT + 12, h)
+}
+
+fn Editor.fit(mut e: Editor, w: i32, h: i32) needs { daw.vst3.Sys, std.Unsafe } {
+    e.w = w
+    e.h = h
+    e.rect(w, h)
+    let _ = daw.vst3.Sys.call_ptr(daw.vst3.slot(e.view, ON_SIZE), e.view, e.mem + RECT)
+}
+
+/// Closes the window. The sound goes on.
+pub fn Editor.close(e: Editor) needs { X, daw.vst3.Sys, std.Unsafe } {
+    let _ = daw.vst3.Sys.call0(daw.vst3.slot(e.view, REMOVED), e.view)
+    let _ = daw.vst3.Sys.call_ptr(daw.vst3.slot(e.view, SET_FRAME), e.view, 0)
+    let _ = daw.vst3.Sys.call0(daw.vst3.slot(e.view, 2), e.view)
+    let _ = X.destroy(e.display, e.window)
+    let _ = X.close(e.display)
+}
