@@ -1,4 +1,4 @@
-/// Measures the audio output: `drawblood probe tone|mono|strings SECONDS GAIN QUANTUM [SINK]`.
+/// Measures the audio output: `drawblood probe tone|mono|strings|song SECONDS GAIN QUANTUM [SINK]`.
 namespace daw.probe
 
 priv fn load(a: std.sync.Atomic<u64>) -> u64 { a.load(.Relaxed) }
@@ -9,17 +9,18 @@ pub fn report(s: daw.out.Stats, at: u64) -> str {
 }
 
 /// `a` is what follows `probe` on the command line.
-pub fn run(a: [str]) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.pw.Client, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+pub fn run(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.pw.Client, daw.crew.Sys, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     if a.len < 4 {
-        std.sys.Stdio.eprintln("usage: drawblood probe tone|mono|strings SECONDS GAIN QUANTUM [SINK]")
+        std.sys.Stdio.eprintln("usage: drawblood probe tone|mono|strings|song SECONDS GAIN QUANTUM [SINK]")
         return 2
     }
-    let source: daw.out.Source = if a[0] == "mono" { .Mono } else if a[0] == "strings" { .Strings } else { .Tone }
+    let source: daw.out.Source = if a[0] == "mono" { .Mono } else if a[0] == "strings" { .Strings } else if a[0] == "song" { .Song } else { .Tone }
     let secs = std.num.parse_u64(a[1])?
     let gain = std.num.parse_f64(a[2])?.to_f32()
     let quantum = std.num.parse_u64(a[3])?.to_u32()
     let sink = if a.len > 4 { a[4].clone() } else { "" }
-    let out = try { daw.out.Output.open(daw.out.Voice.new(source, gain), quantum, sink)? } catch {
+    let voice = if source == .Song { daw.out.Voice.playing(source, gain, chords(16, 4)) } else { daw.out.Voice.new(source, gain) }
+    let out = try { daw.out.Output.open(voice, quantum, sink, hands)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not open the audio output: ${e}")
             return 1
@@ -72,4 +73,86 @@ pub fn plugin(path: str) -> u8 needs { std.sys.Stdio, daw.vst3.Sys, daw.editor.X
     p.close()
     std.sys.Stdio.write_out("cycles=3750 avg_us=${sum / 3750 / 1000} max_us=${max / 1000} late=$late peak=$peak first_sound=$first\n")?
     0
+}
+
+/// Loads a song of `tracks` tracks that play chords of `chord` notes, on a plugin each if there is
+/// a path: `drawblood load TRACKS NOTES_PER_CHORD SECONDS [PLUGIN.vst3]`. It keeps the pace of a sound
+/// card with cycles of 128 frames, first on one core and then with `hands` more.
+pub fn busy(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.crew.Sys, daw.vst3.Sys, daw.editor.X, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    if a.len < 3 {
+        std.sys.Stdio.eprintln("usage: drawblood load TRACKS NOTES_PER_CHORD SECONDS [PLUGIN.vst3]")
+        return 2
+    }
+    let tracks = std.num.clamp(std.num.parse_u64(a[0])?, 1, daw.song.MAX_TRACKS)
+    let chord = std.num.parse_u64(a[1])?
+    let cycles = std.num.max(std.num.parse_u64(a[2])? * 375, 1)
+    let plugins: Vec<daw.vst3.Plugin> = []
+    if a.len > 3 {
+        for _ in 0..tracks {
+            plugins.push(try { daw.vst3.Plugin.load(a[3])? } catch {
+                e => {
+                    std.sys.Stdio.eprintln("could not load ${a[3]}: ${e}")
+                    return 1
+                }
+            })
+        }
+    }
+    if !daw.crew.hurry() { std.sys.Stdio.eprintln("no realtime priority: the times will be worse than they should") }
+    let teams: Vec<u64> = [0]
+    if hands > 0 { teams.push(hands) }
+    for n in teams {
+        let v = daw.out.Voice.playing(.Song, 1.0, chords(tracks, chord))
+        for i in 0..plugins.len() { v.rehost(i, .Some(plugins[i]), .Synth, daw.inst.Sample {}) }
+        let line = pace(mut v, n, cycles)
+        std.sys.Stdio.write_out("tracks=$tracks notes=$chord threads=${n + 1} $line\n")?
+    }
+    for p in plugins { p.close() }
+    0
+}
+
+/// Chords of half a beat on every beat, in all the tracks at once: the worst way to play.
+pub fn chords(tracks: u64, chord: u64) -> daw.song.Song {
+    let song = daw.song.Song.new(daw.song.TEMPO, daw.song.PPQ * 16)
+    for t in 0..tracks {
+        for i in 0..chord * 16 {
+            let note = daw.song.Note { start: (i / chord * daw.song.PPQ).to_u32(), len: 480, pitch: (36 + (i % chord * 5 + t * 7 + i / chord) % 60).to_u8() }
+            song.apply(.Set { track: t.to_u8(), slot: i.to_u32(), note })
+        }
+    }
+    song.apply(.Play)
+    song
+}
+
+/// Cycles that are not counted at the beginning.
+const WARM: u64 = 375
+
+/// Plays `cycles` cycles at the pace of a sound card and says how long they took, in microseconds.
+fn pace(mut v: daw.out.Voice, hands: u64, cycles: u64) -> str needs { std.sys.Clock, daw.crew.Sys, daw.vst3.Sys, std.Unsafe } {
+    let crew = daw.crew.Crew.open(hands)
+    defer crew.close()
+    crew.start()
+    let lead = crew.lead()
+    defer lead.drop()
+    let took: Vec<u64> = Vec.filled(cycles, 0u64)
+    // A plugin sets itself up the first time it plays.
+    for _ in 0..WARM { v.perform(mut lead, 128) }
+    let start = std.perf.now_ns()
+    let allocs = std.perf.heap_allocs()
+    for i in 0..cycles {
+        let due = start + i * 2_666_667
+        let now = std.perf.now_ns()
+        if due > now { std.sys.Clock.sleep(std.time.nanos(due - now)) }
+        let from = std.perf.now_ns()
+        v.perform(mut lead, 128)
+        took[i] = std.perf.now_ns() - from
+    }
+    let used = std.perf.heap_allocs() - allocs
+    let sum: u64 = 0
+    let late: u64 = 0
+    for t in took {
+        sum += t
+        if t > 2_666_667 { late += 1 }
+    }
+    took.sort()
+    "realtime=${crew.realtime} avg_us=${sum / cycles / 1000} p99_us=${took[cycles * 99 / 100] / 1000} p99.9_us=${took[cycles * 999 / 1000] / 1000} max_us=${took[cycles - 1] / 1000} late=$late allocs=$used"
 }

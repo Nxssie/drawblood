@@ -1,19 +1,19 @@
 /// `drawblood SONG` opens SONG.vein, or starts it if there is no such file. `drawblood` alone opens
 /// 2,000 example notes, `drawblood empty` none and `drawblood sync` one per beat.
 /// The first track plays on a VST3 instrument with `--vst PATH`; `drawblood vst PATH` only tries it out.
-/// `drawblood probe` measures the audio output alone, and `drawblood bench SECONDS NOTES [SINK [GAIN]]`
+/// `drawblood probe` measures the audio output alone, `drawblood load` the engine without a sound card, and `drawblood bench SECONDS NOTES [SINK [GAIN]]`
 /// the drawing, playing on SINK too if there is one. `drawblood drive` is in `src/drive.blood`.
 namespace daw
 
 priv const QUANTUM: u32 = 128
 
-priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, gain: f32, asks: std.sync.Channel<daw.host.Ask>, told: std.sync.Channel<daw.host.Told>) -> u8 needs { std.sys.Stdio, std.sys.Fs, ui.WindowHost, daw.pw.Client, std.Unsafe } fails { std.sys.IoError } {
+priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, gain: f32, asks: std.sync.Channel<daw.host.Ask>, told: std.sync.Channel<daw.host.Told>, hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, ui.WindowHost, daw.pw.Client, daw.crew.Sys, std.Unsafe } fails { std.sys.IoError } {
     let notes = r.tracks[0].notes.len()
     let b = daw.win.Bench.new(secs)
     let k = daw.host.Desk.new()
     let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
     r.give(mut song)
-    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), QUANTUM, sink)? } catch {
+    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), QUANTUM, sink, hands)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not open the audio output: ${e}")
             return 1
@@ -62,7 +62,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
         }
     }
     if args.len() > 0 && args[0] == "probe" {
-        return provide { daw.pw.Client, std.Unsafe } { daw.probe.run(args[1..args.len()])? }
+        let hands = daw.crew.hands()
+        return provide { std.Unsafe } { provide { daw.pw.Client, daw.crew.Sys } { daw.probe.run(args[1..args.len()], hands)? } }
+    }
+    if args.len() > 0 && args[0] == "load" {
+        let hands = daw.crew.hands()
+        return provide { std.Unsafe } { provide { daw.crew.Sys, daw.vst3.Sys, daw.editor.X } { daw.probe.busy(args[1..args.len()], hands)? } }
     }
     if args.len() > 1 && args[0] == "vst" {
         return provide { std.Unsafe } { provide { daw.vst3.Sys, daw.editor.X } { daw.probe.plugin(args[1])? } }
@@ -140,16 +145,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
         let script = std.sys.Fs.read_text(drive)?
         return provide { ui.WindowHost } { daw.drive.run(script, mut r)? }
     }
+    let hands = daw.crew.hands()
     let asks = std.sync.Channel.unbounded<daw.host.Ask>()
     let told = std.sync.Channel.unbounded<daw.host.Told>()
     defer std.sync.Channel.release(move asks)
     defer std.sync.Channel.release(move told)
     provide { std.tasks.PoolTasks, std.Unsafe } {
-        provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X } {
+        provide { ui.WindowHost, daw.pw.Client, daw.crew.Sys, daw.vst3.Sys, daw.editor.X } {
             scope {
                 let plugins = fork { daw.host.run(asks, told) }
                 // Whatever happens to the window, the plugins' thread has to hear that it is over.
-                let code = try { app(move r, move d, secs, sink, gain, asks, told)? } catch {
+                let code = try { app(move r, move d, secs, sink, gain, asks, told, hands)? } catch {
                     e => {
                         std.sys.Stdio.eprintln("${e}")
                         1u8

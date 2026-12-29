@@ -115,13 +115,13 @@ pub fn Voice.finish(mut v: Voice, frames: u64) -> f32 {
     peak
 }
 
-/// Lets every track that plays on a plugin sound.
-pub fn Voice.host(mut v: Voice, before: daw.song.Clock, frames: u64) needs { std.Unsafe, daw.vst3.Sys } {
-    for i in 0..daw.song.MAX_TRACKS {
-        let .Some(p) = v.song.parts[i].plugin else { continue }
-        p.render(v.song.parts[i].synth.notes, v.song.parts[i].synth.count, before, mut v.song.parts[i].one, frames)
-        v.song.parts[i].synth.handed()
-    }
+/// One whole cycle of the song, plugins and mix included, on as many cores as it takes.
+@budget(max_heap_allocs: 0)
+pub fn Voice.perform(mut v: Voice, mut lead: daw.crew.Lead, frames: u64) needs { std.Unsafe, daw.vst3.Sys, daw.crew.Sys } {
+    for i in 0..frames * 2 { v.mix[i] = 0.0 }
+    lead.play(mut v.song, mut v.mix, frames)
+    v.frame += frames
+    v.peak = v.finish(frames)
 }
 
 /// Changes what a track plays on.
@@ -137,6 +137,7 @@ pub fn Voice.rehost(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>, k
 /// Everything the callback reaches through its `void *data`.
 struct RtState {
     voice: Voice
+    lead: daw.crew.Lead
     stream: Option<daw.pw.Stream> = .None
     last_ns: u64 = 0
     last_ticks: u64 = 0
@@ -148,7 +149,7 @@ struct RtState {
 const MAX_EDITS: u64 = 256
 
 /// Fills one PipeWire buffer and returns the frames written, or 0 when there was none to fill.
-fn fill(mut v: Voice, s: daw.pw.Stream, quantum: u64) -> u64 needs { std.Unsafe, daw.pw.Rt, daw.vst3.Sys } {
+fn fill(mut v: Voice, mut lead: daw.crew.Lead, s: daw.pw.Stream, quantum: u64) -> u64 needs { std.Unsafe, daw.pw.Rt, daw.vst3.Sys, daw.crew.Sys } {
     let .Some(pb) = daw.pw.Rt.dequeue(s) else { return 0 }
     let b = pb.read()
     let d = b.buffer.read().datas.read()
@@ -158,19 +159,14 @@ fn fill(mut v: Voice, s: daw.pw.Stream, quantum: u64) -> u64 needs { std.Unsafe,
     }
     let want = if b.requested > 0 { b.requested } else { quantum }
     let frames = std.num.min(std.num.min(want, d.maxsize.to_u64() / 8), MAX_FRAMES)
-    let before = v.song.clock()
-    v.render(frames)
-    if v.source == .Song {
-        v.host(before, frames)
-        v.peak = v.finish(frames)
-    }
+    if v.source == .Song { v.perform(mut lead, frames) } else { v.render(frames) }
     for i in 0..frames * 2 { d.data.write_at(i, v.mix[i]) }
     d.chunk.write(daw.pw.SpaChunk { offset: 0, size: (frames * 8).to_u32(), stride: 8, flags: 0 })
     let _ = daw.pw.Rt.queue(s, pb)
     frames
 }
 
-fn cycle(mut st: RtState) needs { std.Unsafe, daw.pw.Rt, daw.vst3.Sys } {
+fn cycle(mut st: RtState) needs { std.Unsafe, daw.pw.Rt, daw.vst3.Sys, daw.crew.Sys } {
     let start = std.perf.now_ns()
     let allocs = std.perf.heap_allocs()
     let .Some(s) = st.stream else { return }
@@ -196,7 +192,7 @@ fn cycle(mut st: RtState) needs { std.Unsafe, daw.pw.Rt, daw.vst3.Sys } {
     let clock = st.voice.song.clock()
     clock.when = if t.now > 0 { t.now.to_u64() } else { start }
     clock.delay = delay
-    let frames = fill(mut st.voice, s, t.size)
+    let frames = fill(mut st.voice, mut st.lead, s, t.size)
     let peaks: [f32; 17] = [st.voice.peak; 17]
     for i in 0..daw.song.MAX_TRACKS {
         peaks[i] = st.voice.song.parts[i].peak
@@ -232,7 +228,7 @@ fn on_process(data: u64) {
     provide { std.Unsafe, daw.pw.Rt } {
         // Take and put, not a scoped borrow: the body needs services.
         let .Some(st) = std.hot.try_box_take<RtState>(data) else { return }
-        provide { daw.vst3.Sys } { cycle(mut st) }
+        provide { daw.vst3.Sys, daw.crew.Sys } { cycle(mut st) }
         std.hot.box_put(data, move st)
     }
 }
@@ -246,6 +242,7 @@ pub linear struct Output {
     priv stream: daw.pw.Stream
     priv state: u64
     priv events: Vec<daw.pw.StreamEvents>
+    priv crew: daw.crew.Crew
     stats: std.sync.Shared<Stats>
     link: std.sync.Shared<daw.song.Link>
 }
@@ -260,13 +257,16 @@ priv fn connect(s: daw.pw.Stream) needs { daw.pw.Client, std.Unsafe } fails { Er
 }
 
 /// Opens a stereo output that asks the graph for `quantum` frames per cycle. An empty `target`
-/// plays on the default sink; otherwise it is a sink's `node.name`.
-pub fn Output.open(move voice: Voice, quantum: u32, target: str) -> Output needs { daw.pw.Client, std.Unsafe } fails { Error } {
+/// plays on the default sink; otherwise it is a sink's `node.name`. `hands` is how many threads help
+/// the realtime one.
+pub fn Output.open(move voice: Voice, quantum: u32, target: str, hands: u64) -> Output needs { daw.pw.Client, daw.crew.Sys, std.Unsafe } fails { Error } {
     let to = if target.is_empty() { "" } else { " target.object = \"$target\"" }
     let args = "{ media.type = Audio media.category = Playback media.role = Production node.name = drawblood node.latency = $quantum/$RATE node.force-quantum = $quantum$to }"
     let stats = std.sync.Shared.new(Stats.new())
     let link = std.sync.Shared.new(daw.song.Link.new())
-    let state = match std.hot.try_box_new_shared(RtState { voice, stats: stats.share(), link: link.share() }) {
+    let crew = daw.crew.Crew.open(hands)
+    errdefer crew.close()
+    let state = match std.hot.try_box_new_shared(RtState { voice, lead: crew.lead(), stats: stats.share(), link: link.share() }) {
         .Ok(h) => h
         .Err(st) => {
             drop_state(move st)
@@ -292,15 +292,18 @@ pub fn Output.open(move voice: Voice, quantum: u32, target: str) -> Output needs
         true
     }
     connect(stream)?
+    crew.start()
     let started = daw.pw.Client.loop_start(thread)
     if started < 0 { fail .Connect { code: started } }
-    Output { thread, stream, state, events, stats, link }
+    Output { thread, stream, state, events, crew, stats, link }
 }
 
 /// Stops the sound and frees everything.
-pub fn Output.close(move o: Output) needs { daw.pw.Client } {
-    let Output { thread, stream, state, events, stats, link } = move o
+pub fn Output.close(move o: Output) needs { daw.pw.Client, daw.crew.Sys } {
+    let Output { thread, stream, state, events, crew, stats, link } = move o
     daw.pw.Client.loop_stop(thread)
+    // While PipeWire's module that made them is still there.
+    crew.close()
     daw.pw.Client.stream_destroy(stream)
     daw.pw.Client.loop_destroy(thread)
     free_state(state)
@@ -317,7 +320,8 @@ priv fn free_state(state: u64) {
 }
 
 priv fn drop_state(move st: RtState) {
-    let RtState { stats, link, .. } = move st
+    let RtState { stats, link, lead, .. } = move st
+    lead.drop()
     std.sync.Shared.release(move stats)
     std.sync.Shared.release(move link)
 }
