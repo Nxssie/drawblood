@@ -22,7 +22,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - The tracks are played on several cores.
 - A recovery copy every minute, in case something goes wrong.
 
-This is version 0.1.1. It is young: it only runs on Linux, and a plugin that crashes takes it down.
+This is version 0.2.0. It is young: it only runs on Linux, and a plugin that crashes takes it down.
 Keep copies of what matters to you.
 
 ![Copying and splitting clips, and the mixer](docs/drawblood.webp)
