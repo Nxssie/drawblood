@@ -135,7 +135,7 @@ pub const IS_STREAM: u64 = 5
 
 pub const MAX_EVENTS: u64 = 512
 const kPlaying: u32 = 2
-const kTimes: u32 = 0x22600 // tempo, time signature, quarters and continuous time are valid
+const kTimes: u32 = 0x22E00 // tempo, time signature, quarters, bar start and continuous time are valid
 
 fn word(at: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at).read() }
 fn poke<T: std.Copy>(at: u64, move v: T) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<T>(at).write(v) }
@@ -289,6 +289,16 @@ fn on_edit(this: u64, _param: u32, _value: f64) -> i32 {
 @derive(Eq, Show)
 pub enum Error { NoFile, NotVst3, NoInstrument, Refused { step: str } }
 
+/// For the user.
+pub fn reason(e: Error) -> str {
+    match e {
+        .NoFile => "its file is missing or cannot be loaded"
+        .NotVst3 => "it is not a VST3 plugin"
+        .NoInstrument => "it is an effect, not an instrument"
+        .Refused { step } => "it failed to start ($step)"
+    }
+}
+
 /// A loaded instrument. It is only addresses, so the realtime thread can have a copy.
 @derive(Copy)
 pub struct Plugin { component: u64, processor: u64, process: u64, controller: u64 = 0, mem: u64 }
@@ -438,34 +448,51 @@ pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } 
     Plugin { component, processor, process: slot(processor, PROCESS), controller, mem }
 }
 
+/// How a `Plugin` travels to the realtime thread: five words from `i` on, all 0 for none.
+pub fn Plugin.to_words(p: Option<Plugin>, w: Vec<std.sync.Atomic<u64>>, i: u64) {
+    let five: [u64; 5] = match p { .Some(q) => [q.component, q.processor, q.process, q.controller, q.mem], .None => [0, 0, 0, 0, 0] }
+    for k in 0..5u64 { w[i + k].store(five[k], .Relaxed) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Plugin.from_words(w: Vec<std.sync.Atomic<u64>>, i: u64) -> Option<Plugin> {
+    if w[i].load(.Relaxed) == 0 { return .None }
+    .Some(Plugin { component: w[i].load(.Relaxed), processor: w[i + 1].load(.Relaxed), process: w[i + 2].load(.Relaxed), controller: w[i + 3].load(.Relaxed), mem: w[i + 4].load(.Relaxed) })
+}
+
 /// A note for the plugin, `at` frames into the cycle.
 @derive(Copy)
 pub struct Note { at: u32, on: bool, pitch: u8, vel: f32 }
 
-/// Renders one cycle with `notes` and adds it to `mix`. `pos` is the song's position in frames.
-pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, playing: bool, pos: u64, gain: f32, mut mix: [f32], frames: u64) needs { Sys, std.Unsafe } {
-    let to = std.ffi.MutPtr.from_raw<Event>(p.mem + EVENTS)
+/// Renders one cycle with the first `n` of `notes` and adds it to `mix`, sliding its volume from
+/// `was` to `to`. `c` is where the song is.
+pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, was: f32, to: f32, mut mix: [f32], frames: u64) needs { Sys, std.Unsafe } {
+    let list = std.ffi.MutPtr.from_raw<Event>(p.mem + EVENTS)
     let count = std.num.min(n, MAX_EVENTS)
     for i in 0..count {
         let e = notes[i]
         let ev = Event { offset: e.at.to_i32(), kind: if e.on { 0 } else { 1 }, pitch: e.pitch.to_i16() }
         // No note ids: the pitch says which note ends.
         if e.on { ev.b = std.f32.to_bits(e.vel); ev.d = 0xffff_ffff } else { ev.b = 0xffff_ffff }
-        to.write_at(i, ev)
+        list.write_at(i, ev)
     }
     poke<u64>(p.mem + LIST + 16, count)
+    let pos = (c.origin + c.played) % c.loop_len
     let samples = pos.to_i64()
+    let quarters = daw.song.ticks_of(pos.to_f64(), c.tempo) / daw.song.PPQ.to_f64()
     poke(p.mem + CONTEXT, Context {
-        state: kTimes | if playing { kPlaying } else { 0 }
-        samples, continuous: samples, quarters: daw.song.ticks_of(pos.to_f64()) / daw.song.PPQ.to_f64(), tempo: daw.song.BPM.to_f64()
+        state: kTimes | if c.playing { kPlaying } else { 0 }
+        samples, continuous: samples, quarters, bar: std.f64.floor(quarters / 4.0) * 4.0, tempo: c.tempo.to_f64() / 100.0
     })
     poke<i32>(p.mem + DATA + 8, frames.to_i32())
     if Sys.call_ptr(p.process, p.processor, p.mem + DATA) != OK { return }
     let l = std.ffi.MutPtr.from_raw<f32>(p.mem + LEFT)
     let r = std.ffi.MutPtr.from_raw<f32>(p.mem + RIGHT)
+    let by = (to - was) / frames.to_f32()
     for i in 0..frames {
-        mix[i * 2] = std.num.clamp(mix[i * 2] + l.read_at(i) * gain, -1.0, 1.0)
-        mix[i * 2 + 1] = std.num.clamp(mix[i * 2 + 1] + r.read_at(i) * gain, -1.0, 1.0)
+        let g = was + by * i.to_f32()
+        mix[i * 2] += l.read_at(i) * g
+        mix[i * 2 + 1] += r.read_at(i) * g
     }
 }
 

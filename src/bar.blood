@@ -1,0 +1,309 @@
+/// What surrounds the grid: the bar with the tempo and the loop, the ruler, and the strip of
+/// tracks with their list of instruments. Where everything is, and what the mouse does to it.
+namespace daw.roll
+
+@derive(Copy, Eq)
+pub enum Field { Tempo, Loop }
+
+@derive(Copy)
+pub enum What { Tempo, Loop, Seek, Level { track: u64 } }
+
+/// A control being dragged from `x` and `y`, where it was worth `from`.
+@derive(Copy)
+pub struct Knob { what: What, from: f32, x: f32, y: f32, moved: bool = false }
+
+pub struct Typing { field: Field, text: str = "" }
+
+pub const PLAY_X: f32 = 8.0
+pub const PLAY_W: f32 = 56.0
+pub const TEMPO_X: f32 = 72.0
+pub const TEMPO_W: f32 = 104.0
+pub const LOOP_X: f32 = 184.0
+pub const LOOP_W: f32 = 92.0
+pub const CARD_W: f32 = 190.0
+pub const ADD_W: f32 = 40.0
+pub const MENU_W: f32 = 240.0
+pub const ITEM_H: f32 = 24.0
+/// The volume a full bar stands for, in thousandths.
+pub const LOUDEST: f32 = 1250.0
+/// Where the volume starts in a card, and the space it leaves at the end.
+pub const LEVEL_X: f32 = 52.0
+pub const LEVEL_END: f32 = 10.0
+/// The longest loop, 2,600 bars.
+const LONGEST: f32 = 9_984_000.0
+
+/// The parts of a track's card.
+@derive(Copy, Eq)
+pub enum Spot { Name, Remove, Instrument, Mute, Solo, Level }
+
+pub fn Roll.set_tempo(mut r: Roll, tempo: u32) {
+    let t = std.num.clamp(tempo, daw.song.MIN_TEMPO.to_u32(), daw.song.MAX_TEMPO.to_u32())
+    if t == r.tempo { return }
+    r.tempo = t
+    r.outbox.push(.Tempo { tempo: t })
+}
+
+pub fn Roll.set_loop(mut r: Roll, ticks: f32) {
+    let t = std.num.clamp(ticks, SNAP, LONGEST)
+    if t == r.loop_ticks { return }
+    r.loop_ticks = t
+    r.outbox.push(.Loop { ticks: t.to_u32() })
+    if r.head >= t { r.head = 0.0 }
+}
+
+fn Roll.push_levels(mut r: Roll) {
+    for i in 0..r.tracks.len() {
+        let level = r.level_of(i)
+        r.outbox.push(.Level { track: i.to_u8(), level })
+    }
+}
+
+/// How many tracks there are, and how wide their cards.
+pub fn Roll.cards(r: Roll) -> (u64, f32) {
+    let n: u64 = 0
+    for i in 0..r.tracks.len() { if r.is_alive(i) { n += 1 } }
+    (n, std.num.max(std.num.min(CARD_W, (r.w - ADD_W - 8.0) / n.to_f32()), 1.0))
+}
+
+/// The left edge of a track's card.
+pub fn Roll.card_x(r: Roll, track: u64) -> f32 {
+    let before: u64 = 0
+    for i in 0..track { if r.is_alive(i) { before += 1 } }
+    before.to_f32() * r.cards().1
+}
+
+pub fn Roll.card_at(r: Roll, x: f32, y: f32) -> Option<(u64, Spot)> {
+    let w = r.cards().1
+    let dy = y - (r.h - RACK_H)
+    if dy < 0.0 { return .None }
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) { continue }
+        let dx = x - r.card_x(i)
+        if dx < 0.0 || dx >= w { continue }
+        return .Some((i, if dy < 21.0 { if dx > w - 20.0 { .Remove } else { .Name } }
+            else if dy < 40.0 { .Instrument }
+            else if dx < 28.0 { .Mute } else if dx < 48.0 { .Solo } else { .Level }))
+    }
+    .None
+}
+
+/// Shows track `i` in the grid.
+pub fn Roll.focus(mut r: Roll, i: u64) {
+    if r.edit is .Some(_) || i == r.cur { return }
+    r.cur = i
+    r.sel = []
+}
+
+/// Goes to a track that exists if the current one was removed.
+fn Roll.stay_alive(mut r: Roll) {
+    if r.is_alive(r.cur) { return }
+    for i in 0..r.tracks.len() { if r.is_alive(i) { r.cur = i } }
+}
+
+fn Roll.next_track(mut r: Roll, by: i64) {
+    let n = r.tracks.len()
+    let i = r.cur
+    for _ in 0..n {
+        i = if by > 0 { (i + 1) % n } else { (i + n - 1) % n }
+        if r.is_alive(i) { break }
+    }
+    r.focus(i)
+}
+
+pub fn Roll.add_track(mut r: Roll) {
+    if r.tracks.len() >= daw.song.MAX_TRACKS {
+        r.says = "${daw.song.MAX_TRACKS} tracks at most, removed ones too until you reopen the song"
+        return
+    }
+    let i = r.tracks.len()
+    r.tracks.push(Track { name: "Track ${i + 1}" })
+    r.alive = r.alive | 1u32 << i.to_u32()
+    r.push_levels()
+    r.focus(i)
+    r.finish()
+}
+
+/// Undo brings it back.
+fn Roll.remove_track(mut r: Roll, i: u64) {
+    if r.cards().0 < 2 {
+        r.says = "A song needs a track"
+        return
+    }
+    r.alive = r.alive & ~(1u32 << i.to_u32())
+    r.sel = []
+    r.push_levels()
+    r.stay_alive()
+    r.finish()
+}
+
+fn Roll.set_level(mut r: Roll, track: u64, level: f32) {
+    let l = std.num.clamp(level, 0.0, LOUDEST).to_u32()
+    if l == r.tracks[track].level { return }
+    r.tracks[track].level = l
+    r.dirty = true
+    let heard = r.level_of(track)
+    r.outbox.push(.Level { track: track.to_u8(), level: heard })
+}
+
+/// The list for `track`: our synth, the plugins and, if it plays on one, its window.
+pub fn Roll.items(r: Roll, track: u64) -> u64 { r.instruments.len() + if r.tracks[track].sound.path.is_empty() { 1 } else { 2 } }
+
+/// The corner of the open list.
+pub fn Roll.menu_at(r: Roll, track: u64) -> (f32, f32) {
+    (std.num.max(std.num.min(r.card_x(track), r.w - MENU_W), 0.0), r.h - RACK_H - r.items(track).to_f32() * ITEM_H - 4.0)
+}
+
+/// Which line of the open list is at a point.
+pub fn Roll.item_at(r: Roll, track: u64, x: f32, y: f32) -> Option<u64> {
+    let (mx, my) = r.menu_at(track)
+    if x < mx || x >= mx + MENU_W || y < my || y >= r.h - RACK_H - 4.0 { return .None }
+    .Some(((y - my) / ITEM_H).to_u64())
+}
+
+fn Roll.pick_item(mut r: Roll, track: u64, item: u64) {
+    if item == r.instruments.len() + 1 {
+        r.editor = true
+        return
+    }
+    let path = if item == 0 { "" } else { r.instruments[item - 1].clone() }
+    if path != r.tracks[track].sound.path { r.swap = .Some(Swap { track, path }) }
+}
+
+/// What a path is called: the file's name, without its ending.
+pub fn label(path: str) -> str {
+    if path.is_empty() { return "drawblood synth" }
+    let parts = std.text.split(path, "/")
+    let name = parts[parts.len() - 1].clone()
+    if std.text.ends_with(name, ".vst3") { name[0..name.len() - 5].clone() } else { name }
+}
+
+/// The left button went down anywhere.
+fn Roll.down(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
+    r.commit()
+    r.says = ""
+    if r.edit is .Some(_) || r.knob is .Some(_) { return }
+    if r.menu is .Some(track) {
+        r.menu = .None
+        if r.item_at(track, x, y) is .Some(i) {
+            r.pick_item(track, i)
+            return
+        }
+        if y < r.h - RACK_H { return }
+    }
+    if y < BAR_H {
+        if x >= PLAY_X && x < PLAY_X + PLAY_W { play(mut r) }
+        else if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.knob = .Some(Knob { what: .Tempo, from: r.tempo.to_f32(), x, y }) }
+        else if x >= LOOP_X && x < LOOP_X + LOOP_W { r.knob = .Some(Knob { what: .Loop, from: r.loop_ticks, x, y }) }
+    } else if y >= r.h - RACK_H { r.rack(x, y) }
+    else if y < TOP {
+        if x < KEYS_W { return }
+        r.knob = .Some(Knob { what: .Seek, from: 0.0, x, y })
+        r.turn(x, y, mods.opt)
+    } else if x < KEYS_W {
+        let row = r.cam.row_at(y)
+        if row >= 0.0 && row <= 127.0 { r.outbox.push(.Preview { track: r.cur.to_u8(), pitch: (127.0 - row).to_u8(), vel: 100 }) }
+    } else if mods.cmd { r.choose(x, y, mods.shift) }
+    else { r.press(x, y, mods.opt) }
+}
+
+/// The left button went down on the tracks.
+fn Roll.rack(mut r: Roll, x: f32, y: f32) {
+    let .Some((i, spot)) = r.card_at(x, y) else {
+        let (n, w) = r.cards()
+        if x < n.to_f32() * w + ADD_W { r.add_track() }
+        return
+    }
+    match spot {
+        .Name => r.focus(i)
+        .Remove => r.remove_track(i)
+        .Instrument => {
+            r.focus(i)
+            r.menu = .Some(i)
+        }
+        .Mute => {
+            r.tracks[i].mute = !r.tracks[i].mute
+            r.dirty = true
+            r.push_levels()
+        }
+        .Solo => {
+            r.tracks[i].solo = !r.tracks[i].solo
+            r.dirty = true
+            r.push_levels()
+        }
+        .Level => {
+            r.focus(i)
+            let full = r.cards().1 - LEVEL_X - LEVEL_END
+            let level = std.num.clamp((x - r.card_x(i) - LEVEL_X) / std.num.max(full, 1.0), 0.0, 1.0) * LOUDEST
+            r.set_level(i, level)
+            r.knob = .Some(Knob { what: .Level { track: i }, from: level, x, y })
+        }
+    }
+}
+
+/// The pointer moved with a control held. `fine` turns it slowly.
+fn Roll.turn(mut r: Roll, x: f32, y: f32, fine: bool) {
+    let .Some(k) = r.knob else { return }
+    let up = k.y - y
+    if (x - k.x).abs() > 2.0 || up.abs() > 2.0 { r.knob = .Some(Knob { moved: true, ..k }) }
+    else if !k.moved && !(k.what is .Seek) { return }
+    match k.what {
+        // Whole beats, or tenths.
+        .Tempo => {
+            let t = if fine { round_to(k.from + up * 5.0, 10.0) } else { round_to(k.from + up * 50.0, 100.0) }
+            r.set_tempo(std.num.max(t, 0.0).to_u32())
+        }
+        .Loop => r.set_loop(std.num.max(k.from + round_to(up / 12.0, 1.0) * BAR, BAR))
+        .Seek => {
+            let t = std.num.max(r.cam.tick_at(x), 0.0)
+            r.seek(if fine { t } else { std.f32.floor(t / SNAP) * SNAP })
+        }
+        .Level { track } => r.set_level(track, k.from + (x - k.x) / std.num.max(r.cards().1 - LEVEL_X - LEVEL_END, 1.0) * LOUDEST)
+    }
+}
+
+/// The button went up. A click without a drag on a number is to type it.
+fn Roll.let_go(mut r: Roll) {
+    let .Some(k) = r.knob else { return }
+    r.knob = .None
+    if k.moved { return }
+    match k.what {
+        .Tempo => r.typing = .Some(Typing { field: .Tempo })
+        .Loop => r.typing = .Some(Typing { field: .Loop })
+        _ => {}
+    }
+}
+
+/// The wheel over the bar or the tracks.
+fn Roll.spin(mut r: Roll, x: f32, y: f32, dy: f32, fine: bool) {
+    if dy == 0.0 || r.knob is .Some(_) { return }
+    let up = if dy < 0.0 { 1.0f32 } else { -1.0f32 }
+    if y < BAR_H {
+        if x >= TEMPO_X && x < TEMPO_X + TEMPO_W { r.set_tempo((r.tempo.to_f32() + up * if fine { 10.0 } else { 100.0 }).to_u32()) }
+        else if x >= LOOP_X && x < LOOP_X + LOOP_W { r.set_loop(std.num.max(r.loop_ticks + up * BAR, BAR)) }
+        r.finish()
+    } else if r.card_at(x, y) is .Some((i, spot)) && spot == .Level { r.set_level(i, r.tracks[i].level.to_f32() + up * 25.0) }
+}
+
+fn Roll.type_in(mut r: Roll, ch: u32) {
+    let .Some(t) = r.typing else { return }
+    let text = t.text.clone()
+    if ch == 8 { if !text.is_empty() { text = text[0..text.len() - 1].clone() } }
+    else if text.len() < 6 {
+        if ch == '.' || ch == ',' { text.push(".") } else { text.push("${ch - '0'}") }
+    }
+    r.typing = .Some(Typing { field: t.field, text })
+}
+
+/// Takes the number typed, if it is one.
+fn Roll.commit(mut r: Roll) {
+    let .Some(t) = r.typing else { return }
+    let field = t.field
+    let n = try { std.num.parse_f64(t.text)?.to_f32() } catch { std.Malformed { .. } => -1.0f32 }
+    r.typing = .None
+    if n <= 0.0 { return }
+    match field {
+        .Tempo => r.set_tempo(round_to(std.num.min(n, 999.0) * 100.0, 1.0).to_u32())
+        .Loop => r.set_loop(std.num.max(round_to(std.num.min(n, 2600.0) * 16.0, 1.0) * SNAP, SNAP))
+    }
+    r.finish()
+}

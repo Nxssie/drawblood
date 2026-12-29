@@ -1,18 +1,22 @@
 /// The sequencer and its two channels, without PipeWire or a window.
 namespace daw.song
 
-priv fn synth() -> daw.song.Synth { daw.song.Synth.new(audio.AnalogPatch.moog_lead_or_bass()) }
+/// A song at 120 bpm with `notes` in its first track.
+priv fn with(notes: Vec<Note>, loop_ticks: u64) -> Song {
+    let s = Song.new(TEMPO, loop_ticks)
+    for i in 0..notes.len() { s.apply(.Set { track: 0, slot: i.to_u32(), note: notes[i] }) }
+    s
+}
 
 /// Plays `notes` for `total` frames in cycles of `block`.
 priv fn play(notes: Vec<Note>, loop_ticks: u64, total: u64, block: u64) -> Vec<f32> {
-    let s = Song.new(notes, loop_ticks)
-    let y = synth()
+    let s = with(notes, loop_ticks)
     let out: Vec<f32> = Vec.filled(total * 2, 0.0)
-    s.apply(mut y, .Play)
+    s.apply(.Play)
     let at: u64 = 0
     while at < total {
         let n = std.num.min(block, total - at)
-        s.render(mut y, mut out[at * 2..(at + n) * 2], n)
+        s.render(mut out[at * 2..(at + n) * 2], n)
         at += n
     }
     out
@@ -30,98 +34,157 @@ test "a note starts on its sample, and the cycle size does not change the sound"
 }
 
 test "the loop repeats and nothing hangs after stopping" {
-    let s = Song.new([Note { start: 0, len: 400, pitch: 60 }], 480)
-    let y = synth()
+    let s = with([Note { start: 0, len: 400, pitch: 60 }], 480)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
-    s.apply(mut y, .Play)
+    s.apply(.Play)
     let held: u64 = 0
     let was = false
     // 480 ticks are 12000 frames: ten loops.
     for _ in 0..938u64 {
-        s.render(mut y, mut mix, 128)
-        let on = s.left[60] > 0
+        s.render(mut mix, 128)
+        let on = s.parts[0].left[60] > 0
         if on && !was { held += 1 }
         was = on
     }
     assert held == 11
     assert s.pos() == 938 * 128 % 12000
-    s.apply(mut y, .Stop)
-    for _ in 0..4000u64 { s.render(mut y, mut mix, 128) }
-    assert y.own.active_voices() == 0
+    s.apply(.Stop)
+    for _ in 0..4000u64 { s.render(mut mix, 128) }
+    assert s.parts[0].synth.own.active_voices() == 0
 }
 
 test "removing a sounding note releases it" {
-    let s = Song.new([Note { start: 0, len: 900, pitch: 60 }], 960)
-    let y = synth()
+    let s = with([Note { start: 0, len: 900, pitch: 60 }], 960)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
-    s.apply(mut y, .Play)
-    s.render(mut y, mut mix, 128)
-    assert s.left[60] > 0
-    s.apply(mut y, .Set { slot: 0, note: Note { start: 0, len: 0, pitch: 0 } })
-    assert s.left[60] == 0
+    s.apply(.Play)
+    s.render(mut mix, 128)
+    assert s.parts[0].left[60] > 0
+    s.apply(.Set { track: 0, slot: 0, note: Note { start: 0, len: 0, pitch: 0 } })
+    assert s.parts[0].left[60] == 0
 }
 
 test "commands come out as they went in, and a full queue says so" {
-    let l = Link.new(48000)
-    let c: Cmd = .Set { slot: 1234, note: Note { start: 245_000, len: 77, pitch: 101, vel: 33 } }
+    let l = Link.new()
+    let c: Cmd = .Set { track: 15, slot: 1234, note: Note { start: 245_000, len: 77, pitch: 101, vel: 33 } }
     // Enough rounds to wrap around the queue.
     for _ in 0..3000u64 {
         assert l.push(c) && l.push(.Play) && l.push(.Seek { tick: 9 })
-        assert l.push(.Preview { pitch: 90, vel: 12 })
+        assert l.push(.Preview { track: 3, pitch: 90, vel: 12 })
         assert l.pop() == .Some(c) && l.pop() == .Some(.Play) && l.pop() == .Some(.Seek { tick: 9 })
-        assert l.pop() == .Some(.Preview { pitch: 90, vel: 12 })
+        assert l.pop() == .Some(.Preview { track: 3, pitch: 90, vel: 12 })
     }
-    assert l.pop() is .None
+    for c in [Cmd.Tempo { tempo: 99900 }, .Loop { ticks: 9_984_000 }, .Level { track: 15, level: 1250 }, .Host { track: 7 }] {
+        assert l.push(c) && l.pop() == .Some(c)
+    }
+    assert l.pop() is .None && l.idle()
     for _ in 0..QUEUE { assert l.push(.Stop) }
     assert !l.push(.Stop)
 }
 
 test "the playhead shows what is heard, not what is computed" {
-    let l = Link.new(48000)
+    let l = Link.new()
     // 25 frames per tick. Nothing heard yet: it waits.
-    l.publish(true, 0, 0, 1_000_000, 128)
+    l.publish(Clock { playing: true, played: 0, when: 1_000_000, delay: 128, loop_len: 48000 })
     assert l.heard(1_000_000) == .Some(0.0)
     // 2628 computed, 128 on their way, and 10 ms gone.
-    l.publish(true, 0, 2628, 1_000_000, 128)
+    l.publish(Clock { playing: true, played: 2628, when: 1_000_000, delay: 128, loop_len: 48000 })
     let .Some(t) = l.heard(11_000_000) else { assert false; return }
     assert (t - 119.2).abs() < 0.01
     // Just after the loop wraps, what is heard is still its end.
-    l.publish(true, 0, 48_028, 1_000_000, 128)
+    l.publish(Clock { playing: true, played: 48_028, when: 1_000_000, delay: 128, loop_len: 48000 })
     let .Some(e) = l.heard(1_000_000) else { assert false; return }
     assert (e - 1916.0).abs() < 0.01
 }
 
 test "stretching a sounding note keeps it, and a preview ends by itself" {
     let n = Note { start: 0, len: 100, pitch: 60 }
-    let s = Song.new([n], 960)
-    let y = synth()
+    let s = with([n], 960)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
-    s.apply(mut y, .Play)
-    s.render(mut y, mut mix, 128)
-    s.apply(mut y, .Set { slot: 0, note: Note { len: 200, ..n } })
-    assert s.left[60] == 5000 - 128 + 1
-    s.apply(mut y, .Stop)
+    s.apply(.Play)
+    s.render(mut mix, 128)
+    s.apply(.Set { track: 0, slot: 0, note: Note { len: 200, ..n } })
+    assert s.parts[0].left[60] == 5000 - 128 + 1
+    s.apply(.Stop)
     let at = s.pos()
-    s.apply(mut y, .Preview { pitch: 64, vel: 90 })
-    s.render(mut y, mut mix, 128)
-    assert s.left[64] > 0
-    for _ in 0..75u64 { s.render(mut y, mut mix, 128) }
-    assert s.left[64] == 0 && s.pos() == at
+    s.apply(.Preview { track: 0, pitch: 64, vel: 90 })
+    s.render(mut mix, 128)
+    assert s.parts[0].left[64] > 0
+    for _ in 0..75u64 { s.render(mut mix, 128) }
+    assert s.parts[0].left[64] == 0 && s.pos() == at
 }
 
 test "a plugin gets every note of the cycle on its frame" {
     // 25 frames per tick: starts at frame 50, ends at 125.
-    let s = Song.new([Note { start: 2, len: 3, pitch: 60, vel: 127 }], 960)
-    let y = synth()
-    y.hosted = true
+    let s = with([Note { start: 2, len: 3, pitch: 60, vel: 127 }], 960)
+    s.parts[0].synth.hosted = true
     let mix: Vec<f32> = Vec.filled(256, 0.0)
-    s.apply(mut y, .Play)
-    s.render(mut y, mut mix, 128)
-    assert y.count == 2
-    assert y.notes[0].on && y.notes[0].at == 50 && y.notes[0].pitch == 60 && y.notes[0].vel == 1.0
-    assert !y.notes[1].on && y.notes[1].at == 125
-    y.handed()
-    s.render(mut y, mut mix, 128)
-    assert y.count == 0
+    s.apply(.Play)
+    s.render(mut mix, 128)
+    assert s.parts[0].synth.count == 2
+    assert s.parts[0].synth.notes[0].on && s.parts[0].synth.notes[0].at == 50 && s.parts[0].synth.notes[0].pitch == 60 && s.parts[0].synth.notes[0].vel == 1.0
+    assert !s.parts[0].synth.notes[1].on && s.parts[0].synth.notes[1].at == 125
+    s.parts[0].synth.handed()
+    s.render(mut mix, 128)
+    assert s.parts[0].synth.count == 0
+    for x in mix { assert x == 0.0 }
+}
+
+/// The frame each note of the first track starts on, changing the tempo once at cycle `when`.
+priv fn starts(s: Song, when: u64, tempo: u32, cycles: u64) -> Vec<u64> {
+    let s2 = s.clone()
+    s2.parts[0].synth.hosted = true
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    let out: Vec<u64> = []
+    s2.apply(.Play)
+    for c in 0..cycles {
+        if c == when { s2.apply(.Tempo { tempo }) }
+        s2.render(mut mix, 128)
+        for i in 0..s2.parts[0].synth.count {
+            if s2.parts[0].synth.notes[i].on { out.push(c * 128 + s2.parts[0].synth.notes[i].at.to_u64()) }
+        }
+        s2.parts[0].synth.handed()
+    }
+    out
+}
+
+test "the tempo moves every note, and changing it never skips or repeats one" {
+    let notes: Vec<Note> = []
+    for i in 0..16u64 { notes.push(Note { start: (i * 60).to_u32(), len: 30, pitch: (40 + i).to_u8() }) }
+    let s = with(notes, 960)
+    // 60 ticks are 1500 frames at 120 bpm.
+    let at = starts(s, 9999, 12000, 150)
+    for i in 0..12u64 { assert at[i] == i * 1500 }
+    for cycle in 1..60u64 {
+        for tempo in [6001u32, 9973, 24000, 99900] {
+            let got = starts(s, cycle, tempo, 60)
+            // The loop has 16 notes: count them against how far the song got.
+            let r = s.clone()
+            r.apply(.Play)
+            let mix: Vec<f32> = Vec.filled(256, 0.0)
+            let ticks: u64 = 0
+            let was: u64 = 0
+            for c in 0..60u64 {
+                if c == cycle { r.apply(.Tempo { tempo }) }
+                r.render(mut mix, 128)
+                if r.next < was { ticks += 960 }
+                was = r.next
+            }
+            assert got.len() == (ticks + was + 59) / 60
+        }
+    }
+}
+
+test "a shorter loop starts over and the volume slides" {
+    let s = with([Note { start: 0, len: 3000, pitch: 60 }], 3840)
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    s.apply(.Play)
+    // 480 ticks in, the loop shrinks to 240: it goes on from its start.
+    for _ in 0..94u64 { s.render(mut mix, 128) }
+    s.apply(.Loop { ticks: 240 })
+    assert s.pos() < 6000 && s.loop_len == 6000
+    s.apply(.Level { track: 0, level: 0 })
+    s.render(mut mix, 128)
+    for i in 0..256u64 { mix[i] = 0.0 }
+    s.render(mut mix, 128)
     for x in mix { assert x == 0.0 }
 }

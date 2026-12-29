@@ -1,0 +1,283 @@
+/// How the window is drawn. One node paints everything, so the cost of a frame depends on what is
+/// visible and not on a tree of widgets. Text always ends up over rectangles, so nothing is ever
+/// painted on top of a text: the list of instruments opens over the grid, which has none.
+namespace daw.roll
+
+const INK: u32 = 0xc9cdd6
+const FAINT: u32 = 0x7d828e
+const PANEL: u32 = 0x17181c
+const LINE: u32 = 0x343842
+const LIT: u32 = 0xffb454
+/// A colour for each track, repeated after eight.
+const COLORS: [u32; 8] = [0x7fd6a4, 0x7fb4f0, 0xf0a37f, 0xc79bf2, 0xe6d06a, 0xf08fb2, 0x74d3d6, 0xb4c98a]
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+fn black(pitch: u8) -> bool {
+    let n = pitch % 12
+    n == 1 || n == 3 || n == 6 || n == 8 || n == 10
+}
+
+fn fill(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: c })
+}
+
+fn round(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: u32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: rgb(c), radius: 4.0 })
+}
+
+/// One line of text, cut to `w`, in the middle of a strip `h` tall.
+fn words(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, h: f32, size: f32, c: u32, align: ui.TextAlign) {
+    if w < 6.0 || s.is_empty() { return }
+    let font = ui.Font.aligned(size, ui.FACE_REGULAR, align)
+    let text = s.clone()
+    // What does not fit ends in a dot.
+    if v.measure_text(text, font) > w {
+        let n = text.len()
+        while n > 0 && v.measure_text("${text[0..n]}.", font) > w { n = text.floor_char_boundary(n - 1) }
+        text = "${text[0..n]}."
+    }
+    // A line takes about a third more than its size.
+    let line = size * 1.36
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (h - line) * 0.5, w, line), color: rgb(c), font })
+}
+
+fn grid(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let c = r.cam
+    for p in 0..128u64 {
+        let pitch = p.to_u8()
+        let y = c.y_of(pitch)
+        if y + c.row < TOP || y > h { continue }
+        if black(pitch) { fill(mut v, KEYS_W, y, w - KEYS_W, c.row, rgb(0x1b1d22)) }
+        if pitch % 12 == 0 { fill(mut v, KEYS_W, y + c.row - 1.0, w - KEYS_W, 1.0, rgb(LINE)) }
+    }
+    // Lines disappear before they get closer than 8 points; bars never do.
+    let step = if SNAP * c.per_tick >= 8.0 { SNAP } else if PPQ * c.per_tick >= 8.0 { PPQ } else { BAR }
+    let t = std.f32.floor(c.x / step) * step
+    while c.x_of(t) < w {
+        let x = c.x_of(t)
+        let bar = std.f32.floor(t / BAR) * BAR == t
+        let beat = std.f32.floor(t / PPQ) * PPQ == t
+        if x >= KEYS_W { fill(mut v, x, TOP, 1.0, h - TOP, rgb(if bar { 0x4a505e } else if beat { 0x30343d } else { 0x26282f })) }
+        t += step
+    }
+}
+
+/// The notes of one track. Those of the tracks that are not being edited are only a hint.
+fn notes(r: Roll, mut v: ui.View<Msg>, track: u64, w: f32, h: f32) {
+    let c = r.cam
+    let mine = track == r.cur
+    let bg = rgb(0x212329)
+    let ink = rgb(COLORS[track % 8])
+    let dim = ui.Color.mix_srgb(bg, ink, 0.5)
+    let ghost = ui.Color.mix_srgb(bg, ink, 0.22)
+    let edge = rgb(0x15181b)
+    let white = rgb(0xffffff)
+    let lit = ui.Color.mix_srgb(ink, white, 0.85)
+    let radius = std.num.min(c.row * 0.2, 3.0)
+    for i in 0..r.tracks[track].notes.len() {
+        let n = r.tracks[track].notes[i]
+        if n.len == 0 { continue }
+        let x = c.x_of(n.start.to_f32())
+        let nw = std.num.max(n.len.to_f32() * c.per_tick, 2.0)
+        let y = c.y_of(n.pitch)
+        if x + nw < KEYS_W || x > w || y + c.row < TOP || y > h { continue }
+        if !mine {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, nw, c.row - 1.0), fill: ghost, radius })
+            continue
+        }
+        let picked = i < r.sel.len() && r.sel[i]
+        let on = r.playing && r.head >= n.start.to_f32() && r.head < (n.start + n.len).to_f32()
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect.new(x, y, nw, c.row - 1.0)
+            fill: if on { lit } else { ui.Color.mix_srgb(dim, ink, n.vel.to_f32() / 127.0) }
+            radius, border_w: if picked { 2.0 } else { 1.0 }, border_color: if picked { white } else { edge }
+        })
+    }
+}
+
+fn keyboard(r: Roll, mut v: ui.View<Msg>, h: f32) {
+    let c = r.cam
+    fill(mut v, 0.0, TOP, KEYS_W, h - TOP, rgb(0xd9dbe0))
+    for p in 0..128u64 {
+        let pitch = p.to_u8()
+        let y = c.y_of(pitch)
+        if y + c.row < TOP || y > h { continue }
+        if black(pitch) { fill(mut v, 0.0, y, KEYS_W * 0.62, c.row, rgb(0x1b1d22)) }
+        else if pitch % 12 == 0 || pitch % 12 == 5 { fill(mut v, 0.0, y + c.row - 1.0, KEYS_W, 1.0, rgb(0x8d919b)) }
+    }
+}
+
+fn ruler(r: Roll, mut v: ui.View<Msg>, w: f32) {
+    let c = r.cam
+    fill(mut v, 0.0, BAR_H, w, TOP - BAR_H, rgb(0x1c1e23))
+    let end = std.num.clamp(c.x_of(r.loop_ticks), KEYS_W, w)
+    let start = std.num.max(c.x_of(0.0), KEYS_W)
+    if end > start { fill(mut v, start, TOP - 3.0, end - start, 3.0, rgb(0x4a505e)) }
+    // Numbers never closer than 40 points.
+    let every: f32 = BAR
+    while every * c.per_tick < 40.0 { every *= 2.0 }
+    let t = std.f32.floor(c.x / every) * every
+    while c.x_of(t) < w {
+        let x = c.x_of(t)
+        if x >= KEYS_W { words(mut v, "${(t / BAR).to_u64() + 1}", x + 4.0, BAR_H, 60.0, TOP - BAR_H - 2.0, 11.0, FAINT, .Left) }
+        t += every
+    }
+}
+
+/// `n` hundredths, without zeros that say nothing.
+pub fn decimal(n: u32) -> str {
+    let (whole, part) = (n / 100, n % 100)
+    if part == 0 { "$whole" } else if part % 10 == 0 { "$whole.${part / 10}" } else if part < 10 { "$whole.0$part" } else { "$whole.$part" }
+}
+
+fn number(r: Roll, mut v: ui.View<Msg>, field: Field, x: f32, w: f32, value: str, unit: str) {
+    let text = value.clone()
+    let typed = false
+    if r.typing is .Some(t) {
+        if t.field == field {
+            text = "${t.text}|"
+            typed = true
+        }
+    }
+    round(mut v, x, 6.0, w, BAR_H - 12.0, if typed { 0x3a3f4b } else { 0x24262c })
+    words(mut v, text, x + 8.0, 6.0, w - 46.0, BAR_H - 12.0, 14.0, INK, .Left)
+    words(mut v, unit, x + w - 40.0, 6.0, 32.0, BAR_H - 12.0, 11.0, FAINT, .Right)
+}
+
+fn bar(r: Roll, mut v: ui.View<Msg>, w: f32) {
+    fill(mut v, 0.0, 0.0, w, BAR_H, rgb(PANEL))
+    round(mut v, PLAY_X, 6.0, PLAY_W, BAR_H - 12.0, if r.playing { LIT } else { 0x24262c })
+    words(mut v, if r.playing { "Stop" } else { "Play" }, PLAY_X, 6.0, PLAY_W, BAR_H - 12.0, 13.0, if r.playing { PANEL } else { INK }, .Center)
+    number(r, mut v, .Tempo, TEMPO_X, TEMPO_W, decimal(r.tempo), "bpm")
+    number(r, mut v, .Loop, LOOP_X, LOOP_W, decimal((r.loop_ticks / BAR * 100.0).to_u32()), "bars")
+    let beat = (r.head / PPQ).to_u64()
+    words(mut v, "${beat / 4 + 1}.${beat % 4 + 1}", LOOP_X + LOOP_W + 16.0, 0.0, 70.0, BAR_H, 14.0, FAINT, .Left)
+    let n = r.selected()
+    let text = if !r.says.is_empty() { r.says.clone() } else if n > 0 { "$n selected" } else { "" }
+    let from = LOOP_X + LOOP_W + 90.0
+    words(mut v, text, from, 0.0, w - from - 12.0, BAR_H, 12.0, if r.says.is_empty() { FAINT } else { LIT }, .Right)
+}
+
+fn button(mut v: ui.View<Msg>, s: str, x: f32, y: f32, on: bool, lit: u32) {
+    round(mut v, x, y, 17.0, 16.0, if on { lit } else { 0x3a3e48 })
+    words(mut v, s, x, y, 17.0, 16.0, 10.0, if on { PANEL } else { FAINT }, .Center)
+}
+
+fn rack(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let y = h - RACK_H
+    fill(mut v, 0.0, y, w, RACK_H, rgb(PANEL))
+    fill(mut v, 0.0, y, w, 1.0, rgb(LINE))
+    let (n, cw) = r.cards()
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) { continue }
+        let x = r.card_x(i)
+        let heard = r.level_of(i) > 0
+        let color = COLORS[i % 8]
+        round(mut v, x + 3.0, y + 4.0, cw - 6.0, RACK_H - 8.0, if i == r.cur { 0x2a2d35 } else { 0x1e2025 })
+        fill(mut v, x + 3.0, y + 8.0, 3.0, RACK_H - 16.0, if heard { rgb(color) } else { rgb(0x3a3d45) })
+        words(mut v, r.tracks[i].name, x + 11.0, y + 6.0, cw - 32.0, 16.0, 12.0, if i == r.cur { 0xffffff } else { INK }, .Left)
+        words(mut v, "x", x + cw - 20.0, y + 5.0, 14.0, 16.0, 11.0, FAINT, .Center)
+        words(mut v, label(r.tracks[i].sound.path), x + 11.0, y + 22.0, cw - 20.0, 16.0, 11.0, FAINT, .Left)
+        button(mut v, "M", x + 10.0, y + 41.0, r.tracks[i].mute, 0xf08f7f)
+        button(mut v, "S", x + 30.0, y + 41.0, r.tracks[i].solo, 0xe6d06a)
+        let full = cw - LEVEL_X - LEVEL_END
+        if full > 4.0 {
+            round(mut v, x + LEVEL_X, y + 46.0, full, 6.0, 0x3a3e48)
+            let part = full * r.tracks[i].level.to_f32() / LOUDEST
+            if part > 0.0 { round(mut v, x + LEVEL_X, y + 46.0, part, 6.0, if heard { color } else { 0x4a505e }) }
+            // Where the sound is left as it is.
+            fill(mut v, x + LEVEL_X + full * 1000.0 / LOUDEST, y + 44.0, 1.0, 10.0, rgb(FAINT))
+        }
+    }
+    let x = n.to_f32() * cw
+    round(mut v, x + 3.0, y + 4.0, ADD_W - 6.0, RACK_H - 8.0, 0x1e2025)
+    words(mut v, "+", x + 3.0, y + 4.0, ADD_W - 6.0, RACK_H - 8.0, 18.0, FAINT, .Center)
+}
+
+fn menu(r: Roll, mut v: ui.View<Msg>, track: u64) {
+    let (x, y) = r.menu_at(track)
+    let n = r.items(track)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, MENU_W, n.to_f32() * ITEM_H), fill: rgb(0x2a2d35), radius: 5.0, border_w: 1.0, border_color: rgb(0x4a505e) })
+    for i in 0..n {
+        let iy = y + i.to_f32() * ITEM_H
+        if r.item_at(track, r.px, r.py) == .Some(i) { round(mut v, x + 2.0, iy + 1.0, MENU_W - 4.0, ITEM_H - 2.0, 0x3f4552) }
+        let path = if i > 0 && i <= r.instruments.len() { r.instruments[i - 1].clone() } else { "" }
+        let text = if i > r.instruments.len() { "Open its window (E)" } else { label(path) }
+        let now = i <= r.instruments.len() && path == r.tracks[track].sound.path
+        words(mut v, text, x + 10.0, iy, MENU_W - 20.0, ITEM_H, 12.0, if now { LIT } else { INK }, .Left)
+    }
+}
+
+fn paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let c = r.cam
+    let floor = h - RACK_H
+    grid(r, mut v, w, floor)
+    for i in 0..r.tracks.len() { if i != r.cur && r.is_alive(i) && r.level_of(i) > 0 { notes(r, mut v, i, w, floor) } }
+    notes(r, mut v, r.cur, w, floor)
+    let end = std.num.max(c.x_of(r.loop_ticks), KEYS_W)
+    if end < w { fill(mut v, end, TOP, w - end, floor - TOP, ui.Color.from_rgb(0x0c0d10, 0.55)) }
+    if r.edit is .Some(e) {
+        if e.tool is .Box {
+            let (x0, y0) = (c.x_of(e.tick), TOP + (e.row - c.y) * c.row)
+            let (px, py) = (std.num.clamp(r.px, KEYS_W, w), std.num.clamp(r.py, TOP, floor))
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(std.num.min(x0, px), std.num.min(y0, py), (px - x0).abs(), (py - y0).abs())
+                fill: ui.Color.from_rgb(0xffffff, 0.02), border_w: 1.0, border_color: ui.Color.from_rgb(0xffffff, 0.5)
+            })
+        }
+    }
+    let head = c.x_of(r.head)
+    let seen = head >= KEYS_W - 1.0 && head < w
+    if seen { fill(mut v, head - 1.0, TOP, 2.0, floor - TOP, rgb(LIT)) }
+    // These go last so notes slide under them.
+    keyboard(r, mut v, floor)
+    ruler(r, mut v, w)
+    if seen { fill(mut v, head - 4.0, TOP - 7.0, 8.0, 7.0, rgb(LIT)) }
+    bar(r, mut v, w)
+    rack(r, mut v, w, h)
+    if r.menu is .Some(i) { menu(r, mut v, i) }
+}
+
+pub fn draw(r: Roll, mut v: ui.View<Msg>) {
+    // Not `v.vp()`: that one does not repaint when the window changes size.
+    let size = ui.Size { w: v.width(), h: v.height() }
+    let bg = v.style(ui.Style { bg: .Some(rgb(0x212329)), clip_children: true })
+    v.stack("roll", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v => paint(r, mut v, size.w, size.h) }
+    v.on_input() { move e => input(e) }
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    let shift = ui.Mods { shift: true }
+    v.key(ui.KeyIn.Escape, none, .Escape)
+    v.key(ui.KeyIn.Enter, none, .Enter)
+    v.key(ui.KeyIn.Delete, none, .Delete)
+    v.key(ui.KeyIn.Backspace, none, .Delete)
+    for d in 0..10u64 {
+        let ch = '0' + d.to_u32()
+        v.key(ui.KeyIn.Char { ch }, none, .Type { ch })
+    }
+    v.key(ui.KeyIn.Char { ch: '.' }, none, .Type { ch: '.' })
+    v.key(ui.KeyIn.Char { ch: ',' }, none, .Type { ch: ',' })
+    v.key(ui.KeyIn.Left, none, .Nudge { ticks: -240, pitch: 0 })
+    v.key(ui.KeyIn.Right, none, .Nudge { ticks: 240, pitch: 0 })
+    v.key(ui.KeyIn.Up, none, .Nudge { ticks: 0, pitch: 1 })
+    v.key(ui.KeyIn.Down, none, .Nudge { ticks: 0, pitch: -1 })
+    v.key(ui.KeyIn.Up, shift, .Nudge { ticks: 0, pitch: 12 })
+    v.key(ui.KeyIn.Down, shift, .Nudge { ticks: 0, pitch: -12 })
+    v.key(ui.KeyIn.PageUp, none, .Turn { by: -1 })
+    v.key(ui.KeyIn.PageDown, none, .Turn { by: 1 })
+    v.key(ui.KeyIn.Char { ch: 'a' }, ctrl, .All)
+    v.key(ui.KeyIn.Char { ch: 'c' }, ctrl, .Copy)
+    v.key(ui.KeyIn.Char { ch: 'x' }, ctrl, .Cut)
+    v.key(ui.KeyIn.Char { ch: 'v' }, ctrl, .Paste)
+    v.key(ui.KeyIn.Char { ch: 'b' }, ctrl, .Again)
+    v.key(ui.KeyIn.Char { ch: 'e' }, none, .Editor)
+    v.key(ui.KeyIn.Char { ch: 's' }, ctrl, .Save)
+    v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
+    // With Shift, Wayland sends the capital.
+    v.key(ui.KeyIn.Char { ch: 'Z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(ui.KeyIn.Char { ch: 'y' }, ctrl, .Redo)
+    v.key(ui.KeyIn.Space, none, .PlayStop)
+    v.key(ui.KeyIn.Home, none, .Rewind)
+}

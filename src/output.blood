@@ -42,7 +42,7 @@ pub enum Source {
     Mono
     /// Two detuned pairs per voice, about the heaviest patch worth playing.
     Strings
-    /// `Voice.song`, with the `Mono` patch.
+    /// `Voice.song`.
     Song
 }
 
@@ -52,19 +52,18 @@ pub struct Voice {
     gain: f32
     phase: f32 = 0.0
     frame: u64 = 0
-    synth: daw.song.Synth
-    plugin: Option<daw.vst3.Plugin> = .None
+    synth: audio.AnalogPolySynth
     song: daw.song.Song
     mix: Vec<f32>
 }
 
-pub fn Voice.new(source: Source, gain: f32) -> Voice { Voice.playing(source, gain, daw.song.Song.new([], 3840)) }
+pub fn Voice.new(source: Source, gain: f32) -> Voice { Voice.playing(source, gain, daw.song.Song.new(daw.song.TEMPO, 3840)) }
 
 pub fn Voice.playing(source: Source, gain: f32, move song: daw.song.Song) -> Voice {
     let patch = if source == .Strings { audio.AnalogPatch.juno_strings() } else { audio.AnalogPatch.moog_lead_or_bass() }
     Voice {
         source, gain, song
-        synth: daw.song.Synth.new(patch)
+        synth: audio.AnalogPolySynth.new(patch, 7)
         mix: Vec.filled(MAX_FRAMES * 2, 0.0)
     }
 }
@@ -91,20 +90,44 @@ pub fn Voice.render(mut v: Voice, frames: u64) {
             if next < v.frame + frames {
                 let on = next / half % 2 == 0
                 for n in 0..8u64 {
-                    if on { v.synth.own.note_on_midi(CHORD[n], 0.7) } else { v.synth.own.note_off_midi(CHORD[n]) }
+                    if on { v.synth.note_on_midi(CHORD[n], 0.7) } else { v.synth.note_off_midi(CHORD[n]) }
                 }
             }
             for i in 0..frames * 2 { v.mix[i] = 0.0 }
-            v.synth.own.render_stereo_add(mut v.mix, frames)
+            v.synth.render_stereo_add(mut v.mix, frames)
             for i in 0..frames * 2 { v.mix[i] = v.mix[i] * v.gain }
         }
         .Song => {
             for i in 0..frames * 2 { v.mix[i] = 0.0 }
-            v.song.render(mut v.synth, mut v.mix, frames)
-            for i in 0..frames * 2 { v.mix[i] = std.num.clamp(v.mix[i] * v.gain, -1.0, 1.0) }
+            // `finish` does the rest, once the plugins have added theirs.
+            v.song.render(mut v.mix, frames)
         }
     }
     v.frame += frames
+}
+
+/// The master volume, never past what a sound card takes.
+fn Voice.finish(mut v: Voice, frames: u64) {
+    for i in 0..frames * 2 { v.mix[i] = std.num.clamp(v.mix[i] * v.gain, -1.0, 1.0) }
+}
+
+/// Lets every track that plays on a plugin sound.
+fn Voice.host(mut v: Voice, before: daw.song.Clock, frames: u64) needs { std.Unsafe, daw.vst3.Sys } {
+    for i in 0..daw.song.MAX_TRACKS {
+        let .Some(p) = v.song.parts[i].plugin else { continue }
+        let (was, to) = (v.song.parts[i].now, v.song.parts[i].level)
+        p.render(v.song.parts[i].synth.notes, v.song.parts[i].synth.count, before, was, to, mut v.mix, frames)
+        v.song.parts[i].now = to
+        v.song.parts[i].synth.handed()
+    }
+}
+
+/// Changes what a track plays on.
+fn Voice.rehost(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>) {
+    v.song.parts[track].silence()
+    v.song.parts[track].synth.handed()
+    v.song.parts[track].plugin = plugin
+    v.song.parts[track].synth.hosted = plugin is .Some(_)
 }
 
 /// Everything the callback reaches through its `void *data`.
@@ -131,11 +154,11 @@ fn fill(mut v: Voice, s: daw.pw.Stream, quantum: u64) -> u64 needs { std.Unsafe,
     }
     let want = if b.requested > 0 { b.requested } else { quantum }
     let frames = std.num.min(std.num.min(want, d.maxsize.to_u64() / 8), MAX_FRAMES)
-    let (playing, pos) = (v.song.playing, v.song.pos())
+    let before = v.song.clock()
     v.render(frames)
-    if v.plugin is .Some(p) {
-        p.render(v.synth.notes, v.synth.count, playing, pos, v.gain, mut v.mix, frames)
-        v.synth.handed()
+    if v.source == .Song {
+        v.host(before, frames)
+        v.finish(frames)
     }
     for i in 0..frames * 2 { d.data.write_at(i, v.mix[i]) }
     d.chunk.write(daw.pw.SpaChunk { offset: 0, size: (frames * 8).to_u32(), stride: 8, flags: 0 })
@@ -152,12 +175,17 @@ fn cycle(mut st: RtState) needs { std.Unsafe, daw.pw.Rt, daw.vst3.Sys } {
     for _ in 0..MAX_EDITS {
         let next = st.link.with() { l => l.pop() }
         let .Some(c) = next else { break }
-        st.voice.song.apply(mut st.voice.synth, c)
+        if c is .Host { track } {
+            let plugin = st.link.with() { l => daw.vst3.Plugin.from_words(l.hosts, track.to_u64() % daw.song.MAX_TRACKS * 5) }
+            st.voice.rehost(track.to_u64() % daw.song.MAX_TRACKS, plugin)
+        } else { st.voice.song.apply(c) }
     }
     let delay: u64 = if t.delay > 0 { t.delay.to_u64() } else { 0 }
-    let (playing, origin, played) = (st.voice.song.playing, st.voice.song.origin, st.voice.song.played)
+    let clock = st.voice.song.clock()
+    clock.when = if t.now > 0 { t.now.to_u64() } else { start }
+    clock.delay = delay
     let frames = fill(mut st.voice, s, t.size)
-    st.link.with() { l => l.publish(playing, origin, played, if t.now > 0 { t.now.to_u64() } else { start }, delay) }
+    st.link.with() { l => l.publish(clock) }
     let late = st.last_ns != 0 && (start - st.last_ns) * 2 * RATE.to_u64() > frames * 3_000_000_000
     let gap = st.last_ticks != 0 && t.ticks != st.last_ticks + t.size
     st.last_ns = start
@@ -217,7 +245,7 @@ pub fn Output.open(move voice: Voice, quantum: u32, target: str) -> Output needs
     let to = if target.is_empty() { "" } else { " target.object = \"$target\"" }
     let args = "{ media.type = Audio media.category = Playback media.role = Production node.name = drawblood node.latency = $quantum/$RATE node.force-quantum = $quantum$to }"
     let stats = std.sync.Shared.new(Stats.new())
-    let link = std.sync.Shared.new(daw.song.Link.new(voice.song.loop_len))
+    let link = std.sync.Shared.new(daw.song.Link.new())
     let state = match std.hot.try_box_new_shared(RtState { voice, stats: stats.share(), link: link.share() }) {
         .Ok(h) => h
         .Err(st) => {

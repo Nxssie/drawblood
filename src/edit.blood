@@ -1,15 +1,21 @@
 /// Editing notes with the mouse, the way FL Studio does it: the left button draws a note or
-/// takes the one under it, by its right edge to stretch it, and the right button erases.
+/// takes the one under it, by its right edge to stretch it, and the right button erases. With
+/// Ctrl it selects instead, and whatever is done to a selected note is done to all of them.
 namespace daw.roll
 
 /// The grid notes snap to: a sixteenth.
 pub const SNAP: f32 = 240.0
+/// No note starts after this tick, more than a day at 120 bpm. It keeps every sum in 32 bits.
+const LAST: i64 = 1_000_000_000
+const NOTHING: daw.song.Note = daw.song.Note { start: 0, len: 0, pitch: 0 }
 
 @derive(Copy)
 pub enum Tool {
     Move
     Stretch
     Erase
+    /// Selects what the box from where it started touches.
+    Box
 }
 
 /// A drag in progress. `was` is the note as it was when the button went down at `tick` and `row`.
@@ -18,16 +24,16 @@ pub struct Edit { tool: Tool, slot: u64 = 0, was: daw.song.Note, tick: f32, row:
 
 fn round_to(t: f32, step: f32) -> f32 { std.f32.floor(t / step + 0.5) * step }
 
-fn Camera.row_at(c: Camera, py: f32) -> f32 { std.f32.floor(c.y + py / c.row) }
+fn Camera.row_at(c: Camera, py: f32) -> f32 { std.f32.floor(c.y + (py - TOP) / c.row) }
 
-/// The note drawn on top at a point, and whether the point is on its right edge.
+/// The current track's note drawn on top at a point, and whether the point is on its right edge.
 pub fn Roll.hit(r: Roll, x: f32, y: f32) -> Option<(u64, bool)> {
     if x < KEYS_W { return .None }
     let pitch = 127.0 - r.cam.row_at(y)
-    let i = r.notes.len()
+    let i = r.tracks[r.cur].notes.len()
     while i > 0 {
         i -= 1
-        let n = r.notes[i]
+        let n = r.tracks[r.cur].notes[i]
         if n.len == 0 || n.pitch.to_f32() != pitch { continue }
         let left = r.cam.x_of(n.start.to_f32())
         let w = std.num.max(n.len.to_f32() * r.cam.per_tick, 2.0)
@@ -39,57 +45,142 @@ pub fn Roll.hit(r: Roll, x: f32, y: f32) -> Option<(u64, bool)> {
 
 /// A note as it was before a stroke changed it.
 @derive(Copy)
-pub struct Before { slot: u64, note: daw.song.Note }
+pub struct Before { track: u64, slot: u64, note: daw.song.Note }
 
 /// The only way to change a note: the realtime thread's copy, the list of free slots and the
 /// stroke that undo takes back all change with it.
-fn Roll.set(mut r: Roll, slot: u64, n: daw.song.Note) {
-    let old = r.notes[slot]
+fn Roll.set(mut r: Roll, track: u64, slot: u64, n: daw.song.Note) {
+    let old = r.tracks[track].notes[slot]
     if old == n { return }
-    let known = false
-    for b in r.stroke { if b.slot == slot { known = true } }
-    if !known { r.stroke.push(Before { slot, note: old }) }
-    if n.len == 0 { r.free.push(slot) }
+    while r.tracks[track].stamp.len() <= slot { r.tracks[track].stamp.push(0) }
+    if r.tracks[track].stamp[slot] != r.strokes {
+        r.tracks[track].stamp[slot] = r.strokes
+        r.stroke.push(Before { track, slot, note: old })
+    }
+    if n.len == 0 { r.tracks[track].free.push(slot) }
     if old.len == 0 {
-        for i in 0..r.free.len() {
-            if r.free[i] == slot {
-                r.free[i] = r.free[r.free.len() - 1]
-                r.free.truncate(r.free.len() - 1)
+        let k = r.tracks[track].free.len()
+        // From the end, where the slot taken for a new note is.
+        while k > 0 {
+            k -= 1
+            if r.tracks[track].free[k] == slot {
+                let last = r.tracks[track].free.len() - 1
+                r.tracks[track].free[k] = r.tracks[track].free[last]
+                r.tracks[track].free.truncate(last)
                 break
             }
         }
     }
-    r.notes[slot] = n
+    r.tracks[track].notes[slot] = n
     r.dirty = true
-    r.outbox.push(.Set { slot: slot.to_u32(), note: n })
+    r.outbox.push(.Set { track: track.to_u8(), slot: slot.to_u32(), note: n })
+}
+
+/// Puts a new note in the current track and says where, unless it is full.
+fn Roll.add(mut r: Roll, n: daw.song.Note) -> Option<u64> {
+    let t = r.cur
+    let slot = r.tracks[t].notes.len()
+    if !r.tracks[t].free.is_empty() { slot = r.tracks[t].free[r.tracks[t].free.len() - 1] }
+    else if slot >= daw.song.MAX_NOTES {
+        r.says = "This track is full"
+        return .None
+    } else {
+        r.tracks[t].notes.push(NOTHING)
+        r.tracks[t].free.push(slot)
+    }
+    r.set(t, slot, n)
+    .Some(slot)
 }
 
 fn Roll.erase_at(mut r: Roll, x: f32, y: f32) {
     if r.hit(x, y) is .Some(h) {
-        r.set(h.0, daw.song.Note { start: 0, len: 0, pitch: 0 })
+        let t = r.cur
+        r.set(t, h.0, NOTHING)
+        r.pick(h.0, false)
     }
 }
 
 /// The button went up: everything since it went down is one step of undo.
 pub fn Roll.finish(mut r: Roll) {
     r.edit = .None
-    if r.stroke.is_empty() { return }
-    r.undo.push(std.mem.take(mut r.stroke))
+    r.group = []
+    let now = r.globals()
+    if r.stroke.is_empty() && now == r.was { return }
+    r.undo.push(Step { notes: std.mem.take(mut r.stroke), globals: r.was })
+    r.was = now
+    r.strokes += 1
     r.redo = []
+    r.dirty = true
 }
 
 /// Takes back the last stroke, or with `again` the last one taken back.
 pub fn Roll.step_back(mut r: Roll, again: bool) {
-    if r.edit is .Some(_) { return }
+    if r.edit is .Some(_) || r.knob is .Some(_) { return }
     let step = if again { r.redo.pop() ?? return } else { r.undo.pop() ?? return }
-    for b in step { r.set(b.slot, b.note) }
-    let other = std.mem.take(mut r.stroke)
+    let now = r.globals()
+    r.sel = []
+    r.menu = .None
+    for b in step.notes {
+        r.set(b.track, b.slot, b.note)
+        // Shows what changed.
+        if r.is_alive(b.track) { r.cur = b.track }
+    }
+    r.set_tempo(step.globals.tempo)
+    r.set_loop(step.globals.loop_ticks)
+    if step.globals.alive != r.alive {
+        r.alive = step.globals.alive
+        r.push_levels()
+    }
+    r.stay_alive()
+    r.was = r.globals()
+    r.strokes += 1
+    r.dirty = true
+    let other = Step { notes: std.mem.take(mut r.stroke), globals: now }
     if again { r.undo.push(move other) } else { r.redo.push(move other) }
 }
 
 /// Lets a stopped song be heard while it is edited.
 fn Roll.preview(mut r: Roll, n: daw.song.Note) {
-    if !r.playing { r.outbox.push(.Preview { pitch: n.pitch, vel: n.vel }) }
+    if !r.playing { r.outbox.push(.Preview { track: r.cur.to_u8(), pitch: n.pitch, vel: n.vel }) }
+}
+
+pub fn Roll.picked(r: Roll, slot: u64) -> bool { slot < r.sel.len() && r.sel[slot] && r.tracks[r.cur].notes[slot].len > 0 }
+
+pub fn Roll.selected(r: Roll) -> u64 {
+    let n: u64 = 0
+    for i in 0..r.sel.len() { if r.picked(i) { n += 1 } }
+    n
+}
+
+fn Roll.pick(mut r: Roll, slot: u64, on: bool) {
+    if !on && slot >= r.sel.len() { return }
+    if r.sel.len() <= slot {
+        r.sel.reserve(slot + 1 - r.sel.len())
+        while r.sel.len() <= slot { r.sel.push(false) }
+    }
+    r.sel[slot] = on
+}
+
+/// Leaves the selected notes in `r.group`.
+fn Roll.gather(mut r: Roll) {
+    r.group = []
+    for i in 0..r.sel.len() {
+        if r.picked(i) { r.group.push(Before { track: r.cur, slot: i, note: r.tracks[r.cur].notes[i] }) }
+    }
+}
+
+/// The left button with Ctrl: takes a note in or out of the selection, or starts a box. With
+/// `more` the box adds to what is selected.
+pub fn Roll.choose(mut r: Roll, x: f32, y: f32, more: bool) {
+    if x < KEYS_W || r.edit is .Some(_) { return }
+    if r.hit(x, y) is .Some(h) {
+        let on = !r.picked(h.0)
+        r.pick(h.0, on)
+        return
+    }
+    if !more { r.sel = [] }
+    r.base = r.sel.clone()
+    r.edit = .Some(Edit { tool: .Box, was: NOTHING, tick: r.cam.tick_at(x), row: r.cam.y + (y - TOP) / r.cam.row, x, y })
 }
 
 /// The left button. `exact` ignores the grid.
@@ -99,23 +190,22 @@ pub fn Roll.press(mut r: Roll, x: f32, y: f32, exact: bool) {
     let row = r.cam.row_at(y)
     if row < 0.0 || row > 127.0 { return }
     if r.hit(x, y) is .Some(h) {
-        let was = r.notes[h.0]
+        let was = r.tracks[r.cur].notes[h.0]
         r.last_len = was.len
+        if r.picked(h.0) { r.gather() } else {
+            r.sel = []
+            r.group = [Before { track: r.cur, slot: h.0, note: was }]
+        }
         r.edit = .Some(Edit { tool: if h.1 { .Stretch } else { .Move }, slot: h.0, was, tick, row, x, y })
         if !h.1 { r.preview(was) }
         return
     }
+    r.sel = []
     let start = if exact { tick } else { std.f32.floor(tick / SNAP) * SNAP }
     let n = daw.song.Note { start: std.num.max(start, 0.0).to_u32(), len: r.last_len, pitch: (127.0 - row).to_u8() }
-    let slot = r.notes.len()
-    if !r.free.is_empty() { slot = r.free[r.free.len() - 1] }
-    else if slot >= daw.song.MAX_NOTES { return }
-    else {
-        r.notes.push(daw.song.Note { start: 0, len: 0, pitch: 0 })
-        r.free.push(slot)
-    }
-    r.set(slot, n)
+    let .Some(slot) = r.add(n) else { return }
     r.preview(n)
+    r.group = [Before { track: r.cur, slot, note: n }]
     r.edit = .Some(Edit { tool: .Move, slot, was: n, tick, row, x, y })
 }
 
@@ -123,7 +213,26 @@ pub fn Roll.press(mut r: Roll, x: f32, y: f32, exact: bool) {
 pub fn Roll.erase(mut r: Roll, x: f32, y: f32) {
     if x < KEYS_W || r.edit is .Some(_) { return }
     r.erase_at(x, y)
-    r.edit = .Some(Edit { tool: .Erase, was: daw.song.Note { start: 0, len: 0, pitch: 0 }, tick: 0.0, row: 0.0, x, y })
+    r.edit = .Some(Edit { tool: .Erase, was: NOTHING, tick: 0.0, row: 0.0, x, y })
+}
+
+/// Puts every note of `r.group` `ticks` later and `pitch` semitones higher than it was, all as
+/// one block that stops at the edges.
+fn Roll.shift(mut r: Roll, ticks: i64, pitch: i64) {
+    let (first, last) = (LAST, 0i64)
+    let (low, high) = (127i64, 0i64)
+    for b in r.group {
+        first = std.num.min(first, b.note.start.to_i64())
+        last = std.num.max(last, b.note.start.to_i64())
+        low = std.num.min(low, b.note.pitch.to_i64())
+        high = std.num.max(high, b.note.pitch.to_i64())
+    }
+    let dt = std.num.clamp(ticks, -first, LAST - last)
+    let dp = std.num.clamp(pitch, -low, 127 - high)
+    for i in 0..r.group.len() {
+        let b = r.group[i]
+        r.set(b.track, b.slot, daw.song.Note { start: (b.note.start.to_i64() + dt).to_u32(), pitch: (b.note.pitch.to_i64() + dp).to_u8(), ..b.note })
+    }
 }
 
 /// The pointer moved with a button down.
@@ -133,19 +242,24 @@ pub fn Roll.drag(mut r: Roll, x: f32, y: f32, exact: bool) {
     let by = r.cam.tick_at(x) - e.tick
     match e.tool {
         .Move => {
-            let row = std.num.clamp(127.0 - e.was.pitch.to_f32() + r.cam.row_at(y) - e.row, 0.0, 127.0)
-            let n = daw.song.Note { start: std.num.max(e.was.start.to_f32() + round_to(by, step), 0.0).to_u32(), pitch: (127.0 - row).to_u8(), ..e.was }
-            let heard = r.notes[e.slot].pitch
-            r.set(e.slot, n)
+            let heard = r.tracks[r.cur].notes[e.slot].pitch
+            let up = e.row - r.cam.row_at(y)
+            r.shift(round_to(by, step).to_i64(), up.to_i64())
+            let n = r.tracks[r.cur].notes[e.slot]
             if n.pitch != heard { r.preview(n) }
         }
         .Stretch => {
             let start = e.was.start.to_f32()
             let end = std.num.max(round_to(start + e.was.len.to_f32() + by, step), start + std.num.max(step, 30.0))
             // Untouched until the pointer really moves, so a click does not snap the end.
-            if (x - e.x).abs() < 2.0 && r.notes[e.slot] == e.was { return }
+            if (x - e.x).abs() < 2.0 && r.tracks[r.cur].notes[e.slot] == e.was { return }
             r.last_len = (end - start).to_u32()
-            r.set(e.slot, daw.song.Note { len: r.last_len, ..e.was })
+            // The others grow by as much, never to nothing.
+            let more = r.last_len.to_i64() - e.was.len.to_i64()
+            for i in 0..r.group.len() {
+                let b = r.group[i]
+                r.set(b.track, b.slot, daw.song.Note { len: std.num.max(b.note.len.to_i64() + more, 30).to_u32(), ..b.note })
+            }
         }
         .Erase => {
             // A fast mouse skips points: erase along the whole way.
@@ -156,7 +270,96 @@ pub fn Roll.drag(mut r: Roll, x: f32, y: f32, exact: bool) {
             }
             r.edit = .Some(Edit { x, y, ..e })
         }
+        .Box => {
+            let (t, row) = (r.cam.tick_at(x), r.cam.y + (y - TOP) / r.cam.row)
+            let (from, to) = (std.num.min(t, e.tick), std.num.max(t, e.tick))
+            let (top, bottom) = (std.num.min(row, e.row), std.num.max(row, e.row))
+            r.sel = r.base.clone()
+            for i in 0..r.tracks[r.cur].notes.len() {
+                let n = r.tracks[r.cur].notes[i]
+                let at = 127.0 - n.pitch.to_f32()
+                if n.len > 0 && n.start.to_f32() < to && (n.start + n.len).to_f32() > from && at < bottom && at + 1.0 > top { r.pick(i, true) }
+            }
+        }
     }
+}
+
+fn Roll.select_all(mut r: Roll) {
+    r.sel = []
+    for i in 0..r.tracks[r.cur].notes.len() { r.pick(i, true) }
+}
+
+/// A command from the keyboard, all of it one step of undo. Not while the mouse is at work.
+fn Roll.delete_selected(mut r: Roll) {
+    if r.edit is .Some(_) { return }
+    r.gather()
+    for i in 0..r.group.len() {
+        let b = r.group[i]
+        r.set(b.track, b.slot, NOTHING)
+    }
+    r.sel = []
+    r.finish()
+}
+
+fn Roll.nudge(mut r: Roll, ticks: i64, pitch: i64) {
+    if r.edit is .Some(_) { return }
+    r.gather()
+    if r.group.is_empty() { return }
+    r.shift(ticks, pitch)
+    if pitch != 0 { r.preview(r.tracks[r.cur].notes[r.group[0].slot]) }
+    r.finish()
+}
+
+/// The sixteenth where the selection starts and the one where it is over.
+fn Roll.extent(r: Roll) -> (u32, u32) {
+    let (from, to) = (std.u32.MAX, 0u32)
+    for i in 0..r.sel.len() {
+        if !r.picked(i) { continue }
+        let n = r.tracks[r.cur].notes[i]
+        from = std.num.min(from, n.start)
+        to = std.num.max(to, n.start + n.len)
+    }
+    (from / 240 * 240, (to + 239) / 240 * 240)
+}
+
+fn Roll.yank(mut r: Roll) {
+    if r.selected() == 0 { return }
+    let from = r.extent().0
+    r.clip = []
+    for i in 0..r.sel.len() {
+        if r.picked(i) {
+            let n = r.tracks[r.cur].notes[i]
+            r.clip.push(daw.song.Note { start: n.start - from, ..n })
+        }
+    }
+}
+
+/// Adds `notes` starting at tick `at`, and selects them.
+fn Roll.put(mut r: Roll, notes: Vec<daw.song.Note>, at: u32) {
+    if r.edit is .Some(_) || notes.is_empty() { return }
+    r.sel = []
+    for n in notes {
+        if n.start.to_i64() + at.to_i64() > LAST { continue }
+        let .Some(slot) = r.add(daw.song.Note { start: n.start + at, ..n }) else { break }
+        r.pick(slot, true)
+    }
+    r.finish()
+}
+
+/// Pastes at the playhead.
+fn Roll.paste(mut r: Roll) {
+    let notes = r.clip.clone()
+    r.put(notes, (r.head / SNAP).to_u32() * 240)
+}
+
+/// Repeats the selection right after itself.
+fn Roll.again(mut r: Roll) {
+    if r.selected() == 0 { return }
+    let kept = std.mem.take(mut r.clip)
+    r.yank()
+    let to = r.extent().1
+    let notes = std.mem.replace(mut r.clip, move kept)
+    r.put(notes, to)
 }
 
 /// What the pointer should look like at a point.

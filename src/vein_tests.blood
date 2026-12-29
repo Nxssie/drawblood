@@ -8,16 +8,32 @@ test "a song survives being saved and opened, without its erased notes" {
     r.step_back(false)
     r.loop_ticks = 7680.0
     provide { std.sys.MemFs } {
-        let d = Doc { path: "song.vein", sound: Sound { path: "/my synths/Vital.vst3", state: text_of([1u8, 2, 250]) } }
+        let d = Doc { path: "song.vein" }
+        r.tempo = 9350
+        r.add_track()
+        r.tracks[1].sound = Sound { path: "/my synths/Vital.vst3", state: text_of([1u8, 2, 250]) }
+        r.tracks[1].name = "My bass"
+        r.tracks[1].level = 700
+        r.tracks[1].solo = true
+        r.press(100.0, 200.0, false)
+        r.finish()
+        // Removed tracks are not saved.
+        r.add_track()
+        r.step_back(false)
         assert r.dirty
         d.save(mut r)?
         assert !r.dirty && !d.failed
-        let file = read(std.sys.Fs.read_text("song.vein")?)?
-        assert file.sound == d.sound && bytes_of(file.sound.state)? == [1u8, 2, 250]
-        let back = move file.roll
-        assert back.loop_ticks == 7680.0 && !back.dirty
-        assert back.notes.len() == 500
-        for i in 0..500u64 { assert back.notes[i] == r.notes[i] }
+        let back = read(std.sys.Fs.read_text("song.vein")?)?
+        assert back.loop_ticks == 7680.0 && back.tempo == 9350 && !back.dirty
+        assert back.tracks.len() == 2 && back.alive == 3
+        assert back.tracks[0].notes.len() == 500 && back.tracks[0].name == "Track 1"
+        for i in 0..500u64 { assert back.tracks[0].notes[i] == r.tracks[0].notes[i] }
+        assert back.tracks[1].sound == r.tracks[1].sound && bytes_of(back.tracks[1].sound.state)? == [1u8, 2, 250]
+        assert back.tracks[1].name == "My bass" && back.tracks[1].level == 700 && back.tracks[1].solo && !back.tracks[1].mute
+        assert back.tracks[1].notes == r.tracks[1].notes
+        // Opening is not a change that undo could take back.
+        back.finish()
+        assert back.undo.is_empty() && !back.dirty
     }
 }
 
@@ -42,8 +58,9 @@ priv fn why(text: str) -> str {
 test "broken files say what is wrong and where" {
     assert why("") == "1: the file is empty"
     assert why("hello\n") == "1: this is not a .vein file"
-    assert why("vein 2\n") == "1: a newer drawblood wrote this file"
-    assert why("vein 1\nbpm 90\n") == "2: only 120 bpm works for now"
+    assert why("vein 3\n") == "1: a newer drawblood wrote this file"
+    assert why("vein 1\nbpm 9\n") == "2: the tempo must be between 20 and 999"
+    assert why("vein 1\nbpm nan\n") != "read" && why("vein 2\nbpm 90.5\n") == "read"
     assert why("vein 1\n\nnote 0 240 128 100\n") == "3: 128 is not between 0 and 127"
     assert why("vein 1\nnote 0 0 60 100\n") == "2: 0 is not between 1 and 1000000001"
     assert why("vein 1\nnote 0 x 60 100\n") == "2: \"x\" is not a whole number"
@@ -80,7 +97,13 @@ test "a recovered copy is saved over its song and goes away" {
 }
 
 test "a plugin's state is only replaced when it changes" {
-    let d = Doc { sound: Sound { path: "/a.vst3", state: "saved" }, heard: "same sound, other bytes" }
-    assert !d.hear("same sound, other bytes") && !d.hear("") && d.sound.state == "saved"
-    assert d.hear("new") && d.sound.state == "new" && !d.hear("new")
+    let t = daw.roll.Track { name: "", sound: Sound { path: "/a.vst3", state: "saved" }, heard: "same sound, other bytes" }
+    assert !t.hear("same sound, other bytes") && !t.hear("") && t.sound.state == "saved"
+    assert t.hear("new") && t.sound.state == "new" && !t.hear("new")
+}
+
+test "songs of the first version still open" {
+    let r = read("vein 1\nbpm 120\nloop 30720\nplugin /a b.vst3\nstate AQL6\nnote 0 240 60 100\n")?
+    assert r.tracks.len() == 1 && r.tracks[0].name == "Track 1" && r.tracks[0].level == 1000
+    assert r.tracks[0].sound.path == "/a b.vst3" && r.tracks[0].notes.len() == 1
 }

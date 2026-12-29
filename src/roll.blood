@@ -5,16 +5,21 @@ namespace daw.roll
 pub const PPQ: f32 = 960.0
 pub const BAR: f32 = 3840.0
 pub const KEYS_W: f32 = 56.0
+/// The bar with the tempo, and the ruler under it: the grid starts at `TOP`.
+pub const BAR_H: f32 = 36.0
+pub const TOP: f32 = 56.0
+/// The strip of tracks along the bottom.
+pub const RACK_H: f32 = 64.0
 pub const PITCHES: f32 = 128.0
 
 /// What part of the roll the window shows. `x` is the tick at the left edge of the grid and `y`
-/// the distance in rows from pitch 127 to the top edge.
+/// the distance in rows from pitch 127 to its top edge.
 @derive(Copy, Eq, Show)
 pub struct Camera { x: f32 = 0.0, y: f32 = 40.0, per_tick: f32 = 0.05, row: f32 = 14.0 }
 
 pub fn Camera.tick_at(c: Camera, px: f32) -> f32 { c.x + (px - KEYS_W) / c.per_tick }
 pub fn Camera.x_of(c: Camera, tick: f32) -> f32 { KEYS_W + (tick - c.x) * c.per_tick }
-pub fn Camera.y_of(c: Camera, pitch: u8) -> f32 { (127.0 - pitch.to_f32() - c.y) * c.row }
+pub fn Camera.y_of(c: Camera, pitch: u8) -> f32 { TOP + (127.0 - pitch.to_f32() - c.y) * c.row }
 
 /// Whether `tick` is in view in a window `w` points wide.
 pub fn Camera.shows(c: Camera, tick: f32, w: f32) -> bool {
@@ -23,7 +28,7 @@ pub fn Camera.shows(c: Camera, tick: f32, w: f32) -> bool {
     x >= KEYS_W - 0.5 && x < w
 }
 
-/// Keeps the 128 rows covering a window `h` points tall, making them taller if they fall short.
+/// Keeps the 128 rows covering a grid `h` points tall, making them taller if they fall short.
 pub fn Camera.fit(mut c: Camera, h: f32) {
     c.row = std.num.max(c.row, h / PITCHES)
     c.y = std.num.clamp(c.y, 0.0, std.num.max(PITCHES - h / c.row, 0.0))
@@ -45,47 +50,137 @@ pub fn Camera.zoom_x(mut c: Camera, px: f32, f: f32) {
 
 /// Zooms pitch by `f`, leaving the row under `py` where it is.
 pub fn Camera.zoom_y(mut c: Camera, py: f32, f: f32, h: f32) {
-    let at = c.y + py / c.row
+    let at = c.y + (py - TOP) / c.row
     c.row = std.num.max(std.num.clamp(c.row * f, 4.0, 48.0), h / PITCHES)
-    c.y = at - py / c.row
+    c.y = at - (py - TOP) / c.row
     c.fit(h)
 }
 
-pub struct Roll {
+pub struct Track {
+    name: str
     notes: Vec<daw.song.Note> = []
+    /// Slots of erased notes, to use again. The other notes never change slot.
+    free: Vec<u64> = []
+    /// The last stroke that changed each slot.
+    stamp: Vec<u64> = []
+    /// Volume in thousandths.
+    level: u32 = 1000
+    mute: bool = false
+    solo: bool = false
+    /// What it plays on, as it was when last saved or opened. An empty path is our own synth.
+    sound: daw.vein.Sound = daw.vein.Sound {}
+    /// The state the plugin gave last. It may differ from the saved one with nothing changed:
+    /// Vital writes its noise sample a little shifted each time it is restored.
+    heard: str = ""
+    /// Plugins it played on before, in case the user goes back to one.
+    past: Vec<daw.vein.Sound> = []
+}
+
+/// Takes the plugin's state of now, and says whether it really changed. If not, the saved one stays.
+pub fn Track.hear(mut t: Track, state: str) -> bool {
+    if state.is_empty() || state == t.heard { return false }
+    t.heard = state.clone()
+    t.sound.state = state.clone()
+    true
+}
+
+/// What undo takes back besides notes. `alive` has a bit for each track that was not removed.
+@derive(Copy, Eq)
+pub struct Globals { tempo: u32 = 12000, loop_ticks: f32 = 30720.0, alive: u32 = 1 }
+
+pub struct Step { notes: Vec<Before>, globals: Globals }
+
+/// Another instrument for a track, which the window's loop has to fetch.
+pub struct Swap { track: u64, path: str }
+
+pub struct Roll {
+    /// Removed tracks stay, so undo can bring them back and the realtime thread's numbers hold.
+    tracks: Vec<Track> = [Track { name: "Track 1" }]
+    cur: u64 = 0
     cam: Camera = Camera {}
+    /// The window's size.
+    w: f32 = 800.0
+    h: f32 = 600.0
     /// Where a middle-button drag was last seen.
     grab: Option<(f32, f32)> = .None
+    /// Hundredths of a beat per minute.
+    tempo: u32 = 12000
     /// Ticks in the loop, which starts at 0. Eight bars.
     loop_ticks: f32 = 30720.0
+    alive: u32 = 1
     playing: bool = false
     /// The tick being heard.
     head: f32 = 0.0
     /// Commands the realtime thread has not been given yet.
     outbox: Vec<daw.song.Cmd> = []
     edit: Option<Edit> = .None
-    /// Slots of erased notes, to use again. The other notes never change slot.
-    free: Vec<u64> = []
+    /// The notes a drag moves, as they were when it started.
+    group: Vec<Before> = []
+    /// Which slots of the current track are selected; short of the end, none are.
+    sel: Vec<bool> = []
+    /// What was selected before the box being drawn.
+    base: Vec<bool> = []
+    /// Copied notes, starting around tick 0.
+    clip: Vec<daw.song.Note> = []
     /// What the stroke in progress has changed so far, and the finished ones.
     stroke: Vec<Before> = []
-    undo: Vec<Vec<Before>> = []
-    redo: Vec<Vec<Before>> = []
+    strokes: u64 = 1
+    /// `globals` when the last stroke finished.
+    was: Globals = Globals {}
+    undo: Vec<Step> = []
+    redo: Vec<Step> = []
     /// Length of the last note touched, which is what a new one gets.
     last_len: u32 = 960
+    /// A control of the bar or the tracks being dragged, and the one being typed into.
+    knob: Option<Knob> = .None
+    typing: Option<Typing> = .None
+    /// The track whose list of instruments is open, and what is in the list: paths.
+    menu: Option<u64> = .None
+    instruments: Vec<str> = []
+    swap: Option<Swap> = .None
+    /// The pointer.
+    px: f32 = 0.0
+    py: f32 = 0.0
+    /// A word for the user, in the bar.
+    says: str = ""
     cursor: ui.PointerCursor = .Default
     /// Something changed since the song was last saved.
     dirty: bool = false
     /// The user asked to save; the window's loop does it.
     save: bool = false
-    /// Likewise, to open or close the plugin's window.
+    /// Likewise, to open or close the window of the track's plugin.
     editor: bool = false
 }
+
+pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.h - TOP - RACK_H, 1.0) }
+pub fn Roll.is_alive(r: Roll, i: u64) -> bool { r.alive >> i.to_u32() & 1 == 1 }
+fn Roll.globals(r: Roll) -> Globals { Globals { tempo: r.tempo, loop_ticks: r.loop_ticks, alive: r.alive } }
+
+/// The tempo, the loop and the tracks as they are now are where undo stops. For a song just read.
+pub fn Roll.settle(mut r: Roll) { r.was = r.globals() }
 
 /// Moves the playhead. If it was in view it stays in view, turning the page when it leaves.
 pub fn Roll.follow(mut r: Roll, head: f32, w: f32) {
     let was = r.cam.shows(r.head, w)
     r.head = head
     if was && r.grab is .None && r.edit is .None && !r.cam.shows(head, w) { r.cam.x = head }
+}
+
+/// The volume track `i` should be heard at, in thousandths.
+pub fn Roll.level_of(r: Roll, i: u64) -> u32 {
+    if !r.is_alive(i) || r.tracks[i].mute { return 0 }
+    for k in 0..r.tracks.len() {
+        if r.tracks[k].solo && r.is_alive(k) && !r.tracks[i].solo { return 0 }
+    }
+    r.tracks[i].level
+}
+
+/// Everything the realtime thread needs to know of this song, before it starts.
+pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
+    for i in 0..r.tracks.len() {
+        for k in 0..r.tracks[i].notes.len() { s.apply(.Set { track: i.to_u8(), slot: k.to_u32(), note: r.tracks[i].notes[k] }) }
+        s.apply(.Level { track: i.to_u8(), level: r.level_of(i) })
+    }
 }
 
 /// A minor pentatonic, so random notes are bearable.
@@ -98,7 +193,7 @@ pub fn Roll.demo(n: u64) -> Roll {
     for i in 0..n {
         seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
         let start = i * 64 * 3840 / n / 240 * 240
-        r.notes.push(daw.song.Note {
+        r.tracks[0].notes.push(daw.song.Note {
             start: start.to_u32()
             len: ((1 + seed / 65536 % 4) * 240 - 20).to_u32()
             pitch: (36 + seed / 1024 % 5 * 12 + SCALE[seed / 65536 % 5]).to_u8()
@@ -112,44 +207,48 @@ pub fn Roll.demo(n: u64) -> Roll {
 pub fn Roll.beats() -> Roll {
     let r = Roll { cam: Camera { per_tick: 0.15 } }
     for i in 0..32u64 {
-        r.notes.push(daw.song.Note { start: (i * daw.song.PPQ).to_u32(), len: 240, pitch: if i % 4 == 0 { 72 } else { 60 } })
+        r.tracks[0].notes.push(daw.song.Note { start: (i * daw.song.PPQ).to_u32(), len: 240, pitch: if i % 4 == 0 { 72 } else { 60 } })
     }
     r
 }
 
 @derive(Copy)
 pub enum Msg {
-    Pan { dx: f32, dy: f32, h: f32 }
-    ZoomX { at: f32, f: f32 }
-    ZoomY { at: f32, f: f32, h: f32 }
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods }
     Grab { x: f32, y: f32 }
-    Press { x: f32, y: f32, exact: bool }
+    Press { x: f32, y: f32, mods: ui.Mods }
     Erase { x: f32, y: f32 }
-    Point { x: f32, y: f32, h: f32, exact: bool }
+    Point { x: f32, y: f32, mods: ui.Mods }
     Release
+    /// A digit or a point, for the number being typed.
+    Type { ch: u32 }
+    Enter
+    Delete
+    Escape
+    All
+    Copy
+    Cut
+    Paste
+    Again
+    /// The arrows: sixteenths and semitones.
+    Nudge { ticks: i64, pitch: i64 }
+    Turn { by: i64 }
     Undo
     Redo
     Save
     Editor
     PlayStop
     Rewind
-    Close
 }
 
-/// Turns a mouse event over the roll into a message.
+/// Turns a mouse event over the window into a message.
 fn input(e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {
-        .Wheel { dx, dy, .. } => {
-            let f = std.f32.exp(-dy * 0.008)
-            if e.mods.cmd { .Send(.ZoomX { at: e.x, f }) }
-            else if e.mods.opt { .Send(.ZoomY { at: e.y, f, h: e.rect.h }) }
-            else if e.mods.shift { .Send(.Pan { dx: dy * 2.0, dy: 0.0, h: e.rect.h }) }
-            else { .Send(.Pan { dx, dy: dy * 2.0, h: e.rect.h }) }
-        }
+        .Wheel { dx, dy, .. } => .Send(.Wheel { x: e.x, y: e.y, dx, dy, mods: e.mods })
         .Down { button: .Middle, .. } => .Send(.Grab { x: e.x, y: e.y })
-        .Down { button: .Left, .. } => .Send(.Press { x: e.x, y: e.y, exact: e.mods.cmd })
+        .Down { button: .Left, .. } => .Send(.Press { x: e.x, y: e.y, mods: e.mods })
         .Down { button: .Right, .. } => .Send(.Erase { x: e.x, y: e.y })
-        .Move => .Send(.Point { x: e.x, y: e.y, h: e.rect.h, exact: e.mods.cmd })
+        .Move => .Send(.Point { x: e.x, y: e.y, mods: e.mods })
         .Up { .. } => .Send(.Release)
         .Cancel => .Send(.Release)
         _ => .Pass
@@ -162,114 +261,76 @@ pub fn play(mut r: Roll) {
     r.outbox.push(if r.playing { .Play } else { .Stop })
 }
 
+fn Roll.seek(mut r: Roll, tick: f32) {
+    r.head = std.num.clamp(tick, 0.0, r.loop_ticks - 1.0)
+    r.outbox.push(.Seek { tick: r.head.to_u32() })
+}
+
+fn Roll.wheel(mut r: Roll, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
+    if y < BAR_H || y >= r.h - RACK_H {
+        r.spin(x, y, dy, mods.opt)
+        return
+    }
+    let f = std.f32.exp(-dy * 0.008)
+    let h = r.grid_h()
+    if mods.cmd { r.cam.zoom_x(x, f) }
+    else if mods.opt { r.cam.zoom_y(y, f, h) }
+    else if mods.shift { r.cam.pan(dy * 2.0, 0.0, h) }
+    else { r.cam.pan(dx, dy * 2.0, h) }
+}
+
 pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
-        .Pan { dx, dy, h } => r.cam.pan(dx, dy, h)
-        .ZoomX { at, f } => r.cam.zoom_x(at, f)
-        .ZoomY { at, f, h } => r.cam.zoom_y(at, f, h)
-        .Grab { x, y } => r.grab = .Some((x, y))
-        .Press { x, y, exact } => r.press(x, y, exact)
-        .Erase { x, y } => r.erase(x, y)
-        .Point { x, y, h, exact } => {
+        .Wheel { x, y, dx, dy, mods } => r.wheel(x, y, dx, dy, mods)
+        .Grab { x, y } => if y >= TOP && y < r.h - RACK_H { r.grab = .Some((x, y)) }
+        .Press { x, y, mods } => r.down(x, y, mods)
+        .Erase { x, y } => {
+            r.menu = .None
+            if y >= TOP && y < r.h - RACK_H { r.erase(x, y) }
+        }
+        .Point { x, y, mods } => {
+            r.px = x
+            r.py = y
             if r.grab is .Some(p) {
+                let h = r.grid_h()
                 r.cam.pan(p.0 - x, p.1 - y, h)
                 r.grab = .Some((x, y))
-            } else { r.drag(x, y, exact) }
-            r.cursor = r.cursor_at(x, y)
+            } else if r.knob is .Some(_) { r.turn(x, y, mods.opt) }
+            else { r.drag(x, y, mods.opt) }
+            r.cursor = if y >= TOP && y < r.h - RACK_H || r.edit is .Some(_) { r.cursor_at(x, y) } else { .Default }
         }
         .Release => {
             r.grab = .None
+            r.let_go()
             r.finish()
         }
+        .Type { ch } => r.type_in(ch)
+        .Enter => r.commit()
+        .Delete => if r.typing is .Some(_) { r.type_in(8) } else { r.delete_selected() }
+        .Escape => {
+            if r.typing is .Some(_) { r.typing = .None }
+            else if r.menu is .Some(_) { r.menu = .None }
+            else if r.selected() > 0 { r.sel = [] }
+            else { cmds.quit() }
+        }
+        .All => r.select_all()
+        .Copy => r.yank()
+        .Cut => {
+            r.yank()
+            r.delete_selected()
+        }
+        .Paste => r.paste()
+        .Again => r.again()
+        .Nudge { ticks, pitch } => r.nudge(ticks, pitch)
+        .Turn { by } => r.next_track(by)
         .Undo => r.step_back(false)
         .Redo => r.step_back(true)
         .Save => r.save = true
         .Editor => r.editor = true
         .PlayStop => play(mut r)
         .Rewind => {
-            r.outbox.push(.Seek { tick: 0 })
+            r.seek(0.0)
             r.cam.x = 0.0
-            r.head = 0.0
         }
-        .Close => cmds.quit()
     }
-}
-
-fn black(pitch: u8) -> bool {
-    let n = pitch % 12
-    n == 1 || n == 3 || n == 6 || n == 8 || n == 10
-}
-
-fn fill(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: c })
-}
-
-fn paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
-    let c = r.cam
-    for p in 0..128u64 {
-        let pitch = p.to_u8()
-        let y = c.y_of(pitch)
-        if y + c.row < 0.0 || y > h { continue }
-        if black(pitch) { fill(mut v, KEYS_W, y, w - KEYS_W, c.row, ui.Color.from_rgb(0x1b1d22, 1.0)) }
-        if pitch % 12 == 0 { fill(mut v, KEYS_W, y + c.row - 1.0, w - KEYS_W, 1.0, ui.Color.from_rgb(0x343842, 1.0)) }
-    }
-    // Lines disappear before they get closer than 8 points; bars never do.
-    let step = if SNAP * c.per_tick >= 8.0 { SNAP } else if PPQ * c.per_tick >= 8.0 { PPQ } else { BAR }
-    let t = std.f32.floor(c.x / step) * step
-    while c.x_of(t) < w {
-        let x = c.x_of(t)
-        let bar = std.f32.floor(t / BAR) * BAR == t
-        let beat = std.f32.floor(t / PPQ) * PPQ == t
-        if x >= KEYS_W { fill(mut v, x, 0.0, 1.0, h, ui.Color.from_rgb(if bar { 0x4a505e } else if beat { 0x30343d } else { 0x26282f }, 1.0)) }
-        t += step
-    }
-    let ink = ui.Color.from_rgb(0x7fd6a4, 1.0)
-    let dim = ui.Color.from_rgb(0x3c7a5c, 1.0)
-    let edge = ui.Color.from_rgb(0x15211b, 1.0)
-    let lit = ui.Color.from_rgb(0xf4fff8, 1.0)
-    let radius = std.num.min(c.row * 0.2, 3.0)
-    for i in 0..r.notes.len() {
-        let n = r.notes[i]
-        if n.len == 0 { continue }
-        let x = c.x_of(n.start.to_f32())
-        let nw = std.num.max(n.len.to_f32() * c.per_tick, 2.0)
-        let y = c.y_of(n.pitch)
-        if x + nw < KEYS_W || x > w || y + c.row < 0.0 || y > h { continue }
-        let _ = v.paint_rect(ui.PaintRect {
-            at: ui.Rect.new(x, y, nw, c.row - 1.0)
-            fill: if r.playing && r.head >= n.start.to_f32() && r.head < (n.start + n.len).to_f32() { lit } else { ui.Color.mix_srgb(dim, ink, n.vel.to_f32() / 127.0) }
-            radius, border_w: 1.0, border_color: edge
-        })
-    }
-    let end = std.num.max(c.x_of(r.loop_ticks), KEYS_W)
-    if end < w { fill(mut v, end, 0.0, w - end, h, ui.Color.from_rgb(0x0c0d10, 0.55)) }
-    let head = c.x_of(r.head)
-    if head >= KEYS_W - 1.0 && head < w { fill(mut v, head - 1.0, 0.0, 2.0, h, ui.Color.from_rgb(0xffb454, 1.0)) }
-    // The keyboard goes last so notes slide under it.
-    fill(mut v, 0.0, 0.0, KEYS_W, h, ui.Color.from_rgb(0xd9dbe0, 1.0))
-    for p in 0..128u64 {
-        let pitch = p.to_u8()
-        let y = c.y_of(pitch)
-        if y + c.row < 0.0 || y > h { continue }
-        if black(pitch) { fill(mut v, 0.0, y, KEYS_W * 0.62, c.row, ui.Color.from_rgb(0x1b1d22, 1.0)) }
-        else if pitch % 12 == 0 || pitch % 12 == 5 { fill(mut v, 0.0, y + c.row - 1.0, KEYS_W, 1.0, ui.Color.from_rgb(0x8d919b, 1.0)) }
-    }
-}
-
-pub fn draw(r: Roll, mut v: ui.View<Msg>) {
-    // Not `v.vp()`: that one does not repaint when the window changes size.
-    let size = ui.Size { w: v.width(), h: v.height() }
-    let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x212329, 1.0)), clip_children: true })
-    v.stack("roll", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: bg }) { mut v => paint(r, mut v, size.w, size.h) }
-    v.on_input() { move e => input(e) }
-    v.key(ui.KeyIn.Escape, ui.Mods {}, .Close)
-    v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods {}, .Editor)
-    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .Save)
-    v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
-    // With Shift, Wayland sends the capital.
-    v.key(ui.KeyIn.Char { ch: 'Z' }, ui.Mods { cmd: true, shift: true }, .Redo)
-    v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
-    v.key(ui.KeyIn.Char { ch: 'y' }, ui.Mods { cmd: true }, .Redo)
-    v.key(ui.KeyIn.Space, ui.Mods {}, .PlayStop)
-    v.key(ui.KeyIn.Home, ui.Mods {}, .Rewind)
 }

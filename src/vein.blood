@@ -1,16 +1,22 @@
-/// `.vein` files. Plain text: a version line, the tempo, the loop and one line per note, in ticks:
+/// `.vein` files. Plain text: a version line, the tempo, the loop and the tracks, in ticks:
 ///
-///     vein 1
+///     vein 2
 ///     bpm 120
 ///     loop 30720
+///     track NAME
+///     level 1000
+///     mute
+///     solo
 ///     plugin /PATH/TO/NAME.vst3
 ///     state BASE64
 ///     note START LEN PITCH VEL
 ///
-/// `plugin` and `state`, what it needs to sound the same, are only there if it plays on one.
+/// What follows a `track` line, up to the next one, is of that track. `level` is its volume in
+/// thousandths. `mute` and `solo` are only there if it has them, and `plugin` and `state`, what
+/// that needs to sound the same, if it plays on one. Version 1 had one track and no `track` line.
 namespace daw.vein
 
-const VERSION: u64 = 1
+const VERSION: u64 = 2
 /// No note ends after this tick, more than a day at 120 bpm. It keeps every sum in 32 bits.
 const MAX_TICK: u32 = 1_000_000_000
 
@@ -18,20 +24,26 @@ const MAX_TICK: u32 = 1_000_000_000
 @derive(Eq, Show)
 pub struct Bad { line: u64, why: str }
 
-/// The plugin a song plays on, as its file says it. `state` is in base64.
+/// The plugin a track plays on, as its file says it. `state` is in base64.
 @derive(Eq)
 pub struct Sound { path: str = "", state: str = "" }
 
-/// What is in a file.
-pub struct Song { roll: daw.roll.Roll, sound: Sound }
-
-pub fn write(r: daw.roll.Roll, sound: Sound) -> str {
-    let lines: Vec<str> = ["vein $VERSION", "bpm ${daw.song.BPM}", "loop ${r.loop_ticks.to_u32()}"]
-    if !sound.path.is_empty() { lines.push("plugin ${sound.path}") }
-    if !sound.path.is_empty() && !sound.state.is_empty() { lines.push("state ${sound.state}") }
-    for n in r.notes {
-        // Erased notes leave empty slots behind.
-        if n.len > 0 { lines.push("note ${n.start} ${n.len} ${n.pitch} ${n.vel}") }
+pub fn write(r: daw.roll.Roll) -> str {
+    let lines: Vec<str> = ["vein $VERSION", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) { continue }
+        lines.push("track ${r.tracks[i].name}")
+        lines.push("level ${r.tracks[i].level}")
+        if r.tracks[i].mute { lines.push("mute") }
+        if r.tracks[i].solo { lines.push("solo") }
+        if !r.tracks[i].sound.path.is_empty() {
+            lines.push("plugin ${r.tracks[i].sound.path}")
+            if !r.tracks[i].sound.state.is_empty() { lines.push("state ${r.tracks[i].sound.state}") }
+        }
+        for n in r.tracks[i].notes {
+            // Erased notes leave empty slots behind.
+            if n.len > 0 { lines.push("note ${n.start} ${n.len} ${n.pitch} ${n.vel}") }
+        }
     }
     lines.push("")
     std.text.join(lines, "\n")
@@ -44,9 +56,11 @@ priv fn number(s: str, low: u32, high: u32, line: u64) -> u32 fails { Bad } {
     n
 }
 
-pub fn read(text: str) -> Song fails { Bad } {
-    let sound = Sound {}
+pub fn read(text: str) -> daw.roll.Roll fails { Bad } {
     let r = daw.roll.Roll {}
+    // The track being read, and whether the file named it.
+    let t: u64 = 0
+    let named = false
     let line: u64 = 0
     let headed = false
     for raw in std.text.lines(text) {
@@ -59,38 +73,47 @@ pub fn read(text: str) -> Song fails { Bad } {
             if number(w[1], 1, 1_000_000, line)?.to_u64() > VERSION { fail Bad { line, why: "a newer drawblood wrote this file" } }
             headed = true
         } else if w[0] == "bpm" && w.len() == 2 {
-            if number(w[1], 1, 1000, line)?.to_u64() != daw.song.BPM { fail Bad { line, why: "only ${daw.song.BPM} bpm works for now" } }
+            let bpm = try { std.num.parse_f64(w[1])? } catch { _ => fail Bad { line, why: "\"${w[1]}\" is not a number" } }
+            // Written this way it also refuses what is not a number at all.
+            if !(bpm >= 20.0 && bpm <= 999.0) { fail Bad { line, why: "the tempo must be between 20 and 999" } }
+            r.tempo = std.f64.floor(bpm * 100.0 + 0.5).to_u32()
         } else if w[0] == "loop" && w.len() == 2 {
             r.loop_ticks = number(w[1], 240, 10_000_000, line)?.to_f32()
-        } else if w[0] == "plugin" && w.len() >= 2 {
+        } else if w[0] == "track" {
+            if named {
+                if r.tracks.len() == daw.song.MAX_TRACKS { fail Bad { line, why: "more than ${daw.song.MAX_TRACKS} tracks" } }
+                r.tracks.push(daw.roll.Track { name: "" })
+                t += 1
+                r.alive = r.alive | 1u32 << t.to_u32()
+            }
+            named = true
+            r.tracks[t].name = if l.len() > 6 { l[6..l.len()].clone() } else { "Track ${t + 1}" }
+        } else if w[0] == "level" && w.len() == 2 {
+            r.tracks[t].level = number(w[1], 0, daw.roll.LOUDEST.to_u32(), line)?
+        } else if w[0] == "mute" && w.len() == 1 { r.tracks[t].mute = true }
+        else if w[0] == "solo" && w.len() == 1 { r.tracks[t].solo = true }
+        else if w[0] == "plugin" && w.len() >= 2 {
             // The rest of the line: folders have spaces.
-            sound.path = l[7..l.len()].clone()
+            r.tracks[t].sound.path = l[7..l.len()].clone()
         } else if w[0] == "state" && w.len() == 2 {
             let _ = try { bytes_of(w[1])? } catch { _ => fail Bad { line, why: "the plugin's state is damaged" } }
-            sound.state = w[1].clone()
+            r.tracks[t].sound.state = w[1].clone()
         } else if w[0] == "note" && w.len() == 5 {
-            if r.notes.len() == daw.song.MAX_NOTES { fail Bad { line, why: "more than ${daw.song.MAX_NOTES} notes" } }
+            if r.tracks[t].notes.len() == daw.song.MAX_NOTES { fail Bad { line, why: "more than ${daw.song.MAX_NOTES} notes in a track" } }
             let start = number(w[1], 0, MAX_TICK, line)?
-            r.notes.push(daw.song.Note {
+            r.tracks[t].notes.push(daw.song.Note {
                 start, len: number(w[2], 1, MAX_TICK - start + 1, line)?
                 pitch: number(w[3], 0, 127, line)?.to_u8(), vel: number(w[4], 1, 127, line)?.to_u8()
             })
         } else { fail Bad { line, why: "\"$l\" is not understood" } }
     }
     if !headed { fail Bad { line: 1, why: "the file is empty" } }
-    Song { roll: move r, sound: move sound }
+    r.settle()
+    r
 }
 
 pub fn bytes_of(state: str) -> Vec<u8> fails { std.Malformed } {
     std.enc.base64_decode_vec(std.bytes.of_str(state), .Standard)?
-}
-
-/// Takes the plugin's state of now, and says whether it really changed. If not, the saved one stays.
-pub fn Doc.hear(mut d: Doc, state: str) -> bool {
-    if state.is_empty() || state == d.heard { return false }
-    d.heard = state.clone()
-    d.sound.state = state.clone()
-    true
 }
 
 pub fn text_of(state: [u8]) -> str { std.enc.base64_str(state, .Standard) }
@@ -99,11 +122,6 @@ pub fn text_of(state: [u8]) -> str { std.enc.base64_str(state, .Standard) }
 pub struct Doc {
     path: str = ""
     failed: bool = false
-    /// The plugin, as it was when last saved or opened.
-    sound: Sound = Sound {}
-    /// The state the plugin gave last. It may differ from the saved one with nothing changed:
-    /// Vital writes its noise sample a little shifted each time it is restored.
-    heard: str = ""
     /// The recovered copy this session started from. Saving makes it redundant and removes it.
     from: str = ""
 }
@@ -146,7 +164,7 @@ pub fn Doc.save(mut d: Doc, mut r: daw.roll.Roll) needs { std.sys.Fs } fails { s
         }
         d.path = name
     }
-    std.sys.Fs.write_durable(d.path, std.bytes.of_str(write(r, d.sound)), .Stable)?
+    std.sys.Fs.write_durable(d.path, std.bytes.of_str(write(r)), .Stable)?
     d.failed = false
     r.dirty = false
     if !d.from.is_empty() {
@@ -169,7 +187,7 @@ pub fn Doc.rescue(d: Doc, r: daw.roll.Roll) -> str needs { std.sys.Fs } fails { 
         while std.sys.Fs.exists("$stem-$n.vein")? || std.sys.Fs.exists("$stem-$n.vein$RECOVERED")? { n += 1 }
         to = "$stem-$n.vein$RECOVERED"
     }
-    std.sys.Fs.write_durable(to, std.bytes.of_str(write(r, d.sound)), .Stable)?
+    std.sys.Fs.write_durable(to, std.bytes.of_str(write(r)), .Stable)?
     to
 }
 

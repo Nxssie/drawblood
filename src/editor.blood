@@ -1,10 +1,10 @@
 /// The plugin's own window. Plugins on Linux draw inside an X11 window that the host makes, and
 /// have no thread of their own to notice events: they ask the host, through `IRunLoop`, to call
-/// them when a file has something to read or a timer is due. `Editor.pump` does that, between
-/// frames of our own window.
+/// them when a file has something to read or a timer is due. `serve` does that, from the one
+/// thread where `daw.host` keeps every plugin.
 namespace daw.editor
 
-pub extern service X {
+pub shareable extern service X {
     fn threads() -> i32 = "XInitThreads"
     fn open(name: u64) -> u64 = "XOpenDisplay"
     fn close(d: u64) -> i32 = "XCloseDisplay"
@@ -56,7 +56,7 @@ const POLLFDS: u64 = 640
 const FILES: u64 = 1024
 const TIMERS: u64 = 2048
 /// Entries in each list: a handler and its file, or a handler, its period and when it is due.
-const MOST: u64 = 32
+pub const MOST: u64 = 32
 
 const CONFIGURE_NOTIFY: i32 = 22
 const CLIENT_MESSAGE: i32 = 33
@@ -137,11 +137,7 @@ fn on_frame_resize(this: u64, _view: u64, rect: u64) -> i32 {
 
 /// An open plugin window.
 @derive(Copy)
-pub struct Editor {
-    display: u64, window: u64, view: u64, mem: u64, w: i32, h: i32
-    /// The last `pump` ran out of time with events still waiting.
-    behind: bool = false
-}
+pub struct Editor { display: u64, window: u64, view: u64, mem: u64, w: i32, h: i32 }
 
 /// Opens the plugin's window, or nothing if it has none or there is no X11 to show it on.
 pub fn Editor.open(p: daw.vst3.Plugin) -> Option<Editor> needs { X, daw.vst3.Sys, std.Unsafe } {
@@ -181,10 +177,8 @@ pub fn Editor.open(p: daw.vst3.Plugin) -> Option<Editor> needs { X, daw.vst3.Sys
     .Some(e)
 }
 
-/// Runs what is due and keeps answering the plugin for `rest` nanoseconds. A single click takes
-/// several trips between the plugin's threads and this one, so being here when each arrives is
-/// what makes its window feel quick. Returns `false` once the user closes the window.
-pub fn Editor.pump(mut e: Editor, rest: u64) -> bool needs { X, daw.vst3.Sys, std.Unsafe } {
+/// Attends to the window itself. Returns `false` once the user closes it.
+pub fn Editor.pump(mut e: Editor) -> bool needs { X, daw.vst3.Sys, std.Unsafe } {
     let mem = e.mem
     let open = true
     let (w, h) = (e.w, e.h)
@@ -215,48 +209,53 @@ pub fn Editor.pump(mut e: Editor, rest: u64) -> bool needs { X, daw.vst3.Sys, st
         e.w = w
         e.h = h
     }
-    let start = std.perf.now_ns()
-    // Work already waiting gets 2 ms even with no time to rest.
-    let until = start + std.num.max(rest, 2_000_000)
-    e.behind = false
-    loop {
-        e.timers()
-        let now = std.perf.now_ns()
-        let left = if now < start + rest { (start + rest - now) / 1_000_000 } else { 0 }
-        // Checked again each time: a handler may add or remove others, or itself.
-        for i in 0..MOST {
-            let used = word(mem + FILES + i * 16) != 0
-            put_int(mem + POLLFDS + i * 8, if used { word(mem + FILES + i * 16 + 8).to_i32() } else { -1 })
-            put_int(mem + POLLFDS + i * 8 + 4, 1)
-        }
-        if X.poll(mem + POLLFDS, MOST, std.num.min(left, 1).to_i32()) > 0 {
-            for i in 0..MOST {
-                let fd = int(mem + POLLFDS + i * 8)
-                let got = int(mem + POLLFDS + i * 8 + 4) >> 16
-                let handler = word(mem + FILES + i * 16)
-                if fd < 0 || got == 0 || handler == 0 || word(mem + FILES + i * 16 + 8).to_i32() != fd { continue }
-                daw.vst3.Sys.fire_fd(daw.vst3.slot(handler, FIRE), handler, fd)
-            }
-            if std.perf.now_ns() >= until {
-                e.behind = true
-                break
-            }
-        } else if left == 0 { break }
-    }
     true
 }
 
-/// Runs the timers that are due.
-fn Editor.timers(e: Editor) needs { daw.vst3.Sys, std.Unsafe } {
-    let mem = e.mem
+/// Calls the plugin's handlers for what is due or has something to read, without waiting. `ui` is
+/// the plugin's block for this module. Returns whether there was anything.
+pub fn serve(ui: u64) -> bool needs { X, daw.vst3.Sys, std.Unsafe } {
+    let any = false
     for i in 0..MOST {
-        let at = mem + TIMERS + i * 24
+        let at = ui + TIMERS + i * 24
+        // Read again each time: a handler may add or remove others, or itself.
         let handler = word(at)
         let now = std.perf.now_ns()
         if handler == 0 || now < word(at + 16) { continue }
         put(at + 16, now + word(at + 8))
         daw.vst3.Sys.fire(daw.vst3.slot(handler, FIRE), handler)
     }
+    if files(ui, ui + POLLFDS) == 0 || X.poll(ui + POLLFDS, MOST, 0) <= 0 { return false }
+    for i in 0..MOST {
+        let fd = int(ui + POLLFDS + i * 8)
+        let got = int(ui + POLLFDS + i * 8 + 4) >> 16
+        let handler = word(ui + FILES + i * 16)
+        if fd < 0 || got == 0 || handler == 0 || word(ui + FILES + i * 16 + 8).to_i32() != fd { continue }
+        daw.vst3.Sys.fire_fd(daw.vst3.slot(handler, FIRE), handler, fd)
+        any = true
+    }
+    any
+}
+
+/// Writes at `to` the `MOST` entries `poll` needs to watch the plugin's files, and says how many are real.
+pub fn files(ui: u64, to: u64) -> u64 needs { std.Unsafe } {
+    let n: u64 = 0
+    for i in 0..MOST {
+        let used = word(ui + FILES + i * 16) != 0
+        put_int(to + i * 8, if used { word(ui + FILES + i * 16 + 8).to_i32() } else { -1 })
+        put_int(to + i * 8 + 4, 1)
+        if used { n += 1 }
+    }
+    n
+}
+
+/// When the plugin's next timer is due, or `late` if that is sooner.
+pub fn due(ui: u64, late: u64) -> u64 needs { std.Unsafe } {
+    let t = late
+    for i in 0..MOST {
+        if word(ui + TIMERS + i * 24) != 0 { t = std.num.min(t, word(ui + TIMERS + i * 24 + 16)) }
+    }
+    t
 }
 
 fn Editor.rect(e: Editor, w: i32, h: i32) needs { std.Unsafe } {

@@ -7,10 +7,6 @@ pub struct Bench {
     secs: u64
     every: Vec<u64>
     cpu: Vec<u64>
-    /// Time spent in the plugin's window, and between one visit and the next.
-    pump: Vec<u64> = []
-    gap: Vec<u64> = []
-    behind: u64 = 0
     frame: u64 = 0
     /// The note the fake mouse is busy with, and how many it has finished with.
     slot: u64 = 0
@@ -22,30 +18,30 @@ pub fn Bench.new(secs: u64) -> Bench {
 }
 
 /// Moves the camera as a restless user would, with every note in view for most of the time.
-fn shake(mut r: daw.roll.Roll, t: f32, w: f32, h: f32) {
+fn shake(mut r: daw.roll.Roll, t: f32, w: f32) {
     let all = (w - daw.roll.KEYS_W) / (64.0 * daw.roll.BAR)
     r.cam.per_tick = all * (1.0 + 0.04 * std.f32.sin(t * 3.0))
-    r.cam.row = h / 60.0 * (1.0 + 0.04 * std.f32.sin(t * 2.0))
+    r.cam.row = r.grid_h() / 60.0 * (1.0 + 0.04 * std.f32.sin(t * 2.0))
     r.cam.x = 0.0
     r.cam.y = 38.0 + 2.0 * std.f32.sin(t * 5.0)
 }
 
 /// Edits like a very fast user, through the same code as the mouse: once every 40 frames it
 /// draws a note inside the loop and drags it, stretches it and erases it.
-fn edit(mut r: daw.roll.Roll, mut m: Bench, h: f32) {
+fn edit(mut r: daw.roll.Roll, mut m: Bench) {
     let step = m.frame % 40
     let n = m.frame / 40
     m.frame += 1
     let x = daw.roll.KEYS_W + 2.0 + (n * 37 % 120).to_f32()
-    let y = h * (0.2 + (n * 13 % 50).to_f32() / 100.0)
+    let y = daw.roll.TOP + r.grid_h() * (0.2 + (n * 13 % 50).to_f32() / 100.0)
     let t = step.to_f32()
     if step == 0 {
         r.press(x, y, false)
         if r.edit is .Some(e) { m.slot = e.slot }
     } else if step < 20 { r.drag(x + t, y + t * 2.0, false) }
     else if step == 20 || step == 38 { r.finish() }
-    else if m.slot < r.notes.len() {
-        let note = r.notes[m.slot]
+    else if m.slot < r.tracks[0].notes.len() {
+        let note = r.tracks[0].notes[m.slot]
         let right = r.cam.x_of((note.start + note.len).to_f32())
         let mid = r.cam.y_of(note.pitch) + r.cam.row * 0.5
         if step == 21 { r.press(right - 0.1, mid, false) }
@@ -73,7 +69,7 @@ fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32) {
 
 /// Runs the window until it closes, or for `m.secs` seconds when measuring. Returns 2 if it
 /// could not open.
-pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sync.Shared<daw.song.Link>, plugin: Option<daw.vst3.Plugin>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, daw.editor.X, daw.vst3.Sys, std.Unsafe } {
+pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, asks: std.sync.Channel<daw.host.Ask>, told: std.sync.Channel<daw.host.Told>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     let title = d.title(r.dirty)
     let sh = ui.Window.open(1280.0, 800.0, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
@@ -84,24 +80,26 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
     let first = std.perf.now_ns()
     let last: u64 = 0
     let cursor: ui.PointerCursor = .Default
-    let editor: Option<daw.editor.Editor> = .None
-    let edits: u64 = 0
-    let pumped: u64 = 0
-    if plugin is .Some(p) {
-        editor = daw.editor.Editor.open(p)
-        edits = p.edits()
-    }
+    let says = ""
+    k.start(r, asks)
     loop {
         let start = std.perf.now_ns()
         let live = m.secs > 0
+        r.w = scene.slab.v.vw
+        r.h = scene.slab.v.vh
         if live {
-            shake(mut r, ((start - first).to_f64() / 1.0e9).to_f32(), scene.slab.v.vw, scene.slab.v.vh)
-            edit(mut r, mut m, scene.slab.v.vh)
+            shake(mut r, ((start - first).to_f64() / 1.0e9).to_f32(), r.w)
+            edit(mut r, mut m)
+        }
+        if k.step(mut r, link, asks, told) {
+            try { d.save(mut r)? } catch { e => std.sys.Stdio.eprintln("could not save ${d.path}: ${e}") }
         }
         sync(mut r, link, scene.slab.v.vw)
-        if live || r.playing { scene.invalidate() }
+        if live || r.playing || r.says != says { scene.invalidate() }
+        if r.says != says { says = r.says.clone() }
         // The window may have grown since the last frame.
-        r.cam.fit(scene.slab.v.vh)
+        let h = r.grid_h()
+        r.cam.fit(h)
         let kind = scene.step_host_with(r, mut sh, daw.roll.draw)
         let built = std.perf.now_ns()
         let shown = 0u64
@@ -119,50 +117,13 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
             if now - first > (m.secs + 1) * 1_000_000_000 { break }
         }
         // With the window hidden nothing is shown and `present` may not wait, so this does.
-        let wait: u64 = if live || r.playing { if shown > 0 { 0 } else { 8 } } else if scene.wants_frame_now() { 0 } else { 100 }
-        // The plugin's window lives on our loop too.
-        if editor is .Some(e) {
-            let own = e
-            let from = std.perf.now_ns()
-            // While drawing there is time to spare before the next frame; otherwise this is where
-            // the loop waits, briefly, as our own window cannot wake it from here.
-            let alive = own.pump(if shown > 0 { 3_000_000 } else { 4_000_000 })
-            if live {
-                let now = std.perf.now_ns()
-                m.pump.push(now - from)
-                if pumped != 0 { m.gap.push(from - pumped) }
-                pumped = now
-                if own.behind { m.behind += 1 }
-            }
-            if alive { editor = .Some(own) } else {
-                own.close()
-                editor = .None
-            }
-            wait = 0
-        }
+        let wait: u64 = if live || r.playing { if shown > 0 { 0 } else { 8 } } else if scene.wants_frame_now() { 0 } else { 30 }
         let open = sh.poll_inputs_with(wait, mut ev, mut scene, mut r, ui.OutlineText {}, daw.roll.draw) { mut r, move msg, move cmds =>
             daw.roll.update(mut r, msg, mut cmds)
             move cmds
         }
-        if r.save {
-            r.save = false
-            if plugin is .Some(p) {
-                let _ = d.hear(daw.vein.text_of(p.state()))
-                edits = p.edits()
-            }
-            try { d.save(mut r)? } catch { e => std.sys.Stdio.eprintln("could not save ${d.path}: ${e}") }
-        }
-        if r.editor {
-            r.editor = false
-            if editor is .Some(e) {
-                e.close()
-                editor = .None
-            } else if plugin is .Some(p) { editor = daw.editor.Editor.open(p) }
-        }
         if !open || scene.quit { break }
-        let touched = false
-        if plugin is .Some(p) { touched = p.edits() != edits }
-        let now_title = d.title(r.dirty || touched)
+        let now_title = d.title(r.dirty || k.touched())
         if now_title != title {
             title = now_title
             let _ = sh.set_title(title)
@@ -172,7 +133,6 @@ pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut d: daw.vein.Doc, link: std.sy
             let _ = sh.set_cursor(cursor)
         }
     }
-    if editor is .Some(e) { e.close() }
     0
 }
 
@@ -187,10 +147,7 @@ pub fn Bench.report(mut b: Bench, notes: u64) -> str {
     b.every.sort()
     b.cpu.sort()
     let mid = b.every[n / 2]
-    b.pump.sort()
-    b.gap.sort()
-    let plugin = if b.gap.is_empty() { "" } else { " | plugin_us p50=${us(b.pump, 500)} p99=${us(b.pump, 990)} max=${us(b.pump, 1000)} gap_us p50=${us(b.gap, 500)} p99=${us(b.gap, 990)} max=${us(b.gap, 1000)} behind=${b.behind}/${b.pump.len()}" }
     let slow: u64 = 0
     for x in b.every { if x * 2 > mid * 3 { slow += 1 } }
-    "notes=$notes edits=${b.edits} frames=$n fps=${n * 1_000_000_000 / total} interval_us p50=${us(b.every, 500)} p99=${us(b.every, 990)} p99.9=${us(b.every, 999)} max=${us(b.every, 1000)} dropped=$slow | build_us p50=${us(b.cpu, 500)} p99=${us(b.cpu, 990)} max=${us(b.cpu, 1000)}$plugin\n"
+    "notes=$notes edits=${b.edits} frames=$n fps=${n * 1_000_000_000 / total} interval_us p50=${us(b.every, 500)} p99=${us(b.every, 990)} p99.9=${us(b.every, 999)} max=${us(b.every, 1000)} dropped=$slow | build_us p50=${us(b.cpu, 500)} p99=${us(b.cpu, 990)} max=${us(b.cpu, 1000)}\n"
 }

@@ -1,37 +1,45 @@
 /// `drawblood SONG` opens SONG.vein, or starts it if there is no such file. `drawblood` alone opens
 /// 2,000 example notes, `drawblood empty` none and `drawblood sync` one per beat.
-/// Any of them plays on a VST3 instrument with `--vst PATH`; `drawblood vst PATH` only tries it out.
+/// The first track plays on a VST3 instrument with `--vst PATH`; `drawblood vst PATH` only tries it out.
 /// `drawblood probe` measures the audio output alone, and `drawblood bench SECONDS NOTES [SINK [GAIN]]`
 /// the drawing, playing on SINK too if there is one.
 namespace daw
 
 priv const QUANTUM: u32 = 128
 
-priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, gain: f32, plugin: Option<daw.vst3.Plugin>) -> u8 needs { std.sys.Stdio, std.sys.Fs, ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X, std.Unsafe } fails { std.sys.IoError } {
-    let notes = r.notes.len()
+priv fn app(move r: daw.roll.Roll, move d: daw.vein.Doc, secs: u64, sink: str, gain: f32, asks: std.sync.Channel<daw.host.Ask>, told: std.sync.Channel<daw.host.Told>) -> u8 needs { std.sys.Stdio, std.sys.Fs, ui.WindowHost, daw.pw.Client, std.Unsafe } fails { std.sys.IoError } {
+    let notes = r.tracks[0].notes.len()
     let b = daw.win.Bench.new(secs)
-    let song = daw.song.Song.new(r.notes, r.loop_ticks.to_u64())
-    let voice = daw.out.Voice.playing(.Song, gain, song)
-    voice.synth.hosted = plugin is .Some(_)
-    voice.plugin = plugin
-    let out = try { daw.out.Output.open(move voice, QUANTUM, sink)? } catch {
+    let k = daw.host.Desk.new()
+    let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
+    r.give(mut song)
+    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), QUANTUM, sink)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not open the audio output: ${e}")
             return 1
         }
     }
+    // Before the plugins: until this returns the realtime thread may be using them.
     defer out.close()
     if secs > 0 && !sink.is_empty() { daw.roll.play(mut r) }
-    let code = daw.win.run(mut r, mut b, mut d, out.link, plugin)
+    let code = daw.win.run(mut r, mut b, mut d, mut k, out.link, asks, told)
     if secs > 0 {
         std.sys.Stdio.write_out(b.report(notes))?
         let line = out.stats.with() { s => daw.probe.report(s, secs) }
         std.sys.Stdio.write_out(line)?
         return code
     }
-    if plugin is .Some(p) {
-        // Asking it beats counting changes: a knob moved and put back is no change.
-        if d.hear(daw.vein.text_of(p.state())) { r.dirty = true }
+    // Asking them beats counting changes: a knob moved and put back is no change.
+    k.ask_states(asks)
+    while k.waiting > 0 {
+        let next = told.recv_timeout(10_000_000_000)
+        match move next {
+            .Ok(t) => k.hear(mut r, move t)
+            .Err(_) => {
+                std.sys.Stdio.eprintln("a plugin did not say how it sounds; its last known sound is kept")
+                break
+            }
+        }
     }
     if r.dirty {
         let to = d.rescue(r)?
@@ -87,9 +95,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
                 }
             }
             // The song itself does not have these changes yet.
-            song.roll.dirty = !d.from.is_empty()
-            d.sound = song.sound.clone()
-            move song.roll
+            song.dirty = !d.from.is_empty()
+            move song
         } else {
             // Better to know now than when saving.
             let dir = daw.vein.folder(d.path)
@@ -100,38 +107,42 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
             daw.roll.Roll {}
         }
     } else { daw.roll.Roll.demo(2000) }
-    provide { std.Unsafe } {
+    r.instruments = daw.host.installed()
+    if !vst.is_empty() {
+        if !std.sys.Fs.exists(daw.vst3.library(vst))? {
+            std.sys.Stdio.eprintln("there is no plugin in $vst")
+            return 1
+        }
+        // The song may be opened from another folder.
+        let path = try { std.sys.Fs.resolve(vst)? } catch { std.sys.IoError { .. } => vst.clone() }
+        if path != r.tracks[0].sound.path {
+            r.dirty = r.dirty || r.tracks[0].notes.len() > 0 && !d.path.is_empty()
+            r.tracks[0].sound = daw.vein.Sound { path }
+        }
+    }
+    for i in 0..r.tracks.len() {
+        let path = r.tracks[i].sound.path.clone()
+        if !path.is_empty() && !r.instruments.contains(path) { r.instruments.push(path) }
+    }
+    let asks = std.sync.Channel.unbounded<daw.host.Ask>()
+    let told = std.sync.Channel.unbounded<daw.host.Told>()
+    defer std.sync.Channel.release(move asks)
+    defer std.sync.Channel.release(move told)
+    provide { std.tasks.PoolTasks, std.Unsafe } {
         provide { ui.WindowHost, daw.pw.Client, daw.vst3.Sys, daw.editor.X } {
-            if !vst.is_empty() {
-                // The song may be opened from another folder.
-                let path = try { std.sys.Fs.resolve(vst)? } catch { std.sys.IoError { .. } => vst.clone() }
-                if path != d.sound.path {
-                    r.dirty = r.dirty || r.notes.len() > 0 && !d.path.is_empty()
-                    d.sound = daw.vein.Sound { path }
-                }
-            }
-            let plugin: Option<daw.vst3.Plugin> = .None
-            if !d.sound.path.is_empty() {
-                plugin = try { .Some(daw.vst3.Plugin.load(d.sound.path)?) } catch {
+            scope {
+                let plugins = fork { daw.host.run(asks, told) }
+                // Whatever happens to the window, the plugins' thread has to hear that it is over.
+                let code = try { app(move r, move d, secs, sink, gain, asks, told)? } catch {
                     e => {
-                        std.sys.Stdio.eprintln("could not load ${d.sound.path}: ${e}")
-                        // Playing on our synth loses nothing: the song keeps its plugin and its sound.
-                        if !vst.is_empty() { return 1 }
-                        .None
+                        std.sys.Stdio.eprintln("${e}")
+                        1u8
                     }
                 }
+                let _ = asks.send(.Quit)
+                plugins.join_ok()
+                code
             }
-            if plugin is .Some(p) {
-                if !d.sound.state.is_empty() && !p.restore(daw.vein.bytes_of(d.sound.state)?) {
-                    std.sys.Stdio.eprintln("the plugin did not take back its sound")
-                }
-                d.heard = daw.vein.text_of(p.state())
-                if d.sound.state.is_empty() { d.sound.state = d.heard.clone() }
-            }
-            let code = app(move r, move d, secs, sink, gain, plugin)?
-            // The realtime thread is gone by now.
-            if plugin is .Some(p) { p.close() }
-            code
         }
     }
 }
