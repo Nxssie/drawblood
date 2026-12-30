@@ -390,6 +390,12 @@ priv struct Tone {
     sustain: f32 = 0.0
     release: f32 = 1.0
     glide: f32 = 1.0
+    /// How much each detuned copy wanders, as a share of its pitch.
+    wander: f32 = 0.0
+    /// What each of them wanders by now.
+    drift: [f32; 6] = [1.0f32; 6]
+    /// How far the pulse's width is from where its control put it.
+    pwm: f32 = 0.0
 }
 
 priv const SPREAD: [f32; 6] = [-1.0, 0.94, -0.59, 0.63, -0.27, 0.24]
@@ -447,6 +453,7 @@ priv fn Tone.of(x: [f32; 24], goal: [f32; 24]) -> Tone {
     t.sustain = x[SUSTAIN]
     t.release = share(fall_ms(x[RELEASE]), 4.60517)
     t.glide = if goal[GLIDE] == 0.0 { 1.0 } else { share(glide_ms(x[GLIDE]), 4.60517) }
+    t.wander = 0.004 * u
     t
 }
 
@@ -493,7 +500,8 @@ priv fn Group.tick(mut g: Group, t: Tone, lfo: f32) -> bool {
     let octave = fma(g.pitch - all(69.0), all(0.083333336), all(lfo * t.vibrato))
     g.dt = std.simd.f32x8.min(exp2(octave) * all(440.0 / RATE), all(0.2))
 
-    let open = all(t.cutoff + lfo * t.sweep) + (g.pitch - all(60.0)) * all(t.track * 0.083333336) + g.env * g.push * all(t.env)
+    // A lighter note is darker too, even with no envelope on the filter.
+    let open = all(t.cutoff + lfo * t.sweep) + (g.push - all(1.0)) * all(2.5) + (g.pitch - all(60.0)) * all(t.track * 0.083333336) + g.env * g.push * all(t.env)
     // From 16 Hz to 20 kHz. This is tan(pi f / RATE).
     let w = exp2(std.simd.f32x8.clamp(open, -5.966, 4.3219)) * all(1000.0 * 3.1415927 / RATE)
     let z = w * w
@@ -534,7 +542,7 @@ priv fn Group.render(mut g: Group, t: Tone, start: [f32; 16], step: [f32; 16], n
     let dt2 = std.simd.f32x8.min(dt1 * all(t.ratio2), all(0.2))
     let inv2 = all(1.0) / dt2
     let dts: [simd<f32, 8>; 6] = [dt1; 6]
-    for i in 0..COPIES { dts[i] = dt1 * all(t.ratios[i]) }
+    for i in 0..COPIES { dts[i] = dt1 * all(t.ratios[i] * t.drift[i]) }
     let phase1 = g.phase1
     let phase2 = g.phase2
     let phase_sub = g.phase_sub
@@ -654,6 +662,8 @@ pub struct Synth {
     priv out_left: Halver = Halver {}
     priv out_right: Halver = Halver {}
     priv lfo: f32 = 0.0
+    /// Its own slow turn, for the pulse's width and the drift of the copies.
+    priv life: f32 = 0.0
     /// Frames until the next step.
     priv rest: u64 = 0
     priv live: bool = false
@@ -760,16 +770,27 @@ priv fn Synth.tick(mut s: Synth) {
         }
         s.tone = Tone.of(s.now, s.goal)
     }
-    for i in 0..16u64 {
-        let d = s.tone.gains[i] - s.gains[i]
-        if d.abs() < 0.000001 {
-            s.gains[i] = s.tone.gains[i]
-            s.gains_step[i] = 0.0
-        } else { s.gains_step[i] = d / STEP.to_f32() }
-    }
     s.lfo += s.tone.lfo_step
     if s.lfo >= 0.5 { s.lfo -= 1.0 }
     let wave = std.f32.sin(s.lfo * 6.2831855)
+    s.life += STEP.to_f32() * 0.5 / 48000.0
+    if s.life >= 1.0 { s.life -= 1.0 }
+    // The slowly moving life of a patch: the pulse breathes and the copies drift apart and together.
+    s.tone.pwm = std.f32.sin((s.life + 0.21) * 6.2831855)
+    for i in 0..COPIES { s.tone.drift[i] = 1.0 + s.tone.wander * std.f32.sin((s.life + PHASES[i]) * 6.2831855) }
+    for i in 0..16u64 {
+        // The pulse's width goes where the controls and the slow wave would put it together. What a
+        // thin pulse has room to spare is little: it is nearly two edges on top of each other.
+        let goal = if i == 4 || i == 9 {
+            let base = s.tone.gains[i]
+            std.f32.clamp(base + s.tone.pwm * 0.05 * 4.0 * base * (1.0 - base), 0.075, 0.925)
+        } else { s.tone.gains[i] }
+        let d = goal - s.gains[i]
+        if d.abs() < 0.000001 {
+            s.gains[i] = goal
+            s.gains_step[i] = 0.0
+        } else { s.gains_step[i] = d / STEP.to_f32() }
+    }
     s.live = false
     for i in 0..GROUPS { if s.groups[i].any() && s.groups[i].tick(s.tone, wave) { s.live = true } }
     s.rest = STEP
@@ -777,6 +798,7 @@ priv fn Synth.tick(mut s: Synth) {
         s.rest = 0
         s.count = 0
         s.lfo = 0.0
+        s.life = 0.0
         s.out_left = Halver {}
         s.out_right = Halver {}
     }
@@ -808,21 +830,21 @@ pub fn Synth.render(mut s: Synth, mut mix: [f32], frames: u64) {
 /// A sound to start from. Its controls are in the order of `params`.
 pub fn presets() -> Vec<daw.inst.Preset> {
     [
-        preset("Warm Keys", [500, 500, 350, 500, 380, 0, 200, 0, 600, 200, 720, 500, 0, 560, 350, 120, 600, 650, 440, 650, 500, 0, 500, 857])
-        preset("Round Bass", [500, 0, 400, 500, 0, 0, 450, 0, 500, 250, 680, 300, 0, 520, 250, 80, 600, 650, 250, 600, 500, 0, 350, 803])
+        preset("Warm Keys", [500, 250, 320, 750, 150, 120, 100, 0, 620, 180, 780, 500, 0, 550, 300, 140, 720, 400, 600, 600, 500, 0, 720, 1000])
+        preset("Round Bass", [500, 0, 420, 500, 80, 0, 520, 0, 440, 320, 720, 250, 0, 480, 180, 40, 620, 550, 420, 600, 500, 0, 450, 835])
         preset("Acid Bass", [500, 500, 0, 500, 0, 0, 250, 0, 470, 780, 780, 300, 0, 540, 120, 60, 600, 700, 200, 600, 500, 350, 600, 1000])
         preset("Reese Bass", [500, 500, 500, 500, 620, 300, 500, 0, 540, 200, 560, 200, 0, 600, 500, 150, 600, 900, 280, 300, 540, 0, 200, 837])
-        preset("Saw Lead", [500, 750, 400, 500, 400, 250, 0, 0, 780, 260, 620, 500, 0, 600, 600, 150, 600, 800, 380, 700, 420, 300, 350, 801])
+        preset("Saw Lead", [500, 620, 350, 750, 420, 250, 0, 0, 780, 240, 660, 450, 0, 560, 600, 140, 600, 800, 540, 680, 430, 250, 520, 930])
         preset("Super Lead", [500, 500, 300, 750, 300, 750, 100, 0, 880, 120, 560, 400, 0, 600, 700, 120, 600, 850, 430, 690, 450, 0, 300, 830])
         preset("Soft Lead", [250, 0, 350, 750, 200, 0, 0, 60, 760, 150, 580, 600, 200, 560, 600, 330, 600, 850, 400, 700, 410, 330, 350, 898])
-        preset("Pluck", [500, 750, 400, 500, 300, 250, 0, 0, 540, 250, 830, 600, 0, 530, 0, 0, 640, 0, 540, 600, 500, 0, 600, 1000])
-        preset("Muted Pluck", [750, 250, 400, 750, 150, 0, 100, 60, 500, 180, 760, 700, 0, 470, 0, 0, 600, 0, 480, 600, 500, 0, 600, 1000])
-        preset("Bell", [60, 0, 400, 958, 250, 0, 0, 0, 520, 100, 780, 700, 0, 690, 0, 0, 780, 0, 760, 700, 500, 0, 600, 946])
+        preset("Pluck", [500, 750, 420, 500, 300, 250, 0, 0, 680, 200, 900, 600, 0, 540, 0, 0, 720, 0, 520, 600, 500, 0, 450, 1000])
+        preset("Muted Pluck", [750, 250, 380, 750, 180, 0, 80, 90, 520, 160, 850, 700, 0, 500, 0, 0, 680, 0, 500, 600, 500, 0, 500, 1000])
+        preset("Bell", [0, 0, 420, 958, 320, 0, 0, 0, 600, 100, 800, 700, 0, 480, 0, 0, 800, 0, 800, 650, 500, 0, 720, 990])
         preset("Electric Keys", [160, 250, 380, 750, 150, 0, 150, 0, 520, 150, 730, 600, 0, 580, 150, 30, 740, 250, 440, 680, 500, 0, 750, 991])
         preset("Organ", [0, 0, 450, 750, 100, 0, 600, 0, 900, 0, 500, 500, 0, 500, 1000, 200, 500, 1000, 180, 720, 445, 0, 0, 654])
         preset("Strings", [500, 500, 450, 500, 480, 700, 0, 0, 700, 80, 570, 400, 600, 600, 700, 640, 600, 850, 640, 690, 440, 0, 250, 731])
         preset("Warm Pad", [500, 250, 450, 250, 450, 600, 100, 0, 560, 120, 600, 400, 750, 700, 600, 740, 700, 850, 740, 250, 600, 0, 200, 786])
-        preset("Air Pad", [750, 500, 500, 750, 400, 800, 0, 250, 680, 200, 590, 500, 780, 740, 500, 760, 700, 800, 760, 200, 620, 0, 200, 782])
+        preset("Air Pad", [720, 500, 500, 750, 440, 850, 0, 320, 640, 220, 600, 500, 780, 720, 550, 760, 720, 820, 780, 220, 630, 0, 260, 782])
         preset("Brass", [500, 500, 450, 500, 360, 150, 0, 0, 540, 140, 740, 500, 430, 560, 600, 330, 560, 850, 340, 680, 460, 0, 600, 792])
     ]
 }
