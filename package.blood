@@ -11,7 +11,7 @@ Package {
         Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
     ]
     ffi: Ffi {
-        symbols: ["pw_*", "daw_*", "malloc", "free", "calloc", "realloc", "memcpy", "dlopen", "dlsym", "X*", "poll", "@indirect", "snd_*", "eventfd", "eventfd_write", "close", "wl_*", "setenv", "unsetenv", "getenv", "sem_*", "pthread_*", "fegetenv", "fesetenv", "mmap", "munmap", "ftruncate", "nanosleep", "__atomic_*"]
-        linux: Link { libs: ["pipewire-0.3", "X11", "asound", "wayland-client", "m", "atomic"] }
+        symbols: ["pw_*", "daw_*", "malloc", "free", "calloc", "realloc", "memcpy", "dlopen", "dlsym", "X*", "poll", "@indirect", "snd_*", "eventfd", "eventfd_write", "close", "wl_*", "setenv", "unsetenv", "getenv", "sem_*", "pthread_*", "fegetenv", "fesetenv", "mmap", "munmap", "ftruncate", "nanosleep"]
+        linux: Link { libs: ["pipewire-0.3", "X11", "asound", "wayland-client", "m"] }
     }
 }

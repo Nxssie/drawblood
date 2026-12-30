@@ -72,7 +72,7 @@ pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>, loans: std
     helpers.drain_with() { move h => daw.helper.Helper.close(move h) }
 }
 
-fn poll_helpers(mut helpers: Vec<daw.helper.Helper>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys } {
+fn poll_helpers(mut helpers: Vec<daw.helper.Helper>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys, std.Unsafe } {
     for i in 0..helpers.len() {
         helpers[i].pump()
         if helpers[i].dead && !helpers[i].reported {

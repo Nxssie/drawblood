@@ -178,7 +178,7 @@ fn Helper.async_line(mut h: Helper, line: str) -> bool {
 }
 
 /// Sends `cmd` and waits for a line starting with `a` or `b` (empty `b` means none).
-pub fn Helper.ask(mut h: Helper, cmd: str, a: str, b: str, timeout_ns: u64) -> Answer needs { daw.vst3.Sys } {
+pub fn Helper.ask(mut h: Helper, cmd: str, a: str, b: str, timeout_ns: u64) -> Answer needs { daw.vst3.Sys, std.Unsafe } {
     if h.dead { return .Closed }
     if !h.peer.send_line(cmd) { h.mark_dead("stopped"); return .Closed }
     let deadline = std.perf.now_ns() + timeout_ns
@@ -199,7 +199,7 @@ pub fn Helper.ask(mut h: Helper, cmd: str, a: str, b: str, timeout_ns: u64) -> A
 
 /// Asks the helper to load `path`, with `state` (base64) if not empty. Answers the plugin's own
 /// latency and whether the state was taken.
-pub fn Helper.load(mut h: Helper, kind: u64, path: str, state: str, offline: bool) -> Result<(u32, bool, str), str> needs { daw.vst3.Sys } {
+pub fn Helper.load(mut h: Helper, kind: u64, path: str, state: str, offline: bool) -> Result<(u32, bool, str), str> needs { daw.vst3.Sys, std.Unsafe } {
     let mode = if kind == KIND_FX { "fx" } else { "inst" }
     let p64 = b64(std.bytes.of_str(path))
     let s64 = if state.is_empty() { "-" } else { state.clone() }
@@ -225,7 +225,7 @@ pub fn Helper.load(mut h: Helper, kind: u64, path: str, state: str, offline: boo
 }
 
 /// Reads the plugin's state and latency.
-pub fn Helper.get_state(mut h: Helper, timeout_ns: u64) -> Option<(u32, str)> needs { daw.vst3.Sys } {
+pub fn Helper.get_state(mut h: Helper, timeout_ns: u64) -> Option<(u32, str)> needs { daw.vst3.Sys, std.Unsafe } {
     match h.ask("getstate", "state", "failed", timeout_ns) {
         .Line(l) => {
             if std.text.starts_with(l, "failed ") { return .None }
@@ -240,7 +240,7 @@ pub fn Helper.get_state(mut h: Helper, timeout_ns: u64) -> Option<(u32, str)> ne
     }
 }
 
-pub fn Helper.set_state(mut h: Helper, state: str) -> bool needs { daw.vst3.Sys } {
+pub fn Helper.set_state(mut h: Helper, state: str) -> bool needs { daw.vst3.Sys, std.Unsafe } {
     let s64 = if state.is_empty() { "-" } else { state.clone() }
     match h.ask("setstate $s64", "ok", "failed", 2_000_000_000) {
         .Line(l) => l == "ok 1",
@@ -250,7 +250,7 @@ pub fn Helper.set_state(mut h: Helper, state: str) -> bool needs { daw.vst3.Sys 
 }
 
 /// Opens or closes the plugin's window. True when it is open now.
-pub fn Helper.toggle(mut h: Helper) -> bool needs { daw.vst3.Sys } {
+pub fn Helper.toggle(mut h: Helper) -> bool needs { daw.vst3.Sys, std.Unsafe } {
     match h.ask("toggle", "window", "failed", 2_000_000_000) {
         .Line(l) => {
             let open = l == "window 1"
@@ -262,7 +262,7 @@ pub fn Helper.toggle(mut h: Helper) -> bool needs { daw.vst3.Sys } {
     }
 }
 
-fn Helper.mark_dead(mut h: Helper, why: str) needs { daw.vst3.Sys } {
+fn Helper.mark_dead(mut h: Helper, why: str) needs { daw.vst3.Sys, std.Unsafe } {
     if h.dead { return }
     h.dead = true
     h.lost_why = why.clone()
@@ -271,7 +271,7 @@ fn Helper.mark_dead(mut h: Helper, why: str) needs { daw.vst3.Sys } {
 }
 
 /// Reads whatever the child has said, without waiting, and notices if it has died.
-pub fn Helper.pump(mut h: Helper) needs { daw.vst3.Sys } {
+pub fn Helper.pump(mut h: Helper) needs { daw.vst3.Sys, std.Unsafe } {
     if h.dead {
         if h.base != 0 { daw.vst3.set_dead(h.base) }
         // A child seen only through EOF may still be on its way out: reap it here.

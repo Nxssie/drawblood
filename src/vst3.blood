@@ -22,8 +22,6 @@ pub shareable extern service Sys {
     fn munmap(addr: u64, len: u64) -> i32 = "munmap"
     fn ftruncate(fd: i32, len: i64) -> i32 = "ftruncate"
     fn nanosleep(req: u64, left: u64) -> i32 = "nanosleep"
-    fn load8(p: u64) -> u64 = "__atomic_load_8"
-    fn store8(p: u64, value: u64) = "__atomic_store_8"
     @c_symbol("daw_stream_read") fn stream_read() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
     @c_symbol("daw_stream_write") fn stream_write() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
     @c_symbol("daw_stream_seek") fn stream_seek() -> std.ffi.CFn<fn(u64, i64, i32, u64) -> i32>
@@ -386,8 +384,18 @@ const PROXY_MASK: u64 = 0x3fff_ffff_ffff_ffff
 @derive(Copy)
 pub struct WireReq { kind: u64 = 0, frames: u64 = 0, playing: bool = false, pos: u64 = 0, tempo: u64 = 0, count: u64 = 0 }
 
-fn atom_load(at: u64) -> u64 needs { Sys } { Sys.load8(at) }
-fn atom_store(at: u64, v: u64) needs { Sys } { Sys.store8(at, v) }
+/// An aligned word of the shared memory, read and written with a full fence around it. It does
+/// what `__atomic_load_8`/`__atomic_store_8` did, without needing libatomic on the system.
+fn atom_load(at: u64) -> u64 needs { std.Unsafe } {
+    let v = std.ffi.MutPtr.from_raw<u64>(at).read()
+    std.sync.fence(.SeqCst)
+    v
+}
+
+fn atom_store(at: u64, v: u64) needs { std.Unsafe } {
+    std.sync.fence(.SeqCst)
+    std.ffi.MutPtr.from_raw<u64>(at).write(v)
+}
 
 /// Maps `SHM_SIZE` bytes of an already-open shared file.
 pub fn shm_map(fd: i32) -> u64 needs { Sys } {
@@ -421,15 +429,15 @@ pub fn Plugin.proxy_sync(p: Plugin) -> bool { p.component & PROXY_SYNC != 0 }
 pub fn Plugin.proxy_latency(p: Plugin) -> u32 { if p.is_proxy() { p.processor.to_u32() } else { 0 } }
 
 /// Whether the helper died or stalled.
-pub fn proxy_dead(base: u64) -> bool needs { Sys } { atom_load(base + H_DEAD) != 0 || atom_load(base + H_FAIL) != 0 }
-pub fn proxy_misses(base: u64) -> u64 needs { Sys } { atom_load(base + H_MISS) }
-pub fn set_stop(base: u64) needs { Sys } { atom_store(base + H_STOP, 1) }
-pub fn stopped(base: u64) -> bool needs { Sys } { atom_load(base + H_STOP) != 0 }
-pub fn set_dead(base: u64) needs { Sys } { atom_store(base + H_DEAD, 1) }
-pub fn set_latency(base: u64, frames: u64) needs { Sys } { atom_store(base + H_LAT, frames) }
-pub fn request_count(base: u64) -> u64 needs { Sys } { atom_load(base + H_REQ) }
+pub fn proxy_dead(base: u64) -> bool needs { std.Unsafe } { atom_load(base + H_DEAD) != 0 || atom_load(base + H_FAIL) != 0 }
+pub fn proxy_misses(base: u64) -> u64 needs { std.Unsafe } { atom_load(base + H_MISS) }
+pub fn set_stop(base: u64) needs { std.Unsafe } { atom_store(base + H_STOP, 1) }
+pub fn stopped(base: u64) -> bool needs { std.Unsafe } { atom_load(base + H_STOP) != 0 }
+pub fn set_dead(base: u64) needs { std.Unsafe } { atom_store(base + H_DEAD, 1) }
+pub fn set_latency(base: u64, frames: u64) needs { std.Unsafe } { atom_store(base + H_LAT, frames) }
+pub fn request_count(base: u64) -> u64 needs { std.Unsafe } { atom_load(base + H_REQ) }
 
-fn wait_response(base: u64, wanted: u64) -> bool needs { Sys } {
+fn wait_response(base: u64, wanted: u64) -> bool needs { std.Unsafe } {
     if atom_load(base + H_FAIL) != 0 { return false }
     let deadline = std.perf.now_ns() + 1_000_000_000
     loop {
