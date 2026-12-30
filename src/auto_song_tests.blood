@@ -121,6 +121,32 @@ test "before the first point the knobs stay, after the last the curve keeps its 
     }
 }
 
+test "a compressor curve draws the compressor, and taking it away puts the knob back" {
+    provide { std.Unsafe } {
+        let s = Song.new(TEMPO, 30720)
+        s.apply(.Comp { track: 0, value: 300 })
+        put(mut s, 487, [(960, 1000)])
+        assert !s.params_used
+        s.apply(.Play)
+        let _ = run(mut s, 1)
+        assert (s.parts[0].comp.to - 0.3).abs() < 0.001
+        let _ = run(mut s, 400)
+        assert s.parts[0].comp.to > 0.99
+        // Another track's compressor curve leaves this one alone.
+        put(mut s, 488, [(0, 100)])
+        let _ = run(mut s, 2)
+        assert s.parts[1].comp.to < 0.2
+        s.apply(.Stop)
+        s.apply(.ClearCurve { target: 487 })
+        assert (s.parts[0].comp.to - 0.3).abs() < 0.001
+        s.apply(.ClearCurve { target: 488 })
+        assert s.parts[1].comp.to == 0.0
+        // A comp curve uses a slot past the instrument's.
+        put(mut s, 487, [(0, 500)])
+        assert s.curves[487].count == 1 && !s.params_used
+    }
+}
+
 test "taking a curve away puts the knobs back, and params_used forgets the instrument" {
     provide { std.Unsafe } {
         let s = Song.new(TEMPO, 30720)
@@ -179,7 +205,7 @@ test "every command crosses the three-word queue" {
         .Set { track: 15, slot: 16383, note: n }, .Play, .Stop, .Seek { tick: 1234567 }, .Preview { track: 7, pitch: 127, vel: 1 }
         .Tempo { tempo: 99900 }, .Swing { swing: sw }, .Loop { from: 3840, ticks: 9_984_000 }, .Level { track: 15, level: 1234 }
         .Pan { track: 2, pan: 2000 }, .Reverb { track: 3, send: 10 }, .Delay { track: 4, send: 999 }, .Drive { track: 5, value: 321 }
-        .Duck { track: 6, value: 654 }, .KeyTrack { track: 9, kick: true }, .Master { level: 700 }, .Param { track: 15, index: 23, value: 1000 }
+        .Comp { track: 7, value: 432 }, .Duck { track: 6, value: 654 }, .KeyTrack { track: 9, kick: true }, .Master { level: 700 }, .Param { track: 15, index: 23, value: 1000 }
         .Host { track: 7 }, .Click { on: true }, .Arm { track: 9 }, .Key { pitch: 127, vel: 1, on: false }, .Effect { index: 5, value: 1000 }
         .Load, .Curve { target: 486, slot: 255, tick: 1_000_000_000, value: 1000 }, .ClearCurve { target: 486 }
     ]
