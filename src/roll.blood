@@ -251,6 +251,8 @@ pub struct Roll {
     browser: Browser = Browser {}
     /// Instruments chosen that are still being loaded.
     coming: Vec<Coming> = []
+    /// What is being heard before it is put on a track: `src/preview.blood`.
+    preview: Preview = Preview {}
 }
 
 pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.place(.Notes).h - TOP, 1.0) }
@@ -331,6 +333,8 @@ pub fn Roll.param(r: Roll, i: u64, k: u64) -> u32 {
 pub fn Roll.set_param(mut r: Roll, i: u64, k: u64, value: u32) {
     let v = std.num.min(value, 1000)
     if k >= daw.inst.PARAMS || r.param(i, k) == v { return }
+    // A control moved now is newer than a preview sounding: its old value must not come back later.
+    r.finish_preview()
     // The ones before it keep what they had.
     for j in r.tracks[i].sound.params.len()..=k {
         let was = r.param(i, j)

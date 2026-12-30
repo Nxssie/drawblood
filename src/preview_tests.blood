@@ -1,0 +1,146 @@
+/// What the browser hears before a preset is put on a track.
+namespace daw.roll
+
+const NO_MOD: ui.Mods = ui.Mods {}
+
+priv fn pv_hey(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+/// A window with the browser open, our synth on the first track and a drum kit on a second.
+priv fn pv_desk() -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Closed, browser: Browser { split: true } }
+    r.tracks.push(Track { name: "Drums", sound: daw.vein.Sound { path: daw.inst.DRUMS.clone() } })
+    r.alive = 3
+    r.settle()
+    let _ = r.browser_ready()
+    // Open Synth and Drum kit, and their presets show.
+    for i in 0..r.browser.nodes.len() {
+        if r.browser.nodes[i].item == .Instrument { r.browser.turn(i, true) }
+    }
+    let _ = r.browser_ready()
+    r.outbox = []
+    r
+}
+
+priv fn pv_names(r: Roll) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in r.browser.rows { if !w.says { out.push(r.browser.nodes[w.node].name.clone()) } }
+    out
+}
+
+/// The line it is on, among those that show.
+priv fn pv_line(r: Roll, name: str) -> u64 {
+    let i = pv_names(r).find_index({ n => n == name }) ?? 9999
+    assert i != 9999
+    i
+}
+
+/// Clicks a browser line once, at its middle.
+priv fn pv_tap(mut r: Roll, name: str) {
+    let i = pv_line(r, name)
+    let y = BAR_H + FIND_H + (i.to_f32() + 0.5) * LINE_H - r.browser.y
+    pv_hey(mut r, .Press { x: 60.0, y, mods: NO_MOD, clicks: 1 })
+    pv_hey(mut r, .Release)
+}
+
+test "a single click on a preset plays it without putting it on the track" {
+    let r = pv_desk()
+    let before = r.tracks[0].sound.params.clone()
+    let want = daw.inst.presets(.Synth)[daw.inst.presets(.Synth).find_index({ p => p.name == "Pluck" }) ?? 0].params.clone()
+    pv_tap(mut r, "Pluck")
+    let sel = r.browser.sel ?? 9999
+    assert sel < r.browser.nodes.len() && r.browser.nodes[sel].name == "Pluck" && r.dirty == false && r.undo.is_empty()
+    assert r.tracks[0].sound.params == before && r.tracks[0].preset.is_empty()
+    // The controls it will hear, then its notes.
+    let set: Vec<daw.song.Cmd> = []
+    for c in r.outbox { if c is .Param { set.push(c) } }
+    assert !set.is_empty()
+    for c in set {
+        match c {
+            .Param { track, index, value } => assert track == 0 && want[index.to_u64()] == value
+            _ => {}
+        }
+    }
+    assert r.outbox.any({ c => c is .Preview }) && r.preview.held is .Some(_)
+    // Every control goes back when the note is over, and nothing else changed.
+    r.outbox = []
+    r.tick_preview(0.1)
+    assert r.preview.held is .Some(_) && r.outbox.is_empty()
+    r.tick_preview(0.2)
+    assert r.preview.held is .None
+    let restored: Vec<daw.song.Cmd> = []
+    for c in r.outbox { if c is .Param { restored.push(c) } }
+    assert restored.len() == daw.inst.params(.Synth).len()
+    for k in 0..restored.len() {
+        match restored[k] {
+            .Param { track, index, value } => assert track == 0 && index.to_u64() == k && value == r.param(0, k)
+            _ => {}
+        }
+    }
+    assert !r.dirty && r.undo.is_empty()
+}
+
+test "a drum preset is heard on a drum kit, and put on another track with nothing left over" {
+    let r = pv_desk()
+    r.focus(1)
+    r.outbox = []
+    pv_tap(mut r, "808")
+    assert r.preview.held is .Some(h) && h.track == 1 && !r.dirty
+    let hits: Vec<daw.song.Cmd> = []
+    for c in r.outbox { if c is .Preview { hits.push(c) } }
+    assert hits.len() == 2 && r.outbox.any({ c => c is .Preview { track: 1, .. } })
+    r.outbox = []
+    // Double clicking it puts it on the track: the old controls first, then the new ones.
+    let i = pv_line(r, "808")
+    let y = BAR_H + FIND_H + (i.to_f32() + 0.5) * LINE_H - r.browser.y
+    pv_hey(mut r, .Press { x: 60.0, y, mods: NO_MOD, clicks: 2 })
+    pv_hey(mut r, .Release)
+    assert r.preview.held is .None && r.dirty && r.tracks[1].preset == "808"
+    let at = r.outbox.find_index({ c => c is .Param { value, .. } && value == 380 }) ?? 9999
+    assert at != 9999
+    // The restore of the preview comes before the preset.
+    assert r.outbox[0] is .Param
+    // Every control of the preview was given back before the ones of the preset.
+    for k in 0..daw.inst.params(.Drums).len() {
+        assert r.outbox[k] is .Param { track: 1, index, .. } && index.to_u64() == k
+    }
+    assert r.outbox.any({ c => c is .Param { value: 380, .. } })
+    // Nothing left to put back.
+    r.outbox = []
+    r.tick_preview(1.0)
+    assert r.outbox.is_empty()
+}
+
+test "a preset with no track to hear it on says so, and changes nothing" {
+    let r = pv_desk()
+    r.tracks[0].sound.path = "/v/Zeta.vst3"
+    r.outbox = []
+    pv_tap(mut r, "Pluck")
+    assert r.preview.held is .None && r.outbox.is_empty() && !r.says.is_empty() && !r.dirty
+    // A synth preset is still heard on the second track if it is one, here it is a kit.
+    pv_tap(mut r, "Studio")
+    assert r.preview.held is .Some(h) && h.track == 1
+}
+
+test "a muted track gives way to another that can be heard" {
+    let r = pv_desk()
+    r.tracks.push(Track { name: "Lead" })
+    r.alive = 7
+    r.tracks[0].mute = true
+    r.focus(0)
+    pv_tap(mut r, "Pluck")
+    assert r.preview.held is .Some(h) && h.track == 2
+}
+
+test "moving a control while a preset is heard puts the old sound back first" {
+    let r = pv_desk()
+    pv_tap(mut r, "Pluck")
+    r.outbox = []
+    r.set_param(0, 0, 777)
+    assert r.preview.held is .None && r.dirty && r.param(0, 0) == 777
+    // The 24 controls of the track as they were, then the new value.
+    assert r.outbox.len() == daw.inst.params(.Synth).len() + 1
+    assert r.outbox[r.outbox.len() - 1] is .Param { track: 0, index: 0, value: 777 }
+}
