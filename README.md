@@ -21,7 +21,8 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - A browser with instruments, presets, plugins and samples to drag onto a track. Click a preset to
   hear it before you keep it.
 - MIDI keyboards, or the computer's own, to play and to record. Metronome and quantise.
-- Export to 24-bit WAV, from the window or the command line. `.mid` files in and out.
+- Export to 24-bit WAV, from the window or the command line. Stems: one WAV for each audible track.
+  `.mid` files in and out.
 - The tracks are played on several cores.
 - A recovery copy every minute, in case something goes wrong.
 
@@ -77,6 +78,7 @@ drawblood                                  # a new song
 drawblood song.vein                        # open a song, or start it
 drawblood demo/demo.vein                   # a song to look around in
 drawblood export song.vein out.wav         # without a window; --loop for only the loop
+drawblood stems song.vein out              # one WAV for each audible track: out - Track 1.wav
 drawblood song.vein --vst Synth.vst3       # put the first track on a plugin
 drawblood audio song.vein loop.wav         # put the first track on a WAV file, as an audio track
 drawblood audio loop.wav                   # a new song whose first track plays that WAV file
@@ -157,6 +159,7 @@ L loops the clip that is shown, from its start: handy to hear one clip while you
 | Ctrl+L | Everything at once, or one part at a time |
 | Ctrl+N, O, S, Shift+S | New, open, save, save as |
 | Ctrl+R | Export to WAV |
+| File > Export stems... | One WAV for each track you hear |
 | F1 | Show the keys inside the program |
 | Ctrl+Q | Quit |
 
