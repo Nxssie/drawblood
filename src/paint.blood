@@ -454,6 +454,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
     v.key(ui.KeyIn.Char { ch: 'y' }, ctrl, .Redo)
     v.key(ui.KeyIn.Space, none, .PlayStop)
+    v.key(ui.KeyIn.Space, shift, .PlayAlone)
     v.key(ui.KeyIn.Home, none, .Rewind)
     v.key(ui.KeyIn.Tab, none, .Show { view: if r.layout == .Split { if r.view == .Mixer { .Song } else { .Mixer } } else if r.view == .Notes { .Song } else { .Notes } })
     v.key(ui.KeyIn.Tab, shift, .Open { detail: if r.detail == .Notes || r.layout == .Full { .Sound } else { .Notes } })

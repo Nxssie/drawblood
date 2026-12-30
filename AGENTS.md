@@ -93,6 +93,9 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - `drawblood mcp` (`src/mcp.blood`) habla MCP por la entrada estándar y pasa cada llamada a la ventana por `$XDG_RUNTIME_DIR/drawblood/PID.sock` (`src/port.blood`, un hilo). `Files.attend_calls` las hace de una en una, y espera si el usuario arrastra, escribe o tiene un menú abierto (`Roll.at_rest`); a los 29 s caducan sin hacerse. `drive` y `bench` no abren el puerto.
 - `checks/run.sh APPIMAGE` usa la app de verdad en un contenedor (ratón, teclado, sonido, diálogo de archivos y MCP) sin abrir ventanas aquí; `checks/sound.py` mide `Drive`, `Duck` y swing. Pasar los dos antes de publicar.
 - `Drive` iguala la potencia de salida a la de entrada: con una compensación fija, el bajo subía 13 dB.
+- `Roll.alone`: se oye solo la pista elegida, sin tocar M ni S, hasta parar (Mayús+Espacio o el botón junto a su nombre). No es parte de la canción: `snapshot` lo quita al exportar.
+- Los iconos (`icons`) se dibujan al final de cada parte: el texto que va después no se ve.
+- `Duck` se recupera en tres cuartos de negra. En una pista floja no se oye en la mezcla: en la demo, el pad entero son 0,1 dB; pruébalo en el bajo o los acordes.
 - `yabridge` 5.1.1 con Wine 11.23 funciona sin cambios: Dexed para Windows suena. Su ventana, sin probar.
 
 ## Entorno (2026-12-28)

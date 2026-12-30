@@ -70,6 +70,6 @@ test "a track gives way to a kick that is not even heard, and comes back" {
     let low: f32 = 1.0
     for i in 190..196u64 { low = std.num.min(low, ducked[i] / plain[i]) }
     assert low < 0.05
-    // An eighth later, 12000 frames, it is whole again.
-    assert plain[290..] == ducked[290..]
+    // Three quarters of a beat later, 18000 frames, it is whole again.
+    assert ducked[250] < plain[250] && plain[332..] == ducked[332..]
 }

@@ -1,0 +1,31 @@
+/// Playing only the track that is shown.
+namespace daw.roll
+
+test "a track plays alone, even muted, goes along with the choice, and stopping puts all back" {
+    let r = Roll { w: 1280.0, h: 800.0, tracks: [Track { name: "A" }, Track { name: "B", mute: true }, Track { name: "C", solo: true }], alive: 7 }
+    r.settle()
+    let was = [r.level_of(0), r.level_of(1), r.level_of(2)]
+    r.go(1)
+    let b = alone_at()
+    r.title_down(b.x + 2.0, b.y + 2.0)
+    assert r.playing && r.level_of(0) == 0 && r.level_of(1) == 1000 && r.level_of(2) == 0
+    r.outbox = []
+    r.go(0)
+    assert r.level_of(0) == 1000 && r.level_of(1) == 0
+    // The realtime thread is told of it.
+    assert r.outbox.any({ c => c == .Level { track: 0, level: 1000 } }) && r.outbox.any({ c => c == .Level { track: 1, level: 0 } })
+    r.title_down(b.x + 2.0, b.y + 2.0)
+    assert !r.playing && !r.alone && [r.level_of(0), r.level_of(1), r.level_of(2)] == was
+    // While the song plays, it only leaves the others out; the usual key stops it.
+    play(mut r)
+    r.play_alone()
+    assert r.playing && r.alone
+    play(mut r)
+    assert !r.playing && !r.alone && r.undo.is_empty() && !r.dirty
+}
+
+test "a copy of the song to export has all of it" {
+    let r = daw.roll.Roll { tracks: [daw.roll.Track { name: "A" }, daw.roll.Track { name: "B" }], alive: 3, alone: true }
+    let copy = daw.files.snapshot(mut r)
+    assert r.alone && copy.level_of(0) == 1000 && copy.level_of(1) == 1000
+}

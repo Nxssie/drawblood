@@ -107,6 +107,7 @@ and the track gives way each time the kick plays; right click on it to choose an
 | Keys | |
 |---|---|
 | Space, Home | Play or stop, go to the start |
+| Shift+Space | Play only the track that is shown |
 | Ctrl+drag | Select |
 | Ctrl+A, C, X, V | Select all, copy, cut, paste |
 | Ctrl+B | Repeat the selection after itself |

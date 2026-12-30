@@ -25,10 +25,11 @@ pub fn Duck.new() -> Duck { Duck { curve: Vec.filled(daw.out.MAX_FRAMES, 0.0) } 
 @budget(max_heap_allocs: 0)
 pub fn bit(frame: u64) -> u64 { 1u64 << std.num.min(frame / STEP, 63) }
 
-/// Works out the curve of a cycle. It lets go in an eighth note.
+/// Works out the curve of a cycle. It lets go in three
+/// quarters of a beat: with a kick on each, the track only just comes back whole.
 @budget(max_heap_allocs: 0)
 pub fn Duck.follow(mut d: Duck, beats: u64, frames: u64, tempo: u64) {
-    let back = daw.song.frames_of(480, tempo)
+    let back = daw.song.frames_of(720, tempo)
     d.idle = beats == 0 && d.age >= FALL + back
     if d.idle { return }
     for i in 0..frames {

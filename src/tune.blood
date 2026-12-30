@@ -190,7 +190,7 @@ const FIRST: [Aid; 4] = [.Scale, .Chord, .Swing, .Humanise]
 /// Where each one is in the strip. In a narrow window the last ones of `FIRST` are left out.
 fn Roll.aids(r: Roll) -> Vec<(Aid, ui.Rect)> {
     let x = r.place(.Title).w - 4.0 - if r.layout == .Split { OTHERS_W + APART } else { 0.0 }
-    let room = x - CHIP_W - 8.0
+    let room = x - alone_at().right() - 8.0
     let shown: Vec<Aid> = []
     // The key and the scale go together.
     for one in FIRST {

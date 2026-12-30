@@ -5,6 +5,8 @@ namespace daw.roll
 
 pub const HEADER_H: f32 = 18.0
 const CHIP_W: f32 = 150.0
+/// The button that plays only this track, next to its name.
+const ALONE_W: f32 = 24.0
 const OTHERS_W: f32 = 78.0
 
 /// The clip of the current track that the piano roll is about.
@@ -20,6 +22,7 @@ fn Roll.go(mut r: Roll, i: u64) {
     if i == r.cur { return }
     r.tracks[r.cur].cam = if r.lost { .None } else { .Some(r.cam) }
     r.cur = i
+    if r.alone { r.push_levels() }
     r.lost = true
     if r.tracks[i].cam is .Some(c) {
         r.cam = c
@@ -100,13 +103,25 @@ fn Roll.ghosts(r: Roll) -> bool { r.others || r.layout == .Full }
 /// Where the button for them is, in a strip `w` wide.
 fn others_at(w: f32) -> ui.Rect { ui.Rect.new(w - OTHERS_W - 4.0, 1.0, OTHERS_W, HEADER_H - 3.0) }
 
+fn alone_at() -> ui.Rect { ui.Rect.new(CHIP_W + 4.0, 1.0, ALONE_W, HEADER_H - 3.0) }
+
 /// The left button went down here.
 fn Roll.title_down(mut r: Roll, x: f32, y: f32) {
+    if alone_at().contains(x, y) {
+        r.play_alone()
+        return
+    }
     if r.aid_down(x, y) { return }
     if r.layout == .Split && others_at(r.place(.Title).w).contains(x, y) { r.others = !r.others }
 }
 
 fn title_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    clip_paint_strip(r, mut v, w, h)
+    // Last: what is written after a drawing does not show.
+    icons(mut v, [mark_in(alone_at(), if r.alone { .Stop } else { .Play }, if r.alone { DARK } else { TEXT })], w, h)
+}
+
+fn clip_paint_strip(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     let t = r.cur
     fill(mut v, 0.0, 0.0, w, h, rgb(PANEL))
     fill(mut v, 0.0, h - 1.0, w, 1.0, rgb(LINE))
@@ -118,14 +133,17 @@ fn title_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
         end = b.x - 8.0
     }
     end = std.num.min(end, aids_paint(r, mut v) - 8.0)
+    let (px, py) = r.pointer(.Title)
+    let only = alone_at()
+    switch(mut v, "", only, lit_if(r.alone, SOLO), r.free() && only.contains(px, py))
     let .Some(i) = r.clip_shown() else {
         title(mut v, r.tracks[t].name, 0.0, 0.0, CHIP_W, h - 1.0, r.color_of(t))
-        words(mut v, "No clips yet. Draw a note to make one.", CHIP_W + 10.0, 0.0, end - CHIP_W - 10.0, h - 1.0, SMALL, FAINT, .Left)
+        words(mut v, "No clips yet. Draw a note to make one.", only.right() + 10.0, 0.0, end - only.right() - 10.0, h - 1.0, SMALL, FAINT, .Left)
         return
     }
     let c = r.tracks[t].clips[i].clone()
     title(mut v, if c.name.is_empty() { r.tracks[t].name } else { c.name }, 0.0, 0.0, CHIP_W, h - 1.0, r.color_of(t))
-    let x = CHIP_W + 10.0
+    let x = only.right() + 10.0
     for one in [("Start", place_text(c.start.to_f32()), 28.0f32, 52.0f32), ("Length", in_bars((c.len.to_f32() / BAR * 100.0).to_u32()), 38.0, 60.0)] {
         if x + one.2 + one.3 > end { return }
         words(mut v, one.0, x, 0.0, one.2, h - 1.0, SMALL, FAINT, .Left)

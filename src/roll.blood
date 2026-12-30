@@ -138,6 +138,8 @@ pub struct Roll {
     tune: Tune = Tune {}
     swing: daw.song.Swing = daw.song.Swing {}
     chord: u64 = 0
+    /// Only the track that is shown is heard, until the song stops.
+    alone: bool = false
     /// The track the others give way to. None is the first drum kit.
     key: Option<u64> = .None
     /// What the realtime thread was last told of it.
@@ -279,7 +281,9 @@ pub fn Roll.show_pads(mut r: Roll) {
 
 /// The volume track `i` should be heard at, in thousandths.
 pub fn Roll.level_of(r: Roll, i: u64) -> u32 {
-    if !r.is_alive(i) || r.tracks[i].mute { return 0 }
+    if !r.is_alive(i) { return 0 }
+    if r.alone { return if i == r.cur { r.tracks[i].level } else { 0 } }
+    if r.tracks[i].mute { return 0 }
     for k in 0..r.tracks.len() {
         if r.tracks[k].solo && r.is_alive(k) && !r.tracks[i].solo { return 0 }
     }
@@ -404,6 +408,8 @@ pub enum Msg {
     Save
     Editor
     PlayStop
+    /// Only the track that is shown.
+    PlayAlone
     Rewind
     Show { view: View }
     Open { detail: Detail }
@@ -445,8 +451,28 @@ fn input(e: ui.InputEvent) -> ui.Reply<Msg> {
 pub fn play(mut r: Roll) {
     r.playing = !r.playing
     // Stopping also ends the recording.
-    if !r.playing { r.record = false }
+    if !r.playing {
+        r.record = false
+        r.set_alone(false)
+    }
     r.outbox.push(if r.playing { .Play } else { .Stop })
+}
+
+/// Plays only the track that is shown, whatever its M and S and those of the others say, or stops.
+/// It goes along when another track is chosen, and lasts until the song stops.
+fn Roll.play_alone(mut r: Roll) {
+    if r.alone {
+        play(mut r)
+        return
+    }
+    r.set_alone(true)
+    if !r.playing { play(mut r) }
+}
+
+fn Roll.set_alone(mut r: Roll, on: bool) {
+    if r.alone == on { return }
+    r.alone = on
+    r.push_levels()
 }
 
 fn Roll.seek(mut r: Roll, tick: f32) {
@@ -557,6 +583,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Save => r.save = true
         .Editor => r.editor = true
         .PlayStop => play(mut r)
+        .PlayAlone => r.play_alone()
         .Rewind => {
             r.seek(0.0)
             r.cam.x = 0.0

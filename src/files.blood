@@ -422,13 +422,15 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
 
 /// The song as it is now, for another thread. What undo remembers and
 /// the browser stay here.
-fn snapshot(mut r: daw.roll.Roll) -> daw.roll.Roll {
+pub fn snapshot(mut r: daw.roll.Roll) -> daw.roll.Roll {
     let (undo, redo) = (std.mem.take(mut r.undo), std.mem.take(mut r.redo))
     let browser = std.mem.replace(mut r.browser, daw.roll.Browser {})
     let song = r.clone()
     r.browser = move browser
     r.undo = move undo
     r.redo = move redo
+    // Listening to one track is not how the song is.
+    song.alone = false
     song
 }
 
