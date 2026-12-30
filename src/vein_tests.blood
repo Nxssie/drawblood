@@ -41,7 +41,7 @@ priv fn why(text: str) -> str {
 test "broken files say what is wrong and where" {
     assert why("") == "1: the file is empty"
     assert why("hello\n") == "1: this is not a .vein file"
-    assert why("vein 7\n") == "1: a newer drawblood wrote this file"
+    assert why("vein 8\n") == "1: a newer drawblood wrote this file"
     assert why("vein 1\nbpm 9\n") == "2: the tempo must be between 20 and 999"
     assert why("vein 1\nbpm nan\n") != "read" && why("vein 2\nbpm 90.5\n") == "read"
     assert why("vein 1\n\nnote 0 240 128 100\n") == "3: 128 is not between 0 and 127"
@@ -137,6 +137,30 @@ test "an audio track keeps its file, its clips and its place in the song" {
     assert write(fx).starts_with("vein 5\n")
 }
 
+test "a track's compressor is saved with version 7, and 0 is left out" {
+    let r = daw.roll.Roll {}
+    assert write(r).starts_with("vein 3\n")
+    r.tracks[0].comp = 400
+    let text = write(r)
+    assert text.starts_with("vein 7\n") && text.contains("\ncomp 400\n")
+    let back = read(text)?
+    assert back.tracks[0].comp == 400 && write(back) == text
+    // Audio and comp together are still version 7, and the audio lines survive.
+    r.tracks[0].audio = true
+    r.tracks[0].sound = Sound { path: "/songs/kick.wav" }
+    assert write(r).starts_with("vein 7\n") && read(write(r))?.tracks[0].comp == 400
+    // An old file without it reads as 0.
+    assert read("vein 6\nbpm 120\nloop 30720\n")?.tracks[0].comp == 0
+    assert why("vein 7\ncomp 1001\n") == "2: 1001 is not between 0 and 1000"
+    assert why("vein 7\ncomp\n") == "2: \"comp\" is not understood"
+    // A comp curve makes it version 7 even with the knob at 0.
+    let c = daw.curve.Curve.new(487)
+    c.points.push(daw.curve.Point { tick: 0, value: 500 })
+    let with_curve = daw.roll.Roll { curves: [c] }
+    assert write(with_curve).starts_with("vein 7\n") && write(with_curve).contains("curve 487 0 500")
+    assert read(write(with_curve))?.curves[0].target == 487
+}
+
 test "audio lines that do not make sense are refused" {
     assert why("vein 6\naudio\n") == "2: \"audio\" is not understood"
     assert why("vein 6\naudio_clip 0 960 0\naudio a.wav\n") == "2: an audio clip needs an audio track before it"
@@ -147,7 +171,7 @@ test "audio lines that do not make sense are refused" {
     assert read(many)?.tracks[0].audio_clips.len() == 64
     many.push("audio_clip 700 5 0\n")
     assert why(many) == "67: more than 64 audio clips in a track"
-    assert why("vein 7\n") == "1: a newer drawblood wrote this file"
+    assert why("vein 8\n") == "1: a newer drawblood wrote this file"
 }
 
 test "curves of removed tracks are left out and the rest follow their track" {
@@ -157,17 +181,19 @@ test "curves of removed tracks are left out and the rest follow their track" {
     live.points.push(daw.curve.Point { tick: 0, value: 500 })
     let para = daw.curve.Curve.new(103 + 24 + 8)
     para.points.push(daw.curve.Point { tick: 960, value: 750 })
+    let comp = daw.curve.Curve.new(488)
+    comp.points.push(daw.curve.Point { tick: 0, value: 600 })
     let mast = daw.curve.Curve.new(96)
     mast.points.push(daw.curve.Point { tick: 480, value: 250 })
-    let r = daw.roll.Roll { tracks: [daw.roll.Track { name: "Dead" }, daw.roll.Track { name: "Live" }], alive: 2, curves: [dead, live, para, mast] }
+    let r = daw.roll.Roll { tracks: [daw.roll.Track { name: "Dead" }, daw.roll.Track { name: "Live" }], alive: 2, curves: [dead, live, para, comp, mast] }
     let text = write(r)
-    assert text.starts_with("vein 5") && text.contains("\ncurve 0 0 500\n") && text.contains("\ncurve 111 960 750\n") && text.contains("\ncurve 96 480 250\n")
-    assert !text.contains("curve 6 ") && !text.contains("curve 135 ") && !text.contains("curve 24 ")
+    assert text.starts_with("vein 7") && text.contains("\ncurve 0 0 500\n") && text.contains("\ncurve 111 960 750\n") && text.contains("\ncurve 487 0 600\n") && text.contains("\ncurve 96 480 250\n")
+    assert !text.contains("curve 6 ") && !text.contains("curve 135 ") && !text.contains("curve 24 ") && !text.contains("curve 488 ")
     let back = read(text)?
     assert back.tracks.len() == 1 && back.tracks[0].name == "Live"
-    assert back.curves.len() == 3 && back.curves[0].target == 0 && back.curves[0].points[0].value == 500
-    assert back.curves[1].target == 111 && back.curves[2].target == 96
-    assert back.auto_name(0) == "Live · Level" && back.auto_name(111) == "Live · Cutoff"
+    assert back.curves.len() == 4 && back.curves[0].target == 0 && back.curves[0].points[0].value == 500
+    assert back.curves[1].target == 111 && back.curves[2].target == 487 && back.curves[3].target == 96
+    assert back.auto_name(0) == "Live · Level" && back.auto_name(111) == "Live · Cutoff" && back.auto_name(487) == "Live · Comp"
     assert write(back) == text
     // A curve only for a removed track does not make the file version 5.
     let dead_only = daw.roll.Roll { tracks: [daw.roll.Track { name: "Dead" }, daw.roll.Track { name: "Live" }], alive: 2, curves: [daw.curve.Curve { target: 0, points: [daw.curve.Point { tick: 0, value: 100 }] }] }
@@ -176,7 +202,8 @@ test "curves of removed tracks are left out and the rest follow their track" {
 
 test "broken curves in a file are refused with their line" {
     assert why("vein 5\ncurve 486 0 500\n") == "read"
-    assert why("vein 5\ncurve 487 0 500\n") == "2: 487 is not between 0 and 486"
+    assert why("vein 5\ncurve 503 0 500\n") == "2: 503 is not between 0 and 502"
+    assert why("vein 5\ncurve 502 0 500\n") == "read"
     assert why("vein 5\ncurve 6 0 1000\ncurve 6 1 500\n") == "3: \"curve 6 1 500\" repeats a curve"
     assert why("vein 5\ncurve 6 0 1001\n") == "2: 1001 is not between 0 and 1000"
     assert why("vein 5\ncurve 6 960 500 0 500\n") == "2: the points of a curve go in order"

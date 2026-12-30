@@ -70,8 +70,10 @@ pub struct Track {
     /// How much of it goes to the reverb and to the delay, in thousandths.
     reverb: u32 = 0
     delay: u32 = 0
-    /// Its distortion, and how much it gives way when the track of `Roll.key` plays.
+    /// Its distortion, how much it is compressed, and how much it gives way when the track of
+    /// `Roll.key` plays.
     drive: u32 = 0
+    comp: u32 = 0
     duck: u32 = 0
     mute: bool = false
     solo: bool = false
@@ -346,7 +348,7 @@ pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
 /// How track `i` is mixed.
 pub fn Roll.strip_of(r: Roll, i: u64) -> Vec<daw.song.Cmd> {
     let track = i.to_u8()
-    [daw.song.Cmd.Level { track, level: r.level_of(i) }, .Pan { track, pan: r.tracks[i].pan }, .Reverb { track, send: r.tracks[i].reverb }, .Delay { track, send: r.tracks[i].delay }, .Drive { track, value: r.tracks[i].drive }, .Duck { track, value: r.tracks[i].duck }]
+    [daw.song.Cmd.Level { track, level: r.level_of(i) }, .Pan { track, pan: r.tracks[i].pan }, .Reverb { track, send: r.tracks[i].reverb }, .Delay { track, send: r.tracks[i].delay }, .Drive { track, value: r.tracks[i].drive }, .Comp { track, value: r.tracks[i].comp }, .Duck { track, value: r.tracks[i].duck }]
 }
 
 /// The controls of its instrument, which the plugins do not have here.

@@ -53,7 +53,7 @@ priv fn find(r: Roll, a: Aim) -> (f32, f32) {
 }
 
 test "every control of the mixer turns with a drag and the wheel, slowly with Shift, and a double click puts it back" {
-    let aims: Vec<Aim> = [.Level { track: 1 }, .Pan { track: 1 }, .Reverb { track: 1 }, .Delay { track: 1 }, .Master]
+    let aims: Vec<Aim> = [.Level { track: 1 }, .Pan { track: 1 }, .Reverb { track: 1 }, .Delay { track: 1 }, .Comp { track: 1 }, .Master]
     // The delay's time goes in steps: it has its own test.
     for i in [0u64, 1, 2, 4, 5] { aims.push(.Effect { index: i }) }
     for a in aims {
@@ -106,8 +106,18 @@ test "the delay's time goes from one to the next with the wheel, and says which"
 
 test "what the mixer changes gets to the sound" {
     let r = mixer(2)
-    for a in [Aim.Level { track: 1 }, .Pan { track: 1 }, .Reverb { track: 1 }, .Delay { track: 1 }, .Master] { r.set_aim(a, 250) }
-    assert r.outbox == [daw.song.Cmd.Level { track: 1, level: 250 }, .Pan { track: 1, pan: 250 }, .Reverb { track: 1, send: 250 }, .Delay { track: 1, send: 250 }, .Master { level: 250 }]
+    for a in [Aim.Level { track: 1 }, .Pan { track: 1 }, .Reverb { track: 1 }, .Delay { track: 1 }, .Comp { track: 1 }, .Master] { r.set_aim(a, 250) }
+    assert r.outbox == [daw.song.Cmd.Level { track: 1, level: 250 }, .Pan { track: 1, pan: 250 }, .Reverb { track: 1, send: 250 }, .Delay { track: 1, send: 250 }, .Comp { track: 1, value: 250 }, .Master { level: 250 }]
+}
+
+test "the compressor knob clamps, marks the song dirty and goes to the engine" {
+    let r = mixer(2)
+    r.set_aim(Aim.Comp { track: 1 }, 1500)
+    assert r.tracks[1].comp == 1000 && r.dirty && r.outbox == [daw.song.Cmd.Comp { track: 1, value: 1000 }]
+    assert r.aim_text(Aim.Comp { track: 1 }) == "100 %"
+    assert r.strip_of(1).any({ c => c == .Comp { track: 1, value: 1000 } })
+    r.set_aim(Aim.Comp { track: 1 }, 0)
+    assert r.tracks[1].comp == 0 && r.outbox[r.outbox.len() - 1] == .Comp { track: 1, value: 0 }
 }
 
 test "a control goes on from where it is when Shift goes down, and a knob turns back at once from its end" {

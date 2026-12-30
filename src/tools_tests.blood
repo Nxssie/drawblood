@@ -69,8 +69,9 @@ priv fn arrive(mut r: daw.roll.Roll) {
 test "the mix, the instrument and the name go back in one step" {
     let r = song()
     let was = daw.vein.write(r)
-    let _ = good(mut r, "set_track", r#"{"track":1,"name":"Drums","instrument":"drum kit","volume_db":-6,"pan":-0.5,"drive":0.3,"duck":1,"mute":true}"#)
-    assert r.tracks[0].name == "Drums" && r.tracks[0].level == 501 && r.tracks[0].pan == 500 && r.tracks[0].drive == 300 && r.tracks[0].mute
+    let _ = good(mut r, "set_track", r#"{"track":1,"name":"Drums","instrument":"drum kit","volume_db":-6,"pan":-0.5,"drive":0.3,"comp":0.4,"duck":1,"mute":true}"#)
+    assert r.tracks[0].name == "Drums" && r.tracks[0].level == 501 && r.tracks[0].pan == 500 && r.tracks[0].drive == 300 && r.tracks[0].comp == 400 && r.tracks[0].mute
+    assert good(mut r, "get_song", "{}").contains("\"comp\":0.4")
     // It is loaded by the plugins' thread; mixing meanwhile does not call it off.
     assert r.coming.len() == 1 && r.swap is .Some(_)
     let _ = good(mut r, "set_track", r#"{"track":1,"preset":"808"}"#)
@@ -114,7 +115,10 @@ test "a track is added and the song is set" {
 }
 
 test "the schemas are JSON" {
-    for t in list() { let _ = std.json.decode<Loose>(t.schema)? }
+    for t in list() {
+        let _ = std.json.decode<Loose>(t.schema)?
+        if t.name == "set_track" { assert t.schema.contains("\"comp\":") }
+    }
 }
 
 @derive(std.Json)
@@ -175,28 +179,29 @@ test "automation talks about every target the same way it listens" {
     let _ = good(mut r, "add_track", r#"{"name":"Lead"}"#)
     let names = [
         "master", "reverb size", "reverb damp", "reverb level", "delay time", "delay repeat", "delay level"
-        "track 1 level", "track 1 pan", "track 1 rev", "track 1 dly", "track 1 drive", "track 1 duck"
+        "track 1 level", "track 1 pan", "track 1 rev", "track 1 dly", "track 1 drive", "track 1 comp", "track 1 duck"
         "track 1 reverb", "track 1 delay", "delay feedback", "track 1 cutoff", "track 2 shape 1"
     ]
     for name in names {
         let said = good(mut r, "set_automation", "{\"target\":\"$name\",\"points\":[[0,0.5]]}")
         assert said.starts_with("Automation of ") && said.ends_with("1 note")
     }
-    assert r.curves.len() == 15
+    assert r.curves.len() == 16
     let seen = good(mut r, "get_song", "{}")
-    for name in ["master", "reverb size", "reverb damp", "reverb level", "delay time", "delay repeat", "delay level", "track 1 level", "track 1 pan", "track 1 rev", "track 1 dly", "track 1 drive", "track 1 duck", "track 1 cutoff", "track 2 shape 1"] {
+    for name in ["master", "reverb size", "reverb damp", "reverb level", "delay time", "delay repeat", "delay level", "track 1 level", "track 1 pan", "track 1 rev", "track 1 dly", "track 1 drive", "track 1 comp", "track 1 duck", "track 1 cutoff", "track 2 shape 1"] {
         assert seen.contains("\"target\":\"$name\"")
     }
     assert !seen.contains("delay size") && !seen.contains("delay damp")
     // Every name get_song gives is one set_automation takes again.
-    for name in ["delay time", "delay repeat", "delay level", "track 2 shape 1", "track 1 cutoff"] {
+    for name in ["delay time", "delay repeat", "delay level", "track 2 shape 1", "track 1 cutoff", "track 1 comp", "track 2 comp"] {
         let said = good(mut r, "set_automation", "{\"target\":\"$name\",\"points\":[[0,1]]}")
         assert said.starts_with("Automation of $name: ")
     }
-    assert r.curves.len() == 15
+    assert r.curves.len() == 17
     // A curve of a track that is not alive is not in get_song, and does not crash it.
     r.curves.push(daw.curve.Curve { target: 6, points: [daw.curve.Point { tick: 0, value: 500 }] })
     r.curves.push(daw.curve.Curve { target: 103 + 24 * 5, points: [daw.curve.Point { tick: 0, value: 500 }] })
+    r.curves.push(daw.curve.Curve { target: 487 + 5, points: [daw.curve.Point { tick: 0, value: 500 }] })
     let seen = good(mut r, "get_song", "{}")
     assert !seen.contains("track 3") && !seen.contains("track 6")
 }

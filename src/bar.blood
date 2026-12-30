@@ -276,6 +276,14 @@ fn Roll.set_drive(mut r: Roll, track: u64, value: u32) {
     r.outbox.push(.Drive { track: track.to_u8(), value: v })
 }
 
+fn Roll.set_comp(mut r: Roll, track: u64, value: u32) {
+    let v = std.num.min(value, 1000)
+    if v == r.tracks[track].comp { return }
+    r.tracks[track].comp = v
+    r.dirty = true
+    r.outbox.push(.Comp { track: track.to_u8(), value: v })
+}
+
 fn Roll.set_duck(mut r: Roll, track: u64, value: u32) {
     let v = std.num.min(value, 1000)
     if v == r.tracks[track].duck { return }

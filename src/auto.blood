@@ -35,9 +35,14 @@ pub fn Roll.auto_static(r: Roll, target: u32) -> u32 {
         let k = (target - 97).to_u64()
         return r.effects[k] * 1000 / daw.mix.most(k)
     }
-    let p = (target - 103).to_u64()
-    let (k, index) = (p / 24, p % 24)
-    if k < r.tracks.len() && index < 24 { return r.param(k, index) }
+    if target < 487 {
+        let p = (target - 103).to_u64()
+        let (k, index) = (p / 24, p % 24)
+        if k < r.tracks.len() && index < 24 { return r.param(k, index) }
+        return 0
+    }
+    let k = (target - 487).to_u64()
+    if k < r.tracks.len() { return r.tracks[k].comp }
     0
 }
 
@@ -49,6 +54,7 @@ pub fn aim_target(a: Aim) -> u32 {
         .Reverb { track } => (track * 6 + 2).to_u32()
         .Delay { track } => (track * 6 + 3).to_u32()
         .Drive { track } => (track * 6 + 4).to_u32()
+        .Comp { track } => (487 + track).to_u32()
         .Duck { track } => (track * 6 + 5).to_u32()
         .Master => 96
         .Effect { index } => (97 + index).to_u32()
@@ -67,7 +73,7 @@ pub fn Roll.auto_name(r: Roll, target: u32) -> str {
         let k = target - 97
         let group = if k < 3 { "Reverb" } else { "Delay" }
         "$group · ${EFFECT_CONTROLS[k.to_u64()].clone()}"
-    } else {
+    } else if target < 487 {
         let p = (target - 103).to_u64()
         let (k, index) = (p / 24, p % 24)
         if k >= r.tracks.len() { return "Automation" }
@@ -75,6 +81,10 @@ pub fn Roll.auto_name(r: Roll, target: u32) -> str {
         let all = daw.inst.params(daw.inst.Kind.of(r.tracks[k].sound.path))
         let p = if index < all.len() && index < 24 { all[index].name.clone() } else { "Control ${index + 1}".clone() }
         "$name · $p"
+    } else {
+        let k = (target - 487).to_u64()
+        if k >= r.tracks.len() { return "Automation" }
+        "${r.tracks[k].name.clone()} · Comp"
     }
 }
 
@@ -88,6 +98,9 @@ pub fn Roll.show_auto(mut r: Roll, target: u32) {
     r.auto_at = target
     if target < 96 {
         let k = (target / 6).to_u64()
+        if k < r.tracks.len() && r.is_alive(k) { r.focus(k) }
+    } else if target >= 487 {
+        let k = (target - 487).to_u64()
         if k < r.tracks.len() && r.is_alive(k) { r.focus(k) }
     } else if target >= 103 {
         let k = ((target - 103) / 24).to_u64()
@@ -114,6 +127,7 @@ fn Roll.auto_choices(r: Roll) -> Vec<(str, u32)> {
     let out: Vec<(str, u32)> = []
     if r.cur < r.tracks.len() {
         for c in 0..6u32 { out.push((r.auto_name(r.cur.to_u32() * 6 + c), r.cur.to_u32() * 6 + c)) }
+        out.push((r.auto_name((487 + r.cur).to_u32()), (487 + r.cur).to_u32()))
         let all = daw.inst.params(daw.inst.Kind.of(r.tracks[r.cur].sound.path))
         if !daw.inst.is_plugin(r.tracks[r.cur].sound.path) {
             for k in 0..all.len() { out.push((r.auto_name(r.cur.to_u32() * 24 + k.to_u32() + 103), r.cur.to_u32() * 24 + k.to_u32() + 103)) }
@@ -249,6 +263,11 @@ fn Roll.static_cmds(r: Roll, target: u32) -> Vec<daw.song.Cmd> {
     if target <= 102 {
         let k = (target - 97).to_u64()
         return [.Effect { index: k.to_u8(), value: r.effects[k] }]
+    }
+    if target >= 487 {
+        let k = (target - 487).to_u64()
+        if k < r.tracks.len() { return [.Comp { track: k.to_u8(), value: r.tracks[k].comp }] }
+        return []
     }
     let p = (target - 103).to_u64()
     let (k, index) = (p / 24, p % 24)
