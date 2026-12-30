@@ -227,7 +227,7 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
             }
         }
         if r.tracks[t].audio {
-            let inks = r.inks(t, .Plain)
+            let (plain, picked) = (r.inks(t, .Plain), r.inks(t, .Picked))
             for i in 0..r.tracks[t].audio_clips.len() {
                 let clip = r.tracks[t].audio_clips[i]
                 if clip.len == 0 { continue }
@@ -235,7 +235,19 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
                 let x1 = c.x_of((clip.start + clip.len).to_f32())
                 if x1 < 0.0 { continue }
                 if x0 > sw { break }
+                let on = clip.picked
+                let hot = at is .AudioClip { track, i: k, .. } && track == t && k == i
+                let boxed = r.hold is .Some(b) && r.boxed_audio(b, t, i)
+                let inks = if on || boxed { picked } else if hot { r.inks(t, .Hot) } else { plain }
+                // What is being moved stays behind, faded.
+                if on && r.hold is .Some(b) && b.moved && (b.grip == .Clips || b.grip == .Left || b.grip == .Right) {
+                    fill(mut v, std.num.max(x0, -2.0), y, std.num.min(x1, sw + 2.0) - std.num.max(x0, -2.0), r.tracks[t].lane - 1.0, over(SURFACE, r.color_of(t), 0.3))
+                    continue
+                }
                 audio_paint(r, mut v, t, x0, x1, y, r.tracks[t].lane, inks, sw)
+                if at is .AudioClip { edge, .. } && hot && edge != .None {
+                    fill(mut v, if edge == .Left { x0 } else { x1 - 2.0 }, y, 2.0, r.tracks[t].lane - 1.0, rgb(STRONG))
+                }
             }
         }
     }
@@ -270,6 +282,22 @@ fn over_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32) {
                     let x1 = c.x_of((if b.grip == .Left { end } else { end + b.by }).to_f32())
                     if x1 < 0.0 || x0 > sw { continue }
                     clip_paint(r, mut v, t, i, x0, x1, if b.grip == .Clips { x0 } else { c.x_of(start.to_f32()) }, y, r.tracks[to].lane, inks, sw, true)
+                }
+            }
+            for k in 0..lanes.len() {
+                let t = lanes[k]
+                if !r.tracks[t].audio { continue }
+                let y = r.lane_y(t) - SONG_TOP
+                if y > h || y + r.tracks[t].lane < 0.0 { continue }
+                let inks = r.inks(t, .Picked)
+                for i in 0..r.tracks[t].audio_clips.len() {
+                    let ac = r.tracks[t].audio_clips[i]
+                    if !ac.picked || ac.len == 0 { continue }
+                    let (start, end) = (ac.start.to_i64(), (ac.start + ac.len).to_i64())
+                    let x0 = c.x_of((if b.grip == .Right { start } else { start + b.by }).to_f32())
+                    let x1 = c.x_of((if b.grip == .Left { end } else { end + b.by }).to_f32())
+                    if x1 < 0.0 || x0 > sw { continue }
+                    audio_paint(r, mut v, t, x0, x1, y, r.tracks[t].lane, inks, sw)
                 }
             }
         } else if b.grip == .Box {

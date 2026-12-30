@@ -86,12 +86,14 @@ drawblood song.vein --wav loop.wav         # the same as `audio`, with any song
 ```
 
 Drop a `.wav` file from the browser, or choose one under "A WAV file...", and the track becomes an
-audio track: the file is one clip from the start of the song, as long as it lasts at the current
-tempo. It plays at its own pitch, with no time-stretching; where the clip is not, the track is
-silent. Its volume, pan, sends, distortion, duck, mute, solo and export work as any other track's.
-Notes cannot be drawn on it, and its instrument is the file: `.vein` files keep its path, relative to
-the song's folder when the file is inside it. If the file is missing the song opens with that track
-silent and says so.
+audio track: the file starts as one clip from the start of the song, as long as it lasts at the
+current tempo. In the arrangement, click an audio clip to select it, drag it in time (Alt ignores the
+grid; it stops at the next clip), drag its edges to trim it, press Ctrl+E to split it and right click
+or Delete to erase it. It plays at its own pitch, with no time-stretching; where no clip is, the
+track is silent. Its volume, pan, sends, distortion, duck, mute, solo and export work as any other
+track's. Notes cannot be drawn on it, and its instrument is the file: `.vein` files keep its path,
+relative to the song's folder when the file is inside it. If the file is missing the song opens with
+that track silent and says so.
 
 VST3 plugins are looked for in `~/.vst3`, `/usr/lib/vst3` and `/usr/local/lib/vst3`.
 
@@ -172,8 +174,8 @@ Settings are kept in `~/.config/drawblood/settings`, one per line.
 - Only VST3 instruments. No effect plugins, no CLAP, no LV2.
 - No automation.
 - Audio tracks play one WAV file per track, without time-stretching: changing the tempo moves where
-  its clip starts and ends in time, it does not stretch the sound. Clips are not moved, trimmed or
-  split yet.
+  its clips start and end in time, it does not stretch the sound. Audio clips are moved, trimmed,
+  split and erased in the arrangement, but not copied or pasted yet.
 - A plugin with random parts may not export exactly the same twice.
 
 ## Contributing
