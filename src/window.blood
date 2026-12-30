@@ -79,6 +79,7 @@ fn listen(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, hits: std.
 pub fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, dt: f32) -> bool {
     r.tell_key()
     r.tick_preview(dt)
+    r.tick_jam(dt)
     let sent = link.with() { l =>
         let n: u64 = 0
         while n < r.outbox.len() && l.push(r.outbox[n]) { n += 1 }

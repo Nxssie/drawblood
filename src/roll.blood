@@ -253,6 +253,8 @@ pub struct Roll {
     coming: Vec<Coming> = []
     /// What is being heard before it is put on a track: `src/preview.blood`.
     preview: Preview = Preview {}
+    /// A pattern on repeat for trying out a sound: `src/jam.blood`.
+    jam: Jam = Jam {}
 }
 
 pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.place(.Notes).h - TOP, 1.0) }
@@ -430,6 +432,8 @@ pub enum Msg {
     Do { wish: Wish }
     /// Frames what is in view: the clip of the notes, or the whole song.
     Fit
+    /// Starts or stops a pattern on repeat on the track in front.
+    Jam
     Help
     /// The list of buffers, where that of "File" was.
     Buffers
@@ -456,6 +460,7 @@ fn input(e: ui.InputEvent) -> ui.Reply<Msg> {
 /// Starts or stops the loop.
 pub fn play(mut r: Roll) {
     r.playing = !r.playing
+    if r.playing { r.jam.on = false }
     // Stopping also ends the recording.
     if !r.playing {
         r.record = false
@@ -616,6 +621,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Piano => r.toggle_piano()
         .Do { wish } => r.wish = .Some(wish)
         .Fit => r.fit_view()
+        .Jam => r.toggle_jam()
         .Help => r.show_help()
         .Buffers => {
             let p = r.place(.Bar)
