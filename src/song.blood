@@ -53,9 +53,9 @@ const HELD: u64 = 1 << 40
 pub struct Note { start: u32, len: u32, pitch: u8, vel: u8 = 100 }
 
 /// A stretch of an audio track's file, in ticks. `offset` is where in the file it starts, in
-/// frames at 48 kHz. A `len` of 0 marks an empty slot.
+/// frames at 48 kHz. A `len` of 0 marks an empty slot. `picked` is only for the window.
 @derive(Copy, Eq, Show)
-pub struct AudioClip { start: u32, len: u32, offset: u32 }
+pub struct AudioClip { start: u32, len: u32, offset: u32, picked: bool = false }
 /// How many stretches of the file an audio track can have.
 pub const MAX_CLIPS: u64 = 64
 
@@ -74,6 +74,9 @@ pub fn ticks_for(frames: u64, tempo: u64) -> u32 {
 /// The first tick that starts at `frame` or later.
 @budget(max_heap_allocs: 0)
 fn tick_from(frame: u64, tempo: u64) -> u64 { (frame * tempo + SCALE - 1) / SCALE }
+
+/// The first tick whose frame is `frame` or after, at `tempo`: `frames_of`, rounded up.
+pub fn tick_for(frame: u64, tempo: u64) -> u32 { tick_from(frame, tempo).to_u32() }
 
 /// The second of each pair of sixteenths, or of eighths, comes later than written. `part` is how much
 /// of the pair the first one takes, in hundredths: 50 is none and 67 a triplet. The notes stay as

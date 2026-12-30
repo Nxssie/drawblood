@@ -54,6 +54,7 @@ pub enum Place {
     LoopTo
     LoopBody
     Clip { track: u64, i: u64, edge: Edge }
+    AudioClip { track: u64, i: u64, edge: Edge }
     Lane { track: u64 }
     /// Under the last lane.
     Below
@@ -92,6 +93,8 @@ pub struct Hold {
     by: i64 = 0
     down: i64 = 0
     copy: bool = false
+    /// The clip grabbed is an audio clip.
+    audio: bool = false
     mods: ui.Mods = ui.Mods {}
 }
 
@@ -142,6 +145,16 @@ fn Roll.clip_near(r: Roll, track: u64, x: f32) -> Option<u64> {
     .None
 }
 
+/// The audio clip at `x` of an audio lane, or whose edge is a few points away.
+fn Roll.audio_near(r: Roll, track: u64, x: f32) -> Option<u64> {
+    for dx in [0.0f32, -4.0, 4.0] {
+        let tick = r.song.tick_at(x + dx)
+        if tick < 0.0 { continue }
+        if audio_in(r.tracks[track].audio_clips, tick.to_u32()) is .Some(i) { return .Some(i) }
+    }
+    .None
+}
+
 pub fn Roll.song_at(r: Roll, x: f32, y: f32) -> Place {
     let w = r.song_w()
     if y < SONG_TOP {
@@ -170,6 +183,13 @@ pub fn Roll.song_at(r: Roll, x: f32, y: f32) -> Place {
             else if long && SOUND_CELL.contains(dx, dy) { .Instrument } else if long && LEVEL_CELL.contains(dx, dy) { .Level } else { .Name }
         return .Head { track: t, spot }
     }
+    if r.tracks[t].audio {
+        let .Some(i) = r.audio_near(t, x) else { return .Lane { track: t } }
+        let c = r.tracks[t].audio_clips[i]
+        let (a, b) = (r.song.x_of(c.start.to_f32()), r.song.x_of((c.start + c.len).to_f32()))
+        let side = std.num.min(7.0, (b - a) * 0.25)
+        return .AudioClip { track: t, i, edge: if x >= b - side { .Right } else if x < a + side { .Left } else { .None } }
+    }
     let .Some(i) = r.clip_near(t, x) else { return .Lane { track: t } }
     let (a, b) = (r.song.x_of(r.tracks[t].clips[i].start.to_f32()), r.song.x_of(r.tracks[t].clips[i].end().to_f32()))
     let side = std.num.min(7.0, (b - a) * 0.25)
@@ -182,6 +202,11 @@ pub fn Roll.clips_first(r: Roll) -> bool { r.place(.Song).h > 0.0 && (r.on_song 
 fn Roll.pick_only(mut r: Roll, track: u64, i: u64) {
     r.pick_none()
     r.tracks[track].clips[i].picked = true
+}
+
+fn Roll.pick_audio_only(mut r: Roll, track: u64, i: u64) {
+    r.pick_none()
+    r.tracks[track].audio_clips[i].picked = true
 }
 
 /// A button went down here. `right` is the right one.
@@ -206,7 +231,7 @@ fn Roll.song_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
         return
     }
     if right {
-        if at is .Clip { .. } | .Lane { .. } | .Below {
+        if at is .Clip { .. } | .AudioClip { .. } | .Lane { .. } | .Below {
             r.hold = .Some(Hold { grip: .Erase, ..hold })
             r.erase_clip_at(x, y)
         }
@@ -255,6 +280,14 @@ fn Roll.song_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
             let c = r.tracks[track].clips[i].clone()
             let grip: Grip = match edge { .None => .Clips, .Left => .Left, .Right => .Right }
             r.hold = .Some(Hold { grip, track, was, from: if grip == .Right { c.end().to_f32() } else { c.start.to_f32() }, ..hold })
+        }
+        .AudioClip { track, i, edge } => {
+            r.focus(track)
+            let was = r.tracks[track].audio_clips[i].picked
+            if !was { if more { r.tracks[track].audio_clips[i].picked = true } else { r.pick_audio_only(track, i) } }
+            let c = r.tracks[track].audio_clips[i]
+            let grip: Grip = match edge { .None => .Clips, .Left => .Left, .Right => .Right }
+            r.hold = .Some(Hold { grip, track, was, from: if grip == .Right { (c.start + c.len).to_f32() } else { c.start.to_f32() }, audio: true, ..hold })
         }
     }
 }
@@ -315,7 +348,7 @@ fn Roll.song_move(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
     match h.grip {
         .Clips => {
             let (by, down) = r.reach((to - h.from).to_i64(), r.row_at(y) - index_of(r.lanes(), h.track))
-            r.hold = .Some(Hold { by, down, copy: mods.cmd, ..h })
+            r.hold = .Some(Hold { by, down, copy: mods.cmd && r.audio_clips_picked() == 0, ..h })
         }
         .Left | .Right => r.hold = .Some(Hold { by: r.trim_by((to - h.from).to_i64(), h.grip == .Left, least), ..h })
         .LoopFrom => {
@@ -335,7 +368,10 @@ fn Roll.song_move(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
 fn Roll.song_up(mut r: Roll) {
     let .Some(h) = r.hold else { return }
     if h.grip == .Box && h.moved {
-        for t in r.lanes() { for i in 0..r.tracks[t].clips.len() { if r.boxed(h, t, i) { r.tracks[t].clips[i].picked = true } } }
+        for t in r.lanes() {
+            for i in 0..r.tracks[t].clips.len() { if r.boxed(h, t, i) { r.tracks[t].clips[i].picked = true } }
+            for i in 0..r.tracks[t].audio_clips.len() { if r.boxed_audio(h, t, i) { r.tracks[t].audio_clips[i].picked = true } }
+        }
     }
     r.hold = .None
     let more = h.mods.shift || h.mods.cmd
@@ -353,10 +389,17 @@ fn Roll.song_up(mut r: Roll) {
                 r.attend()
                 return
             }
-            let .Some(i) = clip_in(r.tracks[h.track].clips, h.from.to_u32()) else { return }
-            if !more {
-                r.pick_only(h.track, i)
-            } else if h.was { r.tracks[h.track].clips[i].picked = false }
+            if h.audio {
+                let i = audio_in(r.tracks[h.track].audio_clips, h.from.to_u32()) ?? return
+                if !more {
+                    r.pick_audio_only(h.track, i)
+                } else if h.was { r.tracks[h.track].audio_clips[i].picked = false }
+            } else {
+                let .Some(i) = clip_in(r.tracks[h.track].clips, h.from.to_u32()) else { return }
+                if !more {
+                    r.pick_only(h.track, i)
+                } else if h.was { r.tracks[h.track].clips[i].picked = false }
+            }
         }
         .Left | .Right => r.trim_clips(h.by, h.grip == .Left, 1)
         .AutoPoint => {
@@ -387,10 +430,30 @@ fn Roll.boxed(r: Roll, h: Hold, track: u64, i: u64) -> bool {
     c.start.to_f32() < std.num.max(t, h.tick) && c.end().to_f32() > std.num.min(t, h.tick) && top < std.num.max(row, h.from) && top + r.tracks[track].lane > std.num.min(row, h.from)
 }
 
+/// Whether the box being drawn touches an audio clip.
+fn Roll.boxed_audio(r: Roll, h: Hold, track: u64, i: u64) -> bool {
+    if h.grip != .Box || !h.moved { return false }
+    let c = r.tracks[track].audio_clips[i]
+    if c.len == 0 { return false }
+    let (x, y) = r.pointer(.Song)
+    let t = r.song.tick_at(x)
+    let row = y + r.song.y
+    let top = r.lane_y(track) + r.song.y
+    c.start.to_f32() < std.num.max(t, h.tick) && (c.start + c.len).to_f32() > std.num.min(t, h.tick) && top < std.num.max(row, h.from) && top + r.tracks[track].lane > std.num.min(row, h.from)
+}
+
 fn Roll.erase_clip_at(mut r: Roll, x: f32, y: f32) {
-    let .Clip { track, i, .. } = r.song_at(x, y) else { return }
-    r.pick_only(track, i)
-    r.erase_clips()
+    match r.song_at(x, y) {
+        .Clip { track, i, .. } => {
+            r.pick_only(track, i)
+            r.erase_clips()
+        }
+        .AudioClip { track, i, .. } => {
+            r.pick_audio_only(track, i)
+            r.erase_clips()
+        }
+        _ => {}
+    }
 }
 
 fn Roll.song_view_h(r: Roll) -> f32 { std.num.max(r.place(.Song).h - SONG_TOP, 1.0) }
@@ -485,11 +548,13 @@ fn Roll.split_clips(mut r: Roll) {
     if r.busy() || r.place(.Song).h == 0.0 { return }
     let done = false
     let (x, y) = r.pointer(.Song)
-    if x >= 0.0 && y >= 0.0 && r.song_at(x, y) is .Clip { track, .. } { done = r.split_at(track, r.song.snap(r.song.tick_at(x), false).to_u32()) }
+    let hit: Place = if x >= 0.0 && y >= 0.0 { r.song_at(x, y) } else { .Corner }
+    if hit is .Clip { track, .. } { done = r.split_at(track, r.song.snap(r.song.tick_at(x), false).to_u32()) }
+    else if hit is .AudioClip { track, .. } { done = r.split_audio_at(track, r.song.snap(r.song.tick_at(x), false).to_u32()) }
     else {
         for t in r.lanes() {
-            let i = clip_in(r.tracks[t].clips, r.head.to_u32()) ?? continue
-            if r.tracks[t].clips[i].picked && r.split_at(t, r.head.to_u32()) { done = true }
+            if clip_in(r.tracks[t].clips, r.head.to_u32()) is .Some(i) && r.tracks[t].clips[i].picked && r.split_at(t, r.head.to_u32()) { done = true }
+            if audio_in(r.tracks[t].audio_clips, r.head.to_u32()) is .Some(i) && r.tracks[t].audio_clips[i].picked && r.split_audio_at(t, r.head.to_u32()) { done = true }
         }
     }
     if !done { r.says = "Point at a clip to split it, or select it and put the playhead on it" }
@@ -516,9 +581,16 @@ fn Roll.song_key(mut r: Roll, m: Msg) -> bool {
     if r.busy() { return true }
     r.says = ""
     match m {
-        .All => for t in r.lanes() { for i in 0..r.tracks[t].clips.len() { r.tracks[t].clips[i].picked = true } }
+        .All => for t in r.lanes() {
+            for i in 0..r.tracks[t].clips.len() { r.tracks[t].clips[i].picked = true }
+            for i in 0..r.tracks[t].audio_clips.len() { if r.tracks[t].audio_clips[i].len > 0 { r.tracks[t].audio_clips[i].picked = true } }
+        }
         .Copy | .Cut => {
             if r.clips_picked() == 0 { return true }
+            if r.audio_clips_picked() > 0 {
+                r.says = "Audio clips cannot be copied yet"
+                return true
+            }
             r.copy_clips()
             let (from, to) = r.clips_extent()
             // So pasting goes right after them, on the same tracks.
@@ -535,6 +607,10 @@ fn Roll.song_key(mut r: Roll, m: Msg) -> bool {
         }
         .Again => {
             if r.clips_picked() == 0 { return true }
+            if r.audio_clips_picked() > 0 {
+                r.says = "Audio clips cannot be repeated yet"
+                return true
+            }
             let (from, to) = r.clips_extent()
             r.move_clips((to - from).to_i64(), 0, true)
             r.song_reveal(to.to_f32(), (to + (to - from)).to_f32())
@@ -637,7 +713,7 @@ pub fn Roll.song_cursor(r: Roll, x: f32, y: f32) -> ui.PointerCursor {
     match r.song_at(x, y) {
         .LoopFrom | .LoopTo => .ResizeEW
         .HeadEdge { .. } => .ResizeNS
-        .Clip { edge, .. } => if edge == .None { .Pointer } else { .ResizeEW }
+        .Clip { edge, .. } | .AudioClip { edge, .. } => if edge == .None { .Pointer } else { .ResizeEW }
         .LoopBody | .Add => .Pointer
         .Head { spot, .. } => if spot == .Name { .Default } else { .Pointer }
         _ => .Default

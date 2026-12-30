@@ -48,6 +48,27 @@ fn place(mut clips: Vec<Clip>, move c: Clip) {
     }
 }
 
+/// Which audio clip a tick falls in.
+pub fn audio_in(clips: Vec<daw.song.AudioClip>, tick: u32) -> Option<u64> {
+    let (lo, hi) = (0u64, clips.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if clips[mid].start + clips[mid].len <= tick { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < clips.len() && clips[lo].start <= tick && clips[lo].len > 0 { .Some(lo) } else { .None }
+}
+
+/// Puts an audio clip where its start says. Nothing may be there.
+fn place_audio(mut clips: Vec<daw.song.AudioClip>, move c: daw.song.AudioClip) {
+    let i = clips.len()
+    let start = c.start
+    clips.push(move c)
+    while i > 0 && clips[i - 1].start > start {
+        clips.swap(i - 1, i)
+        i -= 1
+    }
+}
+
 /// Makes room for a note no clip has: grows the clip beside it, or makes one, by whole bars.
 /// Returns whether it had to.
 fn cover(mut clips: Vec<Clip>, n: daw.song.Note) -> bool {
@@ -225,12 +246,31 @@ fn Roll.rework(mut r: Roll, lift: bool, pieces: Vec<Piece>) {
         }
         drafts.push(move d)
     }
-    r.pick_none()
+    r.pick_none_notes()
     for d in drafts { r.adopt(d) }
 }
 
-fn Roll.pick_none(mut r: Roll) {
+fn Roll.pick_none_notes(mut r: Roll) {
     for t in 0..r.tracks.len() { for i in 0..r.tracks[t].clips.len() { r.tracks[t].clips[i].picked = false } }
+}
+
+fn Roll.pick_none_audio(mut r: Roll) {
+    for t in 0..r.tracks.len() { for i in 0..r.tracks[t].audio_clips.len() { r.tracks[t].audio_clips[i].picked = false } }
+}
+
+fn Roll.pick_none(mut r: Roll) {
+    r.pick_none_notes()
+    r.pick_none_audio()
+}
+
+/// How many audio clips are selected.
+pub fn Roll.audio_clips_picked(r: Roll) -> u64 {
+    let n: u64 = 0
+    for t in 0..r.tracks.len() {
+        if !r.is_alive(t) { continue }
+        for c in r.tracks[t].audio_clips { if c.len > 0 && c.picked { n += 1 } }
+    }
+    n
 }
 
 /// The selected clips and their notes, where they are.
@@ -246,7 +286,11 @@ fn Roll.taken(r: Roll) -> Vec<Piece> {
 
 pub fn Roll.clips_picked(r: Roll) -> u64 {
     let n: u64 = 0
-    for t in 0..r.tracks.len() { if r.is_alive(t) { for c in r.tracks[t].clips { if c.picked { n += 1 } } } }
+    for t in 0..r.tracks.len() {
+        if !r.is_alive(t) { continue }
+        for c in r.tracks[t].clips { if c.picked { n += 1 } }
+        for c in r.tracks[t].audio_clips { if c.len > 0 && c.picked { n += 1 } }
+    }
     n
 }
 
@@ -262,12 +306,36 @@ fn index_of(lanes: Vec<u64>, track: u64) -> i64 {
     0
 }
 
+/// How far the selected audio clips can move by `ticks` without overlapping a neighbour or going
+/// before the start of the song.
+fn Roll.audio_reach(r: Roll, ticks: i64) -> i64 {
+    let d = ticks
+    for t in 0..r.tracks.len() {
+        if !r.is_alive(t) { continue }
+        let cs = r.tracks[t].audio_clips
+        for i in 0..cs.len() {
+            let c = cs[i]
+            if !c.picked || c.len == 0 { continue }
+            d = std.num.max(d, -c.start.to_i64())
+            for j in 0..cs.len() {
+                if j == i || cs[j].picked || cs[j].len == 0 { continue }
+                let o = cs[j]
+                if o.start >= c.start + c.len { d = std.num.min(d, o.start.to_i64() - (c.start + c.len).to_i64()) }
+                else if o.start + o.len <= c.start { d = std.num.max(d, (o.start + o.len).to_i64() - c.start.to_i64()) }
+                else { return 0 }
+            }
+        }
+    }
+    d
+}
+
 /// How far the selected clips can really go when asked to move by that much: they stop at the
-/// start of the song and at the first and last tracks.
+/// start of the song and at the first and last tracks. Audio clips stay on their own track.
 fn Roll.reach(r: Roll, ticks: i64, down: i64) -> (i64, i64) {
     let lanes = r.lanes()
     let (first, last) = (LAST, 0i64)
     let (top, bottom) = (lanes.len().to_i64(), 0i64)
+    let audio = false
     for k in 0..lanes.len() {
         for c in r.tracks[lanes[k]].clips {
             if !c.picked { continue }
@@ -276,15 +344,40 @@ fn Roll.reach(r: Roll, ticks: i64, down: i64) -> (i64, i64) {
             top = std.num.min(top, k.to_i64())
             bottom = std.num.max(bottom, k.to_i64())
         }
+        for c in r.tracks[lanes[k]].audio_clips {
+            if !c.picked || c.len == 0 { continue }
+            audio = true
+            first = std.num.min(first, c.start.to_i64())
+            last = std.num.max(last, (c.start + c.len).to_i64())
+        }
     }
     if last == 0 { return (0, 0) }
-    (std.num.clamp(ticks, -first, std.num.max(LAST - last, 0)), std.num.clamp(down, -top, lanes.len().to_i64() - 1 - bottom))
+    let dt = std.num.clamp(ticks, -first, std.num.max(LAST - last, 0))
+    if audio { return (r.audio_reach(dt), 0) }
+    (dt, std.num.clamp(down, -top, lanes.len().to_i64() - 1 - bottom))
+}
+
+/// Moves the selected audio clips in time, keeping their order on their tracks.
+fn Roll.move_audio_clips(mut r: Roll, dt: i64) {
+    if dt == 0 { return }
+    for t in 0..r.tracks.len() {
+        if !r.is_alive(t) { continue }
+        if !r.tracks[t].audio_clips.any({ c => c.picked }) { continue }
+        r.touch(t)
+        for i in 0..r.tracks[t].audio_clips.len() {
+            if !r.tracks[t].audio_clips[i].picked { continue }
+            let start = r.tracks[t].audio_clips[i].start
+            r.tracks[t].audio_clips[i].start = (start.to_i64() + dt).to_u32()
+        }
+        r.push_audio_clips(t)
+    }
 }
 
 /// Moves the selected clips, or leaves copies there, as far as `reach` lets them.
 fn Roll.move_clips(mut r: Roll, ticks: i64, down: i64, copy: bool) {
     let (dt, dk) = r.reach(ticks, down)
     if dt == 0 && dk == 0 { return }
+    r.move_audio_clips(dt)
     let lanes = r.lanes()
     let all = r.taken()
     for i in 0..all.len() {
@@ -300,6 +393,7 @@ fn Roll.trim_clips(mut r: Roll, by: i64, left: bool, least: i64) {
     let all = r.taken()
     let d = r.trim_by(by, left, least)
     if d == 0 { return }
+    r.trim_audio_by(d, left)
     for i in 0..all.len() {
         let c = all[i].clip.clone()
         let kept: Vec<daw.song.Note> = []
@@ -320,9 +414,36 @@ fn Roll.trim_clips(mut r: Roll, by: i64, left: bool, least: i64) {
     r.rework(true, all)
 }
 
+/// Trims the selected audio clips by `d`: the left edge moves start, len and the offset into the
+/// file; the right edge only changes len.
+fn Roll.trim_audio_by(mut r: Roll, d: i64, left: bool) {
+    let tempo = r.tempo.to_u64()
+    for t in 0..r.tracks.len() {
+        if !r.is_alive(t) { continue }
+        if !r.tracks[t].audio_clips.any({ c => c.picked }) { continue }
+        r.touch(t)
+        for i in 0..r.tracks[t].audio_clips.len() {
+            if !r.tracks[t].audio_clips[i].picked { continue }
+            let c = r.tracks[t].audio_clips[i]
+            let start = (c.start.to_i64() + if left { d } else { 0 }).to_u32()
+            let len = (c.len.to_i64() - if left { d } else { -d }).to_u32()
+            r.tracks[t].audio_clips[i].start = start
+            r.tracks[t].audio_clips[i].len = len
+            if left {
+                let f0 = daw.song.frames_of(c.start.to_u64(), tempo).to_i64()
+                let f1 = daw.song.frames_of(start.to_u64(), tempo).to_i64()
+                let off = c.offset.to_i64() + f1 - f0
+                r.tracks[t].audio_clips[i].offset = std.num.clamp(off, 0, std.u32.MAX.to_i64()).to_u32()
+            }
+        }
+        r.push_audio_clips(t)
+    }
+}
+
 /// How far those edges can go: no clip gets shorter than `least`, or than it was if it is less.
 fn Roll.trim_by(r: Roll, by: i64, left: bool, least: i64) -> i64 {
     let d = by
+    let tempo = r.tempo.to_u64()
     for t in 0..r.tracks.len() {
         if !r.is_alive(t) { continue }
         for c in r.tracks[t].clips {
@@ -330,11 +451,54 @@ fn Roll.trim_by(r: Roll, by: i64, left: bool, least: i64) -> i64 {
             let most = std.num.max(c.len.to_i64() - least, 0)
             if left { d = std.num.clamp(d, -c.start.to_i64(), most) } else { d = std.num.clamp(d, -most, LAST - c.end().to_i64()) }
         }
+        let cs = r.tracks[t].audio_clips
+        for i in 0..cs.len() {
+            let c = cs[i]
+            if !c.picked || c.len == 0 { continue }
+            let (start, end) = (c.start.to_i64(), (c.start + c.len).to_i64())
+            let most = std.num.max(c.len.to_i64() - least, 0)
+            if left {
+                d = std.num.clamp(d, -start, most)
+                // Never before the file starts: its offset may not go under 0.
+                let f0 = daw.song.frames_of(c.start.to_u64(), tempo).to_i64()
+                let need = f0 - c.offset.to_i64()
+                if need > 0 {
+                    let at = daw.song.tick_for(need.to_u64(), tempo).to_i64()
+                    d = std.num.max(d, at - start)
+                }
+                // Stop at whatever is before it on the lane.
+                for j in 0..cs.len() {
+                    if j == i || cs[j].len == 0 { continue }
+                    let o = cs[j]
+                    if o.start + o.len <= c.start { d = std.num.max(d, (o.start + o.len).to_i64() - start) }
+                }
+            } else {
+                d = std.num.clamp(d, -most, LAST - end)
+                for j in 0..cs.len() {
+                    if j == i || cs[j].len == 0 { continue }
+                    let o = cs[j]
+                    if o.start >= c.start + c.len { d = std.num.min(d, o.start.to_i64() - end) }
+                }
+            }
+        }
     }
     d
 }
 
+fn Roll.erase_audio_picked(mut r: Roll) {
+    for t in 0..r.tracks.len() {
+        if !r.is_alive(t) { continue }
+        if !r.tracks[t].audio_clips.any({ c => c.picked }) { continue }
+        r.touch(t)
+        let kept: Vec<daw.song.AudioClip> = []
+        for c in r.tracks[t].audio_clips { if !c.picked { kept.push(c) } }
+        r.tracks[t].audio_clips = kept
+        r.push_audio_clips(t)
+    }
+}
+
 fn Roll.erase_clips(mut r: Roll) {
+    r.erase_audio_picked()
     let none: Vec<Piece> = []
     r.rework(true, none)
 }
@@ -349,6 +513,27 @@ fn Roll.split_at(mut r: Roll, track: u64, tick: u32) -> bool {
     r.tracks[track].clips[i].len = tick - c.start
     place(mut r.tracks[track].clips, Clip { start: tick, len: c.end() - tick, ..c })
     r.tracks[track].stale = true
+    true
+}
+
+/// The audio clip at a point of time of a track becomes two, at the same place in its file.
+fn Roll.split_audio_at(mut r: Roll, track: u64, tick: u32) -> bool {
+    let .Some(i) = audio_in(r.tracks[track].audio_clips, tick) else { return false }
+    let c = r.tracks[track].audio_clips[i]
+    if tick == c.start || c.len == 0 { return false }
+    if r.tracks[track].audio_clips.len() >= daw.song.MAX_CLIPS { return false }
+    let tempo = r.tempo.to_u64()
+    let delta = daw.song.frames_of(tick.to_u64(), tempo) - daw.song.frames_of(c.start.to_u64(), tempo)
+    let offset = std.num.min(c.offset.to_u64() + delta, std.u32.MAX.to_u64()).to_u32()
+    r.touch(track)
+    r.tracks[track].audio_clips[i].len = tick - c.start
+    place_audio(mut r.tracks[track].audio_clips, daw.song.AudioClip {
+        start: tick
+        len: c.start + c.len - tick
+        offset
+        picked: c.picked
+    })
+    r.push_audio_clips(track)
     true
 }
 
