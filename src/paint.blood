@@ -460,6 +460,11 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 'r' }, none, .Record)
     v.key(ui.KeyIn.Char { ch: 'q' }, none, .Quantise)
     v.key(ui.KeyIn.Char { ch: 'h' }, none, .Humanise)
+    if !r.piano.on {
+        v.key(ui.KeyIn.Char { ch: 'g' }, none, .Legato)
+        v.key(ui.KeyIn.Char { ch: 'u' }, none, .Strum)
+        v.key(ui.KeyIn.Char { ch: 'i' }, none, .Arpeggio)
+    }
     v.key(ui.KeyIn.Char { ch: 's' }, ctrl, .Save)
     v.key(ui.KeyIn.Char { ch: 'z' }, ctrl, .Undo)
     // With Shift, Wayland sends the capital.
