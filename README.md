@@ -133,19 +133,22 @@ With several windows open, it works on the last one opened.
 
 The Session tab is a grid of clips for launching live. The columns are scenes, numbered 1 upwards,
 and there are at least eight; each row is a track, and each cell is one of the clips that track
-already has in the arrangement, in order of start. The clips are not copied or saved: the song file
-stays as it is, and the session view is only what is playing now. An empty cell is just that, and
-audio tracks show "audio" and take no clips.
+already has in the arrangement, in order of start. An audio track shows its audio clips, named after
+the file, and launches them the same way. The clips are not copied or saved: the song file stays as
+it is, and the session view is only what is playing now. An empty cell is just that.
 
 Click a cell to launch that clip: it loops over the arrangement until stopped. Clicking a cell that
 is playing or queued stops that track, which goes back to playing its arrangement. While the song
 plays, a launch or a stop waits for the next bar (shown with an outline and a small mark while
 queued); from stopped, clicking a cell starts the song from bar 1 at once. A track with a session
 clip plays only that clip; a track without one keeps playing the arrangement. The track head stops
-that track's session clip and focuses the track. Clicking a scene number launches every track's clip
-in that column (a track with no clip there is stopped on the bar); "Stop all" (or Shift+Escape)
-returns every track to the arrangement on the next bar. Stop or seek ends every session clip too.
-Tab cycles the views; Ctrl+Z does not undo session launches, because they change nothing in the song.
+that track's session clip and focuses the track. Clicking a scene number, or pressing 1 to 8 while
+the session is showing, launches every track's clip in that column (a track with no clip there is
+stopped on the bar); "Stop all" (or 0, or Shift+Escape) returns every track to the arrangement on
+the next bar. The arrows choose a cell and Enter launches it. The wheel scrolls the tracks, and
+Shift+wheel (or a sideways wheel) the scenes; the scene numbers and track heads stay fixed, with
+thin scroll bars where the grid overflows. Stop or seek ends every session clip too. Tab cycles the
+views; Ctrl+Z does not undo session launches, because they change nothing in the song.
 
 On the piano roll, click to draw a note, drag it to move it, drag its end to stretch it and right
 click to erase it.
