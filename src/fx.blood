@@ -1,0 +1,96 @@
+/// The insert effect of a track: choosing one, bypassing it and what the window says about it.
+/// The plugin itself lives on the plugins' thread, like the instrument; only its pointer travels
+/// to the realtime thread, through `Link.fxhosts` and `Cmd.FxHost`.
+namespace daw.roll
+
+/// An effect chosen for a track whose load has not answered yet.
+pub struct FxComing { track: u64, path: str }
+
+/// An effect the host has yet to be asked for. `state` is restored when it is not empty, and
+/// `reload` reloads the same path only to put another state in it (undo).
+pub struct FxSwap { track: u64, path: str, state: str = "", reload: bool = false }
+
+/// Takes the effect's state of now, and says whether it really changed. If not, the saved one stays.
+pub fn Track.hear_fx(mut t: Track, state: str) -> bool {
+    if state.is_empty() || state == t.fx_heard { return false }
+    t.fx_heard = state.clone()
+    t.fx_state = state.clone()
+    true
+}
+
+/// Puts an effect on a track, or takes it away with an empty path. The host does the loading;
+/// `Desk.hear` puts it on the track once it is ready.
+pub fn Roll.set_fx(mut r: Roll, track: u64, path: str) {
+    if track >= r.tracks.len() { return }
+    let already = r.fx_coming.any({ c => c.track == track && c.path == path })
+    let other = !already && r.fx_coming.any({ c => c.track == track })
+    r.fx_coming.retain() { c => c.track != track }
+    let here = r.tracks[track].fx_path == path
+    if !here { r.fx_coming.push(FxComing { track, path: path.clone() }) }
+    // One it already has still has to be asked for if another is on its way.
+    if if here { other } else { !already } {
+        r.fx_swaps.retain() { s => s.track != track }
+        r.fx_swaps.push(FxSwap { track, path: path.clone() })
+    }
+}
+
+/// Turns the track's effect on or off without unloading it.
+pub fn Roll.set_fx_on(mut r: Roll, track: u64, on: bool) {
+    if track >= r.tracks.len() || r.tracks[track].fx_on == on { return }
+    r.tracks[track].fx_on = on
+    r.dirty = true
+    r.outbox.push(.FxOn { track: track.to_u8(), on })
+}
+
+/// Puts back what undo or a tool had for an effect: its path, its state and whether it is on.
+pub fn Roll.restore_fx(mut r: Roll, track: u64, path: str, state: str, on: bool) {
+    if track >= r.tracks.len() { return }
+    r.set_fx_on(track, on)
+    let same_path = r.tracks[track].fx_path == path
+    let same_state = r.tracks[track].fx_state == state
+    if same_path && same_state {
+        let pending = r.fx_coming.any({ c => c.track == track && c.path != path }) || r.fx_swaps.any({ s => s.track == track })
+        if !pending { return }
+        r.set_fx(track, path)
+        return
+    }
+    r.tracks[track].fx_state = state.clone()
+    if path.is_empty() {
+        if same_path { return }
+        r.set_fx(track, "")
+        return
+    }
+    r.fx_coming.retain() { c => c.track != track }
+    r.fx_coming.push(FxComing { track, path: path.clone() })
+    r.fx_swaps.retain() { s => s.track != track }
+    r.fx_swaps.push(FxSwap { track, path: path.clone(), state: state.clone(), reload: true })
+}
+
+/// The VST3 plugins a track can use as an effect, in the order they are listed.
+pub fn Roll.fx_choices(r: Roll) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in r.instruments { if daw.inst.is_plugin(p) { out.push(p.clone()) } }
+    out
+}
+
+/// What the effect cell says: none, or the effect's name and whether it is bypassed.
+pub fn Roll.fx_text(r: Roll, track: u64) -> str {
+    let path = r.tracks[track].fx_path.clone()
+    if path.is_empty() {
+        for c in r.fx_coming { if c.track == track { path = c.path.clone() } }
+    }
+    if path.is_empty() { return "FX: none" }
+    "FX${if r.tracks[track].fx_on { "" } else { " off" }}: ${label(path)}"
+}
+
+/// A click on the effect cell: opens its window when it has one, or the list of effects.
+pub fn Roll.fx_cell(mut r: Roll, track: u64) {
+    if track >= r.tracks.len() { return }
+    r.focus(track)
+    if !r.tracks[track].fx_path.is_empty() {
+        r.fx_editor = .Some(track)
+        return
+    }
+    let p = r.place(.Mixer)
+    r.open_menu(.Fx { track }, p.x + r.strip_x(track) + STRIP_W * 0.5, p.y + 44.0)
+}

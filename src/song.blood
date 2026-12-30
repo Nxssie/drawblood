@@ -166,6 +166,10 @@ pub enum Cmd {
     /// Counts in for `frames`: the metronome alone, one click a beat, and nothing else sounds.
     /// Code 27 in the queue (26 is for comp).
     Countdown { frames: u32 }
+    /// The track's effect plays on what was left in `Link.fxhosts`. Code 28.
+    FxHost { track: u8 }
+    /// Turns its effect on or off without unloading it. Code 29.
+    FxOn { track: u8, on: bool }
 }
 
 /// What a track plays on: one of our instruments, or a plugin. A plugin wants the notes of a whole cycle
@@ -240,6 +244,9 @@ pub struct Part {
     /// for all of them and for kicks.
     beats: [u64; 2] = [0u64; 2]
     at: u64 = 0
+    /// Its insert effect, if it has one, and whether it is on.
+    fx: Option<daw.vst3.Plugin> = .None
+    fx_on: bool = true
     /// An audio track plays `sample` where its `clips` say, and has no notes.
     audio: bool = false
     sample: daw.inst.Sample = daw.inst.Sample {}
@@ -560,7 +567,8 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             if i < daw.inst.PARAMS { s.params_at[k * daw.inst.PARAMS + i] = value }
             s.parts[k].synth.own.set(i, value)
         }
-        .Host { .. } | .Load => {}
+        .Host { .. } | .FxHost { .. } | .Load => {}
+        .FxOn { track, on } => s.parts[track.to_u64() % MAX_TRACKS].fx_on = on
         .Clip { track, slot, start, len, offset } => {
             let k = track.to_u64()
             let i = slot.to_u64()
@@ -674,6 +682,8 @@ fn Walk.span(w: Walk, frames: u64) -> (u64, u64, u64, u64) {
 @budget(max_heap_allocs: 0)
 pub fn Part.quiet(p: Part, start: Walk, frames: u64) -> bool {
     if start.counting { return true }
+    // An effect may ring on with its own tail after its track has stopped playing.
+    if p.fx is .Some(_) && p.fx_on { return false }
     if p.audio { return p.audio_quiet(start, frames) }
     if p.synth.hosted || p.held[0] | p.held[1] != 0 || p.synth.own.active() { return false }
     if !start.playing { return true }
@@ -945,6 +955,8 @@ pub struct Link {
     /// it plays on and its `Sample`. They only change while the queue is empty, and `Cmd.Host`
     /// tells the realtime thread to look.
     hosts: Vec<std.sync.Atomic<u64>>
+    /// Five words for each track's effect, or a 0: `Cmd.FxHost` tells the realtime thread to look.
+    fxhosts: Vec<std.sync.Atomic<u64>>
     /// The `std.hot` box of a `Song`, for `Cmd.Load`.
     song: std.sync.Atomic<u64>
     /// Two words per command. Only the window moves `tail` and only the realtime thread `head`.
@@ -974,7 +986,7 @@ fn zero() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
 
 pub fn Link.new() -> Link {
     Link {
-        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), song: zero(), words: Vec.zeroed_atomic_u64(QUEUE * 3), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
+        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), fxhosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), song: zero(), words: Vec.zeroed_atomic_u64(QUEUE * 3), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
         keys: Vec.zeroed_atomic_u64(KEYS), keys_head: zero(), keys_tail: zero(), peaks: Vec.zeroed_atomic_u64(MAX_TRACKS + 1)
         origin: zero(), played: zero(), when: zero(), delay: zero(), tempo: std.sync.Atomic.new(TEMPO), loop_len: std.sync.Atomic.new(1u64)
     }
@@ -1046,6 +1058,8 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .Swing { swing } => (19, swing.part.to_u64() << 1 | if swing.eighths { 1 } else { 0 }, 0)
         .Clip { track, slot, start, len, offset } => (25 | track.to_u64() << 8 | slot.to_u64() << 12 | start.to_u64() << 20, len.to_u64() | offset.to_u64() << 32, 0)
         .Countdown { frames } => (27, frames.to_u64(), 0)
+        .FxHost { track } => (28, track.to_u64(), 0)
+        .FxOn { track, on } => (29, track.to_u64(), if on { 1 } else { 0 })
     }
     let i = tail % QUEUE * 3
     l.words[i].store(a, .Relaxed)
@@ -1095,6 +1109,8 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         19 => .Swing { swing: Swing { part: (b >> 1).to_u32(), eighths: b & 1 == 1 } }
         25 => .Clip { track: (a >> 8 & 0xf).to_u8(), slot: (a >> 12 & 0x3f).to_u8(), start: (a >> 20).to_u32(), len: (b & 0xffff_ffff).to_u32(), offset: (b >> 32).to_u32() }
         27 => .Countdown { frames: b.to_u32() }
+        28 => .FxHost { track: b.to_u8() }
+        29 => .FxOn { track: b.to_u8(), on: d == 1 }
         _ => .Host { track: b.to_u8() }
     })
 }

@@ -1,0 +1,170 @@
+/// The effect of a track: choosing it, bypassing it, the mixer cell, the file and the tools.
+namespace daw.roll
+
+const FX_MODS: ui.Mods = ui.Mods {}
+
+priv fn fx_song() -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Mixer, instruments: [daw.inst.DRUMS.clone(), "/fx/Comp.vst3", "/fx/Reverb.vst3"] }
+    r
+}
+
+priv fn fx_say(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+priv fn press_mixer(mut r: Roll, x: f32, y: f32, right: bool) {
+    let top = r.place(.Mixer).y
+    if right { fx_say(mut r, .Erase { x, y: y + top }); fx_say(mut r, .Release) } else {
+        fx_say(mut r, .Point { x, y: y + top, mods: FX_MODS })
+        fx_say(mut r, .Press { x, y: y + top, mods: FX_MODS })
+        fx_say(mut r, .Release)
+    }
+}
+
+test "choosing an effect asks the host and the answer puts it on the track" {
+    let r = fx_song()
+    assert r.fx_text(0) == "FX: none"
+    r.set_fx(0, "/fx/Comp.vst3")
+    assert r.fx_swaps.len() == 1 && r.fx_swaps[0].path == "/fx/Comp.vst3" && r.fx_swaps[0].state == ""
+    assert r.fx_coming.len() == 1 && r.fx_text(0) == "FX: Comp"
+    provide { std.sys.Stdio.Null } {
+        let k = daw.host.Desk.new()
+        k.hear(mut r, .LoadedFx { track: 0, ticket: 0, path: "/fx/Comp.vst3", plugin: .None, heard: "QUJD" })
+        k.hear(mut r, .LoadedFx { track: 0, ticket: 0, path: "/fx/Reverb.vst3", plugin: .None, heard: "WQ==" })
+    }
+    // The last LoadedFx has the same ticket here only because no ticket was bumped; the path decides.
+    assert r.tracks[0].fx_path == "/fx/Reverb.vst3" && r.tracks[0].fx_state == "WQ==" && r.tracks[0].fx_heard == "WQ=="
+    assert r.fx_coming.is_empty() && r.dirty && r.fx_text(0) == "FX: Reverb"
+    r.outbox = []
+    r.set_fx_on(0, false)
+    assert !r.tracks[0].fx_on && r.outbox == [daw.song.Cmd.FxOn { track: 0, on: false }] && r.fx_text(0) == "FX off: Reverb"
+    r.set_fx_on(0, true)
+    // Another one on its way can be called off by choosing what is still there.
+    r.fx_swaps = []
+    r.set_fx(0, "/fx/Comp.vst3")
+    r.set_fx(0, "/fx/Reverb.vst3")
+    assert r.fx_coming.is_empty() && r.fx_swaps.len() == 1 && r.fx_swaps[0].path == "/fx/Reverb.vst3"
+    // A failure says why and leaves the song as it was.
+    r.fx_swaps = []
+    r.set_fx(0, "/fx/Comp.vst3")
+    provide { std.sys.Stdio.Null } {
+        let k = daw.host.Desk.new()
+        k.hear(mut r, .FxFailed { track: 0, ticket: 0, path: "/fx/Comp.vst3", why: "it is not an effect" })
+    }
+    assert r.tracks[0].fx_path == "/fx/Reverb.vst3" && r.says == "Comp: it is not an effect"
+}
+
+test "the effect menu lists none, the plugins and bypass, and each line does its thing" {
+    let r = fx_song()
+    let lines = r.lines(.Fx { track: 0 })
+    assert lines.len() == 4
+    assert lines[0] == ("None", true) && lines[1] == ("Comp", false) && lines[2] == ("Reverb", false)
+    assert lines[3] == ("Bypass   off", false)
+    let _ = r.menu_pick(.Fx { track: 0 }, 2)
+    assert r.fx_swaps.len() == 1 && r.fx_swaps[0].path == "/fx/Reverb.vst3" && r.fx_coming.len() == 1
+    r.tracks[0].fx_path = "/fx/Reverb.vst3"
+    r.fx_swaps = []
+    r.fx_coming = []
+    let lines = r.lines(.Fx { track: 0 })
+    assert lines[0] == ("None", false) && lines[2] == ("Reverb", true) && lines[3] == ("Bypass   off", false)
+    let _ = r.menu_pick(.Fx { track: 0 }, 3)
+    assert !r.tracks[0].fx_on && r.lines(.Fx { track: 0 })[3] == ("Bypass   on", true)
+    let _ = r.menu_pick(.Fx { track: 0 }, 0)
+    assert r.fx_swaps.len() == 1 && r.fx_swaps[0].path == "" && r.fx_coming.len() == 1
+}
+
+test "the mixer's FX cell opens the menu when empty and the effect's window when not" {
+    let r = fx_song()
+    r.add_track()
+    r.focus(0)
+    let x = r.strip_x(0)
+    let s = Strip.at(x, STRIP_W, r.place(.Mixer).h)
+    assert s.fx.h > 0.0
+    press_mixer(mut r, s.fx.x + 4.0, s.fx.y + 4.0, false)
+    assert r.menu is .Some(m) && m.what == .Fx { track: 0 }
+    r.menu = .None
+    // Right click on the cell opens the same menu even with an effect.
+    r.tracks[0].fx_path = "/fx/Comp.vst3"
+    press_mixer(mut r, s.fx.x + 4.0, s.fx.y + 4.0, true)
+    assert r.menu is .Some(m) && m.what == .Fx { track: 0 }
+    r.menu = .None
+    press_mixer(mut r, s.fx.x + 4.0, s.fx.y + 4.0, false)
+    assert r.fx_editor == .Some(0) && r.menu is .None
+    // And a short strip has no room for it.
+    let panel = Strip.at(x, STRIP_W, 180.0)
+    assert panel.fx.w == 0.0
+}
+
+test "effects are written in version 9, with a relative path and only when used" {
+    let r = fx_song()
+    assert daw.vein.write(r).starts_with("vein 3\n")
+    r.tracks[0].fx_path = "/music/song/Comp.vst3"
+    r.tracks[0].fx_state = "QUJD"
+    r.tracks[0].fx_on = false
+    r.tracks[0].comp = 400
+    let text = daw.vein.write_in(r, "/music/song")
+    assert text.starts_with("vein 9\n") && text.contains("\nfx Comp.vst3\n") && text.contains("\nfx_state QUJD\n") && text.contains("\nfx_off\n")
+    let back = daw.vein.read_in(text, "/music/song")?
+    assert back.tracks[0].fx_path == "/music/song/Comp.vst3" && back.tracks[0].fx_state == "QUJD" && !back.tracks[0].fx_on
+    assert daw.vein.write_in(back, "/music/song") == text
+    // A path outside the song folder stays whole.
+    r.tracks[0].fx_path = "/elsewhere/Comp.vst3"
+    assert daw.vein.write_in(r, "/music/song").contains("\nfx /elsewhere/Comp.vst3\n")
+    // Without an effect, a compressor is still version 7 and markers still 8.
+    let plain = fx_song()
+    plain.tracks[0].comp = 100
+    assert daw.vein.write(plain).starts_with("vein 7\n")
+    plain.markers = [Marker { tick: 0, name: "Start" }]
+    assert daw.vein.write(plain).starts_with("vein 8\n")
+    assert daw.vein.write(fx_song()).starts_with("vein 3\n")
+    // Damage to the effect's state is refused like the plugin's.
+    let bad = try { daw.vein.read("vein 9\nfx /a.vst3\nfx_state %%%\n")?; "" } catch { daw.vein.Bad { why, .. } => why }
+    assert bad.contains("damaged")
+    let newer = try { daw.vein.read("vein 10\n")?; "" } catch { daw.vein.Bad { why, .. } => why }
+    assert newer.contains("newer")
+}
+
+test "a program sets an effect and its bypass, and undo takes both back" {
+    let r = fx_song()
+    r.settle()
+    let (ok, _) = daw.tools.run(mut r, "set_track", r#"{"track":1,"fx":"Comp"}"#)
+    assert ok && r.fx_coming.len() == 1 && r.fx_swaps.len() == 1 && r.fx_swaps[0].path == "/fx/Comp.vst3"
+    provide { std.sys.Stdio.Null } {
+        let k = daw.host.Desk.new()
+        k.hear(mut r, .LoadedFx { track: 0, ticket: 0, path: "/fx/Comp.vst3", plugin: .None, heard: "QUJD" })
+    }
+    let (ok, json) = daw.tools.run(mut r, "get_song", "{}")
+    assert ok && json.contains("\"fx\":\"Comp\"") && json.contains("\"fx_on\":true")
+    let (ok, _) = daw.tools.run(mut r, "set_track", r#"{"track":1,"fx_on":false}"#)
+    assert ok && !r.tracks[0].fx_on && r.outbox.contains(.FxOn { track: 0, on: false })
+    // Undo puts the bypass back, then the effect itself.
+    let (ok, _) = daw.tools.run(mut r, "undo", "{}")
+    assert ok && r.tracks[0].fx_on
+    let (ok, _) = daw.tools.run(mut r, "undo", "{}")
+    assert ok && r.fx_coming.len() == 1 && r.fx_coming[0].path == ""
+    provide { std.sys.Stdio.Null } {
+        let k = daw.host.Desk.new()
+        k.hear(mut r, .LoadedFx { track: 0, ticket: 0, path: "", plugin: .None, heard: "" })
+    }
+    assert r.tracks[0].fx_path == "" && r.tracks[0].fx_state == ""
+    let (ok, json) = daw.tools.run(mut r, "get_song", "{}")
+    assert ok && json.contains("\"fx\":null")
+    // Removing with null works too.
+    let (ok, _) = daw.tools.run(mut r, "set_track", r#"{"track":1,"fx":null}"#)
+    assert ok && r.tracks[0].fx_path == ""
+    let (ok, why) = daw.tools.run(mut r, "set_track", r#"{"track":1,"fx":"Synth"}"#)
+    assert !ok && why.contains("no effect")
+}
+
+test "the commands for effects survive the queue and reach the song" {
+    let l = daw.song.Link.new()
+    assert l.push(.FxHost { track: 3 })
+    assert l.push(.FxOn { track: 2, on: false })
+    assert l.pop() == .Some(.FxHost { track: 3 })
+    assert l.pop() == .Some(.FxOn { track: 2, on: false })
+    let s = daw.song.Song.new(12000, 1920)
+    s.apply(.FxOn { track: 1, on: false })
+    assert !s.parts[1].fx_on && s.parts[0].fx_on
+    assert s.parts[1].fx is .None
+}

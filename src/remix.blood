@@ -2,7 +2,7 @@
 /// not steps of undo; what a program does to the song through `src/tools.blood` is, all of it.
 namespace daw.roll
 
-pub struct Mixed { track: u64, level: u32, pan: u32, reverb: u32, delay: u32, drive: u32, comp: u32, duck: u32, mute: bool, solo: bool, path: str, wait: Option<u64>, params: Vec<u32>, preset: str, audio: bool }
+pub struct Mixed { track: u64, level: u32, pan: u32, reverb: u32, delay: u32, drive: u32, comp: u32, duck: u32, mute: bool, solo: bool, path: str, wait: Option<u64>, params: Vec<u32>, preset: str, audio: bool, fx_path: str, fx_state: str, fx_on: bool }
 
 fn Roll.mixed(r: Roll, i: u64) -> Mixed {
     let t: view Track = r.tracks[i]
@@ -18,7 +18,7 @@ fn Roll.mixed(r: Roll, i: u64) -> Mixed {
     let audio = t.audio
     for c in r.coming { if c.track == i { audio = c.audio } }
     if path == t.sound.path && !t.audio && !daw.inst.is_plugin(path) { for k in 0..daw.inst.params(daw.inst.Kind.of(t.sound.path)).len() { params.push(r.param(i, k)) } }
-    Mixed { track: i, level: t.level, pan: t.pan, reverb: t.reverb, delay: t.delay, drive: t.drive, comp: t.comp, duck: t.duck, mute: t.mute, solo: t.solo, path, wait, params, preset: t.preset.clone(), audio }
+    Mixed { track: i, level: t.level, pan: t.pan, reverb: t.reverb, delay: t.delay, drive: t.drive, comp: t.comp, duck: t.duck, mute: t.mute, solo: t.solo, path, wait, params, preset: t.preset.clone(), audio, fx_path: t.fx_path.clone(), fx_state: t.fx_state.clone(), fx_on: t.fx_on }
 }
 
 /// To be called before the mix of a track changes.
@@ -49,6 +49,8 @@ fn Roll.mix_back(mut r: Roll, all: Vec<Mixed>) -> Vec<Mixed> {
         if other || m.audio != r.tracks[i].audio { r.sound_on(i, m.path, m.wait, m.audio) }
         else { for k in 0..m.params.len() { r.set_param(i, k, m.params[k]) } }
         r.tracks[i].preset = m.preset.clone()
+        let fx_changed = r.tracks[i].fx_path != m.fx_path || r.tracks[i].fx_state != m.fx_state || r.tracks[i].fx_on != m.fx_on
+        if fx_changed { r.restore_fx(i, m.fx_path, m.fx_state, m.fx_on) }
     }
     if !all.is_empty() { r.push_levels() }
     was

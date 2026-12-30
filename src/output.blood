@@ -136,6 +136,11 @@ pub fn Voice.rehost(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>, k
     v.song.parts[track].synth.own.sampler.load(sample)
 }
 
+/// Changes the effect a track runs its sound through.
+pub fn Voice.rehost_fx(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>) {
+    v.song.parts[track % daw.song.MAX_TRACKS].fx = plugin
+}
+
 /// A whole cycle of the song on this thread alone, into `v.mix`. Returns its loudest sample.
 @budget(max_heap_allocs: 0)
 pub fn Voice.cycle(mut v: Voice, frames: u64) -> f32 needs { std.Unsafe, daw.vst3.Sys } {
@@ -157,6 +162,9 @@ pub fn Voice.obey(mut v: Voice, link: std.sync.Shared<daw.song.Link>) {
                 else { (Option.None<daw.vst3.Plugin>, daw.inst.Kind.from_word(l.hosts[at + 1].load(.Relaxed)), daw.inst.Sample { at: l.hosts[at + 2].load(.Relaxed), frames: l.hosts[at + 3].load(.Relaxed) }) }
             }
             v.rehost(track.to_u64() % daw.song.MAX_TRACKS, plugin, kind, sample)
+        } else if c is .FxHost { track } {
+            let at = track.to_u64() % daw.song.MAX_TRACKS * 5
+            v.rehost_fx(track.to_u64() % daw.song.MAX_TRACKS, link.with() { l => daw.vst3.Plugin.from_words(l.fxhosts, at) })
         } else if c is .Load { v.swap(link.with() { l => l.song.load(.Relaxed) }) }
         else { v.song.apply(c) }
     }

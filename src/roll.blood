@@ -83,6 +83,12 @@ pub struct Track {
     /// The state the plugin gave last. It may differ from the saved one with nothing changed:
     /// Vital writes its noise sample a little shifted each time it is restored.
     heard: str = ""
+    /// Its insert effect: an empty path is none, and `fx_on` says whether it is bypassed.
+    fx_path: str = ""
+    fx_state: str = ""
+    /// The state the effect gave last, as `heard` is for the instrument.
+    fx_heard: str = ""
+    fx_on: bool = true
     /// Plugins it played on before, in case the user goes back to one.
     past: Vec<daw.vein.Sound> = []
     /// The name of the last preset chosen for it.
@@ -275,6 +281,11 @@ pub struct Roll {
     browser: Browser = Browser {}
     /// Instruments chosen that are still being loaded.
     coming: Vec<Coming> = []
+    /// Effects chosen that are still being loaded, and the ones the host has yet to hear of.
+    fx_coming: Vec<FxComing> = []
+    fx_swaps: Vec<FxSwap> = []
+    /// The track whose effect should open its window, if any.
+    fx_editor: Option<u64> = .None
     /// What is being heard before it is put on a track: `src/preview.blood`.
     preview: Preview = Preview {}
     /// A pattern on repeat for trying out a sound: `src/jam.blood`.
@@ -356,7 +367,7 @@ pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
 /// How track `i` is mixed.
 pub fn Roll.strip_of(r: Roll, i: u64) -> Vec<daw.song.Cmd> {
     let track = i.to_u8()
-    [daw.song.Cmd.Level { track, level: r.level_of(i) }, .Pan { track, pan: r.tracks[i].pan }, .Reverb { track, send: r.tracks[i].reverb }, .Delay { track, send: r.tracks[i].delay }, .Drive { track, value: r.tracks[i].drive }, .Comp { track, value: r.tracks[i].comp }, .Duck { track, value: r.tracks[i].duck }]
+    [daw.song.Cmd.Level { track, level: r.level_of(i) }, .Pan { track, pan: r.tracks[i].pan }, .Reverb { track, send: r.tracks[i].reverb }, .Delay { track, send: r.tracks[i].delay }, .Drive { track, value: r.tracks[i].drive }, .Comp { track, value: r.tracks[i].comp }, .Duck { track, value: r.tracks[i].duck }, .FxOn { track, on: r.tracks[i].fx_on }]
 }
 
 /// The controls of its instrument, which the plugins do not have here.
@@ -499,6 +510,10 @@ pub enum Msg {
     Browse
     /// Goes to its search.
     Find
+    /// Opens the effect's window, or its menu when it has none.
+    FxCell { track: u64 }
+    /// Turns the track's effect on or off.
+    FxToggle { track: u64 }
 }
 
 /// Turns a mouse event over the window into a message.
@@ -719,5 +734,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let p = r.place(.Bar)
             r.open_menu(.Buffer, p.x + 6.0, p.bottom())
         }
+        .FxCell { track } => r.fx_cell(track)
+        .FxToggle { track } => r.set_fx_on(track, !r.tracks[track].fx_on)
     }
 }

@@ -40,6 +40,14 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
         }
         let audio = fuzz_rnd(mut seed, 4) == 0
         if audio && path.is_empty() { path = "/sounds/loop.wav" }
+        let fx_path = if fuzz_rnd(mut seed, 2) == 0 { "" } else { FUZZ_PATHS[fuzz_rnd(mut seed, FUZZ_PATHS.len())].clone() }
+        let fx_state = if fx_path.is_empty() || fuzz_rnd(mut seed, 2) == 0 { "" } else {
+            let bytes: Vec<u8> = []
+            let n = fuzz_rnd(mut seed, 9)
+            for _ in 0..n { bytes.push(fuzz_rnd(mut seed, 256).to_u8()) }
+            text_of(bytes)
+        }
+        let fx_on = fx_path.is_empty() || fuzz_rnd(mut seed, 2) == 0
         let audio_clips: Vec<daw.song.AudioClip> = []
         if audio {
             let at = fuzz_range(mut seed, 0, 5000)
@@ -63,6 +71,9 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
             comp: fuzz_range(mut seed, 0, 1000).to_u32()
             duck: fuzz_range(mut seed, 0, 1000).to_u32()
             sound: Sound { path, state, params }
+            fx_path
+            fx_state
+            fx_on
             audio
             audio_clips
         })
@@ -137,6 +148,7 @@ test "random songs survive two writes and a read" {
         assert back.tracks.len() == r.tracks.len()
         for i in 0..r.tracks.len() {
             assert back.tracks[i].comp == r.tracks[i].comp && back.tracks[i].drive == r.tracks[i].drive && back.tracks[i].duck == r.tracks[i].duck
+            assert back.tracks[i].fx_path == r.tracks[i].fx_path && back.tracks[i].fx_state == r.tracks[i].fx_state && back.tracks[i].fx_on == r.tracks[i].fx_on
         }
         assert back.curves.len() == r.curves.len()
         for i in 0..r.curves.len() {
@@ -156,11 +168,11 @@ priv fn fuzz_join(ls: Vec<str>) -> str {
 }
 
 priv const FUZZ_BAD_NUMBERS: [str; 7] = ["-1", "4294967296", "99999999999999999999", "nan", "1e9", "", "x"]
-priv const FUZZ_EXTRA_LINES: [str; 16] = [
+priv const FUZZ_EXTRA_LINES: [str; 19] = [
     "note 0 240 60 100", "track X", "bpm nan", "level -1", "plugin", "state %%%",
     "", "effects", "garbage", "note 1 2 3 4 5", "track",
     "audio /sounds/a.wav", "audio_clip 0 10 0", "audio_clip 0 0 0",
-    "marker 0 X", "marker 0",
+    "marker 0 X", "marker 0", "fx /a/Comp.vst3", "fx_state %%%", "fx_off",
 ]
 
 priv fn fuzz_cut(mut seed: u64, text: str) -> str {
