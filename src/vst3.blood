@@ -35,6 +35,7 @@ pub shareable extern service Sys {
     @indirect fn call_ptr3(f: u64, this: u64, p: u64, q: u64, r: u64) -> i32
     @indirect fn call_flag(f: u64, this: u64, on: u8) -> i32
     @indirect fn class_info(f: u64, this: u64, index: i32, out: u64) -> i32
+    @indirect fn class_info2(f: u64, this: u64, index: i32, out: u64) -> i32
     @indirect fn bus_count(f: u64, this: u64, media: i32, dir: i32) -> i32
     @indirect fn activate_bus(f: u64, this: u64, media: i32, dir: i32, index: i32, on: u8) -> i32
     @indirect fn arrange(f: u64, this: u64, ins: u64, n_ins: i32, outs: u64, n_outs: i32) -> i32
@@ -65,6 +66,7 @@ const QUERY: u64 = 0
 const RELEASE: u64 = 2
 const FACTORY_COUNT: u64 = 4
 const FACTORY_INFO: u64 = 5
+const FACTORY_INFO2: u64 = 7
 const FACTORY_CREATE: u64 = 6
 const INITIALIZE: u64 = 3
 const TERMINATE: u64 = 4
@@ -331,7 +333,9 @@ const IN_LEFT: u64 = 131072
 const IN_RIGHT: u64 = 163840
 const IN_CHANNELS: u64 = 196608
 const IN_BUS: u64 = 196624
-const MEM: u64 = 197120
+/// A `PClassInfo2` (440 bytes), to read the subcategories of a class: Instrument, Fx...
+const INFO2: u64 = 197120
+const MEM: u64 = 197632
 
 /// Where the library is inside a `.vst3` folder.
 pub fn library(path: str) -> str {
@@ -343,6 +347,27 @@ pub fn library(path: str) -> str {
 }
 
 priv fn need(code: i32, step: str) fails { Error } { if code != OK { fail .Refused { step: step.clone() } } }
+
+/// Whether the NUL-ended `|`-separated list at `at` has `token` as one of its words.
+fn has_token(at: u64, token: str) -> bool needs { std.Unsafe } {
+    let n: u64 = 0
+    while n < 128 && std.ffi.MutPtr.from_raw<u8>(at + n).read() != 0 { n += 1 }
+    let start: u64 = 0
+    let found = false
+    while start < n {
+        let end = start
+        while end < n && std.ffi.MutPtr.from_raw<u8>(at + end).read() != '|' { end += 1 }
+        if end - start == token.len() {
+            let same = true
+            for k in 0..token.len() {
+                if std.ffi.MutPtr.from_raw<u8>(at + start + k).read() != token.byte(k) { same = false }
+            }
+            if same { found = true }
+        }
+        start = end + 1
+    }
+    found
+}
 
 /// Introduces the two halves of a plugin to each other, or with `DISCONNECT` parts them.
 fn link(component: u64, controller: u64, how: u64, id: u64, out: u64) needs { Sys, std.Unsafe } {
@@ -427,11 +452,22 @@ fn open(path: str, effect: bool) -> Plugin needs { Sys, daw.editor.X, std.Unsafe
     let found = false
     for i in 0..Sys.call0(slot(f, FACTORY_COUNT), f) {
         if Sys.class_info(slot(f, FACTORY_INFO), f, i, info) != OK { continue }
-        found = true
+        let is_class = true
         for k in 0..class.len() {
-            if std.ffi.MutPtr.from_raw<u8>(info + 20 + k).read() != class.byte(k) { found = false }
+            if std.ffi.MutPtr.from_raw<u8>(info + 20 + k).read() != class.byte(k) { is_class = false }
         }
-        if found { break }
+        if !is_class { continue }
+        // An instrument may have an audio input bus too (Surge XT does): the subcategories say
+        // which is which. Without them, the buses decide below.
+        if Sys.class_info2(slot(f, FACTORY_INFO2), f, i, mem + INFO2) == OK {
+            let sub = mem + INFO2 + 120
+            let instrument = has_token(sub, "Instrument")
+            let effect_class = has_token(sub, "Fx")
+            if effect && instrument && !effect_class { continue }
+            if !effect && effect_class && !instrument { continue }
+        }
+        found = true
+        break
     }
     if !found {
         if effect { fail .NoEffect }
