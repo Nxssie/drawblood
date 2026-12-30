@@ -9,10 +9,10 @@ const KEYS_LEFT: [(str, str); 26] = [
     ("Ctrl+E", "Split a clip"), ("Q", "Move to the grid"), ("H", "Humanise"), ("A", "Automation band"), ("L", "Loop the clip shown"), ("Delete", "Erase what is selected"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("F2", "Name a clip or a track")
     ("Audio", ""), ("A .wav on a track", "It plays as an audio track, one clip")
 ]
-const KEYS_RIGHT: [(str, str); 20] = [
+const KEYS_RIGHT: [(str, str); 21] = [
     ("Look around", ""), ("Ctrl+wheel", "Zoom"), ("Z", "Fit what is shown"), ("Middle drag", "Move the view"), ("Tab", "Change view"), ("Shift+Tab", "Notes or sound"), ("Ctrl+M", "Mixer")
     ("Ctrl+L", "Change layout"), ("Page Up, Down", "Previous or next track"), ("E", "The instrument's controls"), ("Ctrl+Alt+B", "Show the browser"), ("Ctrl+F", "Search in it")
-    ("Songs", ""), ("Ctrl+N, Ctrl+O", "New, open"), ("Ctrl+S", "Save"), ("Ctrl+Shift+S", "Save as"), ("Ctrl+R", "Export to WAV"), ("Export stems", "One WAV for each track"), ("Ctrl+Q", "Quit"), ("F1", "Show or hide this")
+    ("Songs", ""), ("Ctrl+N, Ctrl+O", "New, open"), ("Ctrl+S", "Save"), ("Ctrl+Shift+S", "Save as"), ("Ctrl+R", "Export to WAV"), ("Export stems", "One WAV for each track"), ("File menu", "Count-in before recording"), ("Ctrl+Q", "Quit"), ("F1", "Show or hide this")
 ]
 
 const HELP_W: f32 = 680.0

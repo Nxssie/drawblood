@@ -26,10 +26,59 @@ pub fn Tape.is_down(t: Tape, pitch: u8) -> bool {
     (if pitch < 64 { t.low } else { t.high }) & bit != 0
 }
 
-/// Starts or stops recording. A song that is stopped starts to play.
+/// Whether a count-in is running. The song is still stopped and the bar's clicks sound alone.
+pub fn Roll.counting(r: Roll) -> bool { r.count_left > 0.0 }
+
+/// Starts the bar of clicks that comes before recording. The song starts when it ends.
+fn Roll.start_count_in(mut r: Roll) {
+    let frames = daw.song.frames_of(BAR.to_u64(), r.tempo.to_u64())
+    r.count_left = frames.to_f32() / daw.out.RATE.to_f32()
+    r.record = true
+    // Nothing else sounds while it counts, neither a preview nor the jam.
+    r.finish_preview()
+    r.jam.on = false
+    r.jam.left = 0.0
+    r.outbox.push(.Countdown { frames: frames.to_u32() })
+    r.says = "Counting in"
+}
+
+/// Stops a count-in that is running and leaves the song stopped, not recording.
+fn Roll.cancel_count_in(mut r: Roll) {
+    if r.count_left <= 0.0 { return }
+    r.count_left = 0.0
+    r.record = false
+    r.outbox.push(.Stop)
+    r.says = "Count-in cancelled"
+}
+
+/// Gives up a count-in because a seek or another song takes over. Its own command clears the engine.
+fn Roll.drop_count_in(mut r: Roll) {
+    if r.count_left <= 0.0 { return }
+    r.count_left = 0.0
+    if !r.playing { r.record = false }
+}
+
+/// Starts or stops recording. A song that is stopped starts to play, after a count-in if it is on.
 fn Roll.toggle_record(mut r: Roll) {
+    if r.counting() {
+        r.cancel_count_in()
+        return
+    }
     r.record = !r.record
-    if r.record && !r.playing { play(mut r) }
+    if r.record && !r.playing {
+        if r.count_in { r.start_count_in() } else { play(mut r) }
+    }
+}
+
+/// Counts down the bar before recording. Called every frame from the window's loop.
+pub fn Roll.tick_countin(mut r: Roll, dt: f32) {
+    if r.count_left <= 0.0 { return }
+    r.count_left -= dt
+    if r.counting() { return }
+    r.count_left = 0.0
+    r.record = true
+    if !r.playing { play(mut r) }
+    r.says = "Recording"
 }
 
 /// A key went down or up when `tick` was being heard. Whoever calls has already made it sound.

@@ -49,7 +49,7 @@ pub fn Roll.toggle_jam(mut r: Roll) {
         return
     }
     if r.busy() { return }
-    if r.playing {
+    if r.playing || r.counting() {
         r.says = "Stop the song before jamming"
         return
     }
@@ -69,7 +69,7 @@ pub fn Roll.toggle_jam(mut r: Roll) {
 /// Sends the next step when its time comes. Called every frame from the window's loop.
 pub fn Roll.tick_jam(mut r: Roll, dt: f32) {
     if !r.jam.on { return }
-    if r.playing || !r.is_alive(r.jam.track) {
+    if r.playing || r.counting() || !r.is_alive(r.jam.track) {
         r.jam.on = false
         r.jam.left = 0.0
         return
