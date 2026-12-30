@@ -19,9 +19,14 @@ pub const MOST: u64 = (4_294_967_295 - HEADER) / FRAME
 @derive(Eq, Show)
 pub enum Order {
     /// Open the input (when `path` is not empty, that is where a take goes) and get ready.
-    Begin { track: u64, path: str }
-    /// Playback began at tick `start`; keep frames from now on.
-    Go { start: u32 }
+    /// `input` is the node to capture, empty for the default source; `monitor` mixes the input
+    /// into the output while the stream is open.
+    Begin { track: u64, path: str, input: str, monitor: bool }
+    /// Playback began at tick `start`; keep frames from now on, dropping the first `delay` frames
+    /// so the take lines up with the song.
+    Go { start: u32, delay: u64 }
+    /// Turns the monitor on or off while the stream is open.
+    Monitor { on: bool }
     /// Stop and write the take.
     Stop
     /// Drop it without writing anything.
@@ -110,6 +115,28 @@ pub fn Ring.drain(r: Ring, mut out: Vec<f32>) -> u64 needs { std.Unsafe } {
     n
 }
 
+/// Throws away the oldest `frames` frames waiting in the ring. Returns how many it threw away.
+pub fn Ring.skip_n(r: Ring, frames: u64) -> u64 {
+    let tail = r.tail.load(.Acquire)
+    let head = r.head.load(.Acquire)
+    if head <= tail || frames == 0 { return 0 }
+    let n = std.num.min(frames, head - tail)
+    r.tail.store(tail + n, .Release)
+    n
+}
+
+/// Drains what the ring has into `buf`, dropping up to `drop` leading frames (the output delay).
+/// Returns how many frames are still to be dropped.
+pub fn Ring.take_into(r: Ring, mut buf: Vec<f32>, drop: u64) -> u64 needs { std.Unsafe } {
+    let left = drop
+    if left > 0 {
+        let cut = r.skip_n(left)
+        left -= cut
+    }
+    if r.ready() > 0 { let _ = r.drain(mut buf) }
+    left
+}
+
 /// Throws away whatever is waiting, for frames captured before playback started. Returns how many.
 pub fn Ring.skip(r: Ring) -> u64 {
     let tail = r.tail.load(.Acquire)
@@ -131,11 +158,13 @@ pub linear struct Input {
 struct RtCap {
     stream: Option<daw.pw.Stream> = .None
     ring: std.sync.Shared<Ring>
+    monitor: std.sync.Shared<daw.monitor.Ring>
 }
 
 priv fn drop_cap(move st: RtCap) {
-    let RtCap { ring, .. } = move st
+    let RtCap { ring, monitor, .. } = move st
     std.sync.Shared.release(move ring)
+    std.sync.Shared.release(move monitor)
 }
 
 priv fn free_cap(state: u64) {
@@ -143,8 +172,9 @@ priv fn free_cap(state: u64) {
 }
 
 /// Opens a stereo f32 48 kHz capture stream feeding `ring`, from the default source or `target`.
-pub fn open(ring: std.sync.Shared<Ring>, target: str) -> Input needs { daw.pw.Client, std.Unsafe } fails { Error } {
-    let state = match std.hot.try_box_new_shared(RtCap { ring: ring.share() }) {
+/// What it captures is also copied to `monitor` while monitoring is on.
+pub fn open(ring: std.sync.Shared<Ring>, monitor: std.sync.Shared<daw.monitor.Ring>, target: str) -> Input needs { daw.pw.Client, std.Unsafe } fails { Error } {
+    let state = match std.hot.try_box_new_shared(RtCap { ring: ring.share(), monitor: monitor.share() }) {
         .Ok(h) => h
         .Err(st) => {
             drop_cap(move st)
@@ -213,6 +243,7 @@ fn pull(mut st: RtCap) needs { std.Unsafe, daw.pw.Rt } {
             if frames > 0 {
                 let src = d.data.raw() + ch.offset.to_u64()
                 st.ring.with() { r => let _ = r.push(src, frames, stride) }
+                st.monitor.with() { m => let _ = m.push(src, frames, stride) }
             }
         }
         let _ = daw.pw.Rt.queue(s, pb)
@@ -229,14 +260,21 @@ fn on_process(data: u64) {
     }
 }
 
-/// The capture thread, until it is asked to quit. `source` names a node to capture; empty uses the
-/// default source.
-pub fn run(orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.News>, source: str) needs { std.sys.Fs, std.sys.Stdio, daw.pw.Client, daw.vst3.Sys, std.Unsafe } {
+/// The most frames of output delay a take drops, four cycles of the largest buffer.
+pub const MAX_DELAY: u64 = daw.out.MAX_FRAMES * 4
+
+/// The delay a take drops, clamped to what makes sense. Unknown is 0.
+pub fn delay_frames(delay: u64) -> u64 { std.num.min(delay, MAX_DELAY) }
+
+/// The capture thread, until it is asked to quit. `source` names a node to capture when the window
+/// does not choose one; empty uses the default source. `monitor` is the ring the output mixes while
+/// monitoring is on.
+pub fn run(orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.News>, source: str, monitor: std.sync.Shared<daw.monitor.Ring>) needs { std.sys.Fs, std.sys.Stdio, daw.pw.Client, daw.vst3.Sys, std.Unsafe } {
 
     loop {
         let next = orders.recv() catch { std.sync.ChannelClosed { .. } => .Quit }
         match move next {
-            .Begin { track, path } => if record(track, path, source, orders, news) { break }
+            .Begin { track, path, input, monitor: listen } => if record(track, path, input, source, listen, orders, news, monitor) { break }
             .Quit => break
             _ => {}
         }
@@ -245,21 +283,25 @@ pub fn run(orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.New
 
 /// Opens the stream, waits for `Go`, keeps what arrives until `Stop` and writes the take. Returns
 /// whether the thread was told to quit.
-fn record(track: u64, path: str, source: str, orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.News>) -> bool needs { std.sys.Fs, std.sys.Stdio, daw.pw.Client, daw.vst3.Sys, std.Unsafe } {
+fn record(track: u64, path: str, input: str, fallback: str, listen: bool, orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.News>, monitor: std.sync.Shared<daw.monitor.Ring>) -> bool needs { std.sys.Fs, std.sys.Stdio, daw.pw.Client, daw.vst3.Sys, std.Unsafe } {
+    monitor.with() { m => { m.set_on(false); let _ = m.clear() } }
+    let target = if input.is_empty() { fallback } else { input }
     let ring = ring_new(RING_FRAMES)
-    let input = try { open(ring, source)? } catch { e => {
+    let stream = try { open(ring, monitor, target)? } catch { e => {
         ring_close(move ring)
         let _ = news.send(.Recorded { track, start: 0, path: "", frames: 0, why: "No audio input: ${reason(e)}" })
         return false
     } }
+    monitor.with() { m => m.set_on(listen) }
     let buf: Vec<f32> = []
     let start: u32 = 0
     let live = false
     let quit = false
     let cancelled = false
+    let drop: u64 = 0
     loop {
         if live {
-            if (ring.with() { r => r.ready() }) > 0 { ring.with() { r => let _ = r.drain(mut buf) } }
+            drop = ring.with() { r => r.take_into(mut buf, drop) }
         } else {
             ring.with() { r => let _ = r.skip() }
         }
@@ -270,13 +312,15 @@ fn record(track: u64, path: str, source: str, orders: std.sync.Channel<Order>, n
         if next is .Some(o) {
             match move o {
                 .Begin { .. } => {}
-                .Go { start: s } => {
+                .Go { start: s, delay } => {
                     start = s
                     live = true
+                    drop = delay_frames(delay)
                     // Whatever was captured before playback started is not part of the take.
                     ring.with() { r => let _ = r.skip() }
                     buf.clear()
                 }
+                .Monitor { on } => monitor.with() { m => m.set_on(on) }
                 .Stop => break
                 .Cancel => {
                     cancelled = true
@@ -289,12 +333,20 @@ fn record(track: u64, path: str, source: str, orders: std.sync.Channel<Order>, n
             }
         }
     }
-    if live { ring.with() { r => let _ = r.drain(mut buf) } }
+    if live { drop = ring.with() { r => r.take_into(mut buf, drop) } }
     let dropped = ring.with() { r => r.overruns() }
     if dropped > 0 { std.sys.Stdio.eprintln("capture: the input ran behind and dropped $dropped frames") }
-    input.close()
+    monitor.with() { m => { m.set_on(false); let _ = m.clear() } }
+    stream.close()
     ring_close(move ring)
-    if cancelled { return false }
+    if cancelled {
+        // Nothing of the take may be left behind.
+        if !path.is_empty() {
+            daw.files.remove(path)
+            daw.files.remove("$path.part")
+        }
+        return false
+    }
     let frames = buf.len() / 2
     if live && frames >= MIN_FRAMES {
         match write_wav(path, buf.view_of()) {
@@ -317,6 +369,50 @@ fn reason(e: Error) -> str {
         .NoMemory => "there is no memory for the format"
         .Connect { code } => "PipeWire refused to connect it ($code)"
     }
+}
+
+/// The capture sources PipeWire offers, as (node.name, node.description), found with `pw-dump`.
+/// If it cannot be run there are none.
+pub fn sources() -> Vec<(str, str)> needs { std.sys.Process } {
+    let cmd = std.sys.command("pw-dump")
+    std.sys.arg(mut cmd, "-N")
+    std.sys.timeout(mut cmd, 1_500_000_000)
+    let out = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return [] }
+    let text = out.stdout
+    parse_sources(text)
+}
+
+/// Reads the objects of `pw-dump`'s JSON and keeps the audio sources.
+pub fn parse_sources(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let bytes = std.bytes.of_str(text)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let kind = root.kind() catch { std.json.Bad { .. } => return out }
+    if kind != .Array { return out }
+    let it = root
+    loop {
+        let next = it.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(elem) = next else { break }
+        let .Some(info) = field_of(elem, "info") else { continue }
+        let .Some(props) = field_of(info, "props") else { continue }
+        let class = str_of(props, "media.class") ?? ""
+        if class != "Audio/Source" && class != "Audio/Source/Virtual" { continue }
+        let name = str_of(props, "node.name") ?? ""
+        if name.is_empty() { continue }
+        let desc = str_of(props, "node.description") ?? ""
+        let seen = false
+        for i in 0..out.len() { if out[i].0 == name { seen = true } }
+        if !seen { out.push((name, desc)) }
+    }
+    out
+}
+
+priv fn field_of(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    c.opt_field(key) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn str_of(c: std.json.Cursor, key: str) -> Option<str> {
+    c.opt_str(key) catch { std.json.Bad { .. } => .None }
 }
 
 /// The file name of a take: beside a named song as `<name> - take N.wav` with the first N that is

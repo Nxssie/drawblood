@@ -182,6 +182,16 @@ pub struct Roll {
     count_in: bool = true
     /// Seconds of that bar left, or 0 when it is not running.
     count_left: f32 = 0.0
+    /// The PipeWire node audio is captured from: empty is the default source.
+    input: str = ""
+    /// Capture sources found lately, as (node.name, node.description).
+    input_sources: Vec<(str, str)> = []
+    /// The files thread has been asked for the sources.
+    input_ask: bool = false
+    /// The input is mixed into the output while a take is armed or recording.
+    monitor: bool = false
+    /// Frames the output is late by, as last seen, which a take drops from its start.
+    rec_delay: u64 = 0
     /// What is being recorded: `src/record.blood`.
     tape: Tape = Tape {}
     /// Audio recording from the input, when the current track is an audio track.
@@ -529,6 +539,10 @@ pub enum Msg {
     Mark
     /// Turns the count-in before recording on or off.
     CountIn
+    /// Opens the list of audio inputs, and asks for the sources found.
+    Inputs
+    /// Turns input monitoring on or off.
+    Monitor
     Help
     /// The list of buffers, where that of "File" was.
     Buffers
@@ -704,6 +718,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if r.typing is .Some(_) { r.typing = .None }
             else if r.menu is .Some(_) { r.menu = .None }
             else if r.counting() { r.cancel_count_in() }
+            else if r.cancel_audio() {}
             else if r.selected() > 0 { r.sel = [] }
         }
         .All => r.select_all()
@@ -762,6 +777,17 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             r.count_in = !r.count_in
             if !r.count_in && r.counting() { r.cancel_count_in() }
             r.says = if r.count_in { "Count-in on" } else { "Count-in off" }
+        }
+        .Inputs => {
+            let p = r.place(.Bar)
+            r.open_menu(.Input, p.x + 6.0, p.bottom())
+            r.input_ask = true
+            r.says = "Audio input: ${r.input_label()}"
+        }
+        .Monitor => {
+            r.monitor = !r.monitor
+            r.says = if r.monitor { "Input monitoring on (use headphones)" } else { "Input monitoring off" }
+            if r.rec_audio is .Some(a) && !a.stopping { r.rec_audio_steps.push(.Monitor { on: r.monitor }) }
         }
         .Help => r.show_help()
         .Buffers => {

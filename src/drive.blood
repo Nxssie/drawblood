@@ -45,7 +45,7 @@ priv fn press(mut sh: ui.Window, mut scene: ui.Scene<daw.roll.Msg>, mut r: daw.r
 }
 
 /// A frame of the program without drawing it, and what the sound card would have asked for.
-priv fn live(mut r: daw.roll.Roll, mut f: daw.files.Files, mut k: daw.host.Desk, mut v: daw.out.Voice, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.Unsafe, daw.vst3.Sys } {
+priv fn live(mut r: daw.roll.Roll, mut f: daw.files.Files, mut k: daw.host.Desk, mut v: daw.out.Voice, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires, monitor: std.sync.Shared<daw.monitor.Ring>) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.Unsafe, daw.vst3.Sys } {
     k.step(mut r, link, w.asks, w.told)
     let going = daw.files.step(mut f, mut r, mut k, link, w)
     let _ = daw.win.sync(mut r, link, r.parts_w(), 0.007)
@@ -54,7 +54,7 @@ priv fn live(mut r: daw.roll.Roll, mut f: daw.files.Files, mut k: daw.host.Desk,
         v.obey(link)
         let clock = v.song.clock()
         clock.when = std.perf.now_ns()
-        let peak = v.cycle(128)
+        let peak = if r.monitor { monitor.with() { r => v.cycle_with(128, r) } } else { v.cycle(128) }
         link.with() { l =>
             l.publish(clock)
             l.meter(daw.song.MAX_TRACKS, peak)
@@ -93,6 +93,8 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
     let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
     r.give(mut song)
     let voice = daw.out.Voice.playing(.Song, 1.0, song)
+    let monitor = daw.monitor.ring_new(daw.monitor.FRAMES)
+    defer daw.monitor.ring_close(move monitor)
     let k = daw.host.Desk.new()
     k.hidden = true
     k.start(r, wires.asks)
@@ -161,12 +163,12 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
         else if o[0] == "say" {
             let n: u64 = 0
             for k in r.tracks[r.cur].notes { if k.len > 0 { n += 1 } }
-            std.sys.Stdio.eprintln("track=${r.cur}/${r.tracks.len()} notes=$n selected=${r.selected()} tempo=${r.tempo} loop=${r.loop_from}+${r.loop_ticks} head=${r.head} playing=${r.playing} record=${r.record} recording_audio=${r.recording_audio()} count_in=${r.count_in} counting=${r.count_left > 0.0} undo=${r.undo.len()} dirty=${r.dirty} preview=${r.preview_sounding()} jam=${r.jam.on} says='${r.says}'")
+            std.sys.Stdio.eprintln("track=${r.cur}/${r.tracks.len()} notes=$n selected=${r.selected()} tempo=${r.tempo} loop=${r.loop_from}+${r.loop_ticks} head=${r.head} playing=${r.playing} record=${r.record} recording_audio=${r.recording_audio()} count_in=${r.count_in} counting=${r.count_left > 0.0} input='${r.input}' monitor=${r.monitor} undo=${r.undo.len()} dirty=${r.dirty} preview=${r.preview_sounding()} jam=${r.jam.on} says='${r.says}'")
         } else if o[0] == "wait" {
             let until = std.perf.now_ns() + x.to_u64() * 1_000_000
             while std.perf.now_ns() < until {
                 let start = std.perf.now_ns()
-                let going = live(mut r, mut f, mut k, mut voice, link, wires)
+                let going = live(mut r, mut f, mut k, mut voice, link, wires, monitor)
                 slowest = std.num.max(slowest, std.perf.now_ns() - start)
                 if !going {
                     std.sys.Stdio.eprintln("closed")

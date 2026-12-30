@@ -449,8 +449,7 @@ fn open(path: str, effect: bool) -> Plugin needs { Sys, daw.editor.X, std.Unsafe
     poke(mem + HANDLER, Object { table: handler_table, kind: IS_HANDLER })
 
     let class = "Audio Module Class"
-    let found = false
-    for i in 0..Sys.call0(slot(f, FACTORY_COUNT), f) {
+    let found = for i in 0..Sys.call0(slot(f, FACTORY_COUNT), f) {
         if Sys.class_info(slot(f, FACTORY_INFO), f, i, info) != OK { continue }
         let is_class = true
         for k in 0..class.len() {
@@ -466,9 +465,8 @@ fn open(path: str, effect: bool) -> Plugin needs { Sys, daw.editor.X, std.Unsafe
             if effect && instrument && !effect_class { continue }
             if !effect && effect_class && !instrument { continue }
         }
-        found = true
-        break
-    }
+        break true
+    } else { false }
     if !found {
         if effect { fail .NoEffect }
         fail .NoInstrument

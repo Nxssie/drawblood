@@ -47,3 +47,45 @@ test "C structs have the sizes PipeWire uses" {
     assert std.mem.size_of<daw.pw.SpaChunk>() == 16
     assert std.mem.size_of<daw.pw.Time>() == daw.pw.TIME_SIZE
 }
+
+test "the input monitor mixes into the output only while it is on" {
+    provide { std.Unsafe } { provide { daw.vst3.Sys } {
+        let ring = daw.monitor.ring_new(256)
+        defer daw.monitor.ring_close(move ring)
+        let src = daw.vst3.Sys.calloc(256, 4)
+        defer daw.vst3.Sys.free(src)
+        for i in 0..128u64 {
+            std.ffi.MutPtr.from_raw<f32>(src + i * 8).write((i.to_f32() + 1.0) * 0.001)
+            std.ffi.MutPtr.from_raw<f32>(src + i * 8 + 4).write(-(i.to_f32() + 1.0) * 0.001)
+        }
+        // Off: nothing is kept and the mix is left as it was.
+        assert ring.with() { r => r.push(src, 4, 8) } == 0
+        let mix: Vec<f32> = Vec.filled(8, 0.0)
+        ring.with() { r => r.mix(mut mix, 4) }
+        for i in 0..8u64 { assert mix[i] == 0.0 }
+        // On: the captured frames are added, both channels.
+        ring.with() { r => r.set_on(true) }
+        assert ring.with() { r => r.push(src, 4, 8) } == 4
+        ring.with() { r => r.mix(mut mix, 4) }
+        assert mix == [0.001, -0.001, 0.002, -0.002, 0.003, -0.003, 0.004, -0.004]
+        assert ring.with() { r => r.ready() } == 0
+        // Turning it off empties what was waiting.
+        assert ring.with() { r => r.push(src, 4, 8) } == 4
+        ring.with() { r => r.set_on(false) }
+        assert ring.with() { r => r.ready() } == 0
+        // The voice adds it to the output before the limiter; with the flag off the output is the same.
+        ring.with() { r => r.set_on(true) }
+        assert ring.with() { r => r.push(src, 128, 8) } == 128
+        let v = Voice.playing(.Song, 1.0, daw.song.Song.new(12000, 3840))
+        ring.with() { r => v.cycle_with(128, r) }
+        let loud: f32 = 0.0
+        for i in 0..256u64 { if v.mix[i] > loud { loud = v.mix[i] } }
+        assert loud > 0.05 && loud < 0.2
+        ring.with() { r => r.set_on(false) }
+        let a = Voice.playing(.Song, 1.0, daw.song.Song.new(12000, 3840))
+        let b = Voice.playing(.Song, 1.0, daw.song.Song.new(12000, 3840))
+        ring.with() { r => a.cycle_with(128, r) }
+        b.cycle(128)
+        for i in 0..256u64 { assert a.mix[i] == b.mix[i] }
+    } }
+}

@@ -14,7 +14,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - A session view like a clip launcher: launch the arrangement's clips from a grid of scenes and
   tracks, looping live until stopped.
 - Audio tracks play a WAV file laid on the timeline as a clip, at its own pitch and length.
-- Record the default input onto an audio track: R makes a new take clip where playback starts.
+- Record a PipeWire input onto an audio track: R makes a new take clip where playback starts.
 - Scales: new and moved notes land on the one you choose, and one click can draw a whole chord.
 - Swing, and a key that makes notes a little less exact.
 - A mixer with volume, pan, reverb, delay, distortion, compression, and tracks that give way to the kick.
@@ -105,12 +105,17 @@ track's. Notes cannot be drawn on it, and its instrument is the file: `.vein` fi
 relative to the song's folder when the file is inside it. If the file is missing the song opens with
 that track silent and says so.
 
-On an audio track, R records the default input (whatever PipeWire uses as its default source,
-usually the microphone or line input) as a new take. From stopped it counts a bar in first as for
-notes; R again, Space or Stop finishes the take. The WAV is 24-bit stereo 48 kHz, saved next to the
-song as `<song> - take N.wav`, or under `~/.local/state/drawblood/takes/take-<time>.wav` if the song
-has no name yet, and becomes one clip from where playback started. There is no input monitoring
-while recording, and the take is not latency-compensated.
+On an audio track, R records the chosen PipeWire input as a new take. "Audio input...", under File,
+lists the capture sources PipeWire offers (the default source first); "Monitor input", also under
+File, mixes the input into what plays while a take is armed or recording, and is off by default:
+use headphones, or the speakers can feed back into the microphone. From stopped it counts a bar in
+first as for notes; R again, Space or Stop finishes the take, and Escape cancels it without making a
+clip or an undo step. The WAV is 24-bit stereo 48 kHz, saved next to the song as
+`<song> - take N.wav`, or under `~/.local/state/drawblood/takes/take-<time>.wav` if the song has no
+name yet, and becomes one clip from where playback started. The take drops the output delay (the
+sound card's and the limiter's) so it lines up with the song; latency on the input side is not
+measured or compensated. The chosen input and monitoring are remembered in the settings file as
+`input NAME` and `monitor on|off`.
 
 VST3 plugins are looked for in `~/.vst3`, `/usr/lib/vst3` and `/usr/local/lib/vst3`.
 
@@ -202,6 +207,7 @@ G joins each selected note to the next one of its pitch (legato), U strums chord
 | Arrows, Shift+Up or Down | Move the selection, by an octave |
 | Ctrl+E, F2 | Split a clip, name it or its track |
 | R | Record, after a bar of clicks when stopped |
+| Escape | Cancel a count-in or an audio take |
 | J | Jam on this track |
 | Q, H | Move to the grid, make it less exact |
 | G, U, I | Legato, strum a chord, arpeggio a chord |
@@ -221,6 +227,7 @@ G joins each selected note to the next one of its pitch (legato), U strums chord
 | Ctrl+R | Export to WAV |
 | File > Export stems... | One WAV for each track you hear |
 | File > Count-in before recording | A bar of clicks before R records from stopped |
+| File > Audio input..., Monitor input | Choose the input source, hear it while armed (use headphones) |
 | F1 | Show the keys inside the program |
 | Ctrl+Q | Quit |
 
@@ -237,8 +244,9 @@ Settings are kept in `~/.config/drawblood/settings`, one per line.
   its clips start and end in time, it does not stretch the sound. Audio clips are moved, trimmed
   (to the end of the file), split, erased, copied, cut, pasted, repeated and duplicated with
   Ctrl+drag in the arrangement; a paste or copy only lands where it covers nothing.
-- Recording audio has no input monitoring and no latency compensation; it captures the default
-  PipeWire source.
+- Recording audio compensates the output delay (sound card and limiter), not the input side;
+  monitoring is off by default and only while a take is armed or recording. It captures the chosen
+  PipeWire source, or the default one.
 - A plugin with random parts may not export exactly the same twice.
 
 ## Contributing

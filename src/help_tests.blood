@@ -29,7 +29,9 @@ test "every line of File does what it says" {
         let m = r.menu_pick(.Files, i)
         let name = FILES[i].0
         assert (m is .Some(.Help)) == std.text.starts_with(name, "Keyboard")
-        assert (m is .Some(.Buffers)) == std.text.starts_with(name, "Audio")
+        assert (m is .Some(.Buffers)) == std.text.starts_with(name, "Audio buffer")
+        assert (m is .Some(.Inputs)) == std.text.starts_with(name, "Audio input")
+        assert (m is .Some(.Monitor)) == std.text.starts_with(name, "Monitor input")
         assert (m is .Some(.Relayout)) == std.text.starts_with(name, "Change")
         assert (m is .Some(.CountIn)) == std.text.starts_with(name, "Count-in")
     }

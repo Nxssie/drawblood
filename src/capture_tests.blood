@@ -158,6 +158,9 @@ test "R on an audio track counts in, records and turns into a take clip that und
         let d = cap_desk(t.path(), true)
         defer cap_release(move d)
         let old = daw.song.AudioClip { start: 0, len: 960, offset: 0 }
+        d.r.input = "mic"
+        d.r.monitor = true
+        d.r.rec_delay = 256
         cap_press(mut d.r, .Record)
         assert d.r.recording_audio() && !d.r.record && d.r.counting() && !d.r.playing
         assert d.r.rec_audio is .Some(a) && a.track == 0 && !a.started && a.path.is_empty()
@@ -166,7 +169,7 @@ test "R on an audio track counts in, records and turns into a take clip that und
         // The window gives the take its name and tells the capture thread before playback starts.
         cap_step(mut d)
         match move d.w.rec_orders.try_recv() {
-            .Ok(o) => assert o == .Begin { track: 0, path: "${t.path()}/a - take 1.wav" }
+            .Ok(o) => assert o == .Begin { track: 0, path: "${t.path()}/a - take 1.wav", input: "mic", monitor: true }
             .Err(_) => assert false
         }
         assert d.r.rec_audio is .Some(a) && a.path == "${t.path()}/a - take 1.wav" && !a.started
@@ -175,11 +178,11 @@ test "R on an audio track counts in, records and turns into a take clip that und
         d.r.tick_countin(2.5)
         assert d.r.playing && !d.r.record && !d.r.counting()
         assert d.r.rec_audio is .Some(a) && a.started && a.start_tick == 1980.0
-        assert d.r.says == "Recording audio..." && d.r.rec_audio_steps == [.Go { start: 1980 }]
+        assert d.r.says == "Recording audio..." && d.r.rec_audio_steps == [.Go { start: 1980, delay: 256 }]
         assert d.r.outbox == [daw.song.Cmd.Play]
         cap_step(mut d)
         match move d.w.rec_orders.try_recv() {
-            .Ok(o) => assert o == .Go { start: 1980 }
+            .Ok(o) => assert o == .Go { start: 1980, delay: 256 }
             .Err(_) => assert false
         }
         // R again asks to finish; the song keeps playing.
@@ -294,14 +297,22 @@ test "captures a real PipeWire source when DRAWBLOOD_TEST_SOURCE names one" {
         defer std.sync.Channel.release(move orders)
         let news = std.sync.Channel.unbounded<daw.files.News>()
         defer std.sync.Channel.release(move news)
+        let monitor = daw.monitor.ring_new(1024)
+        defer daw.monitor.ring_close(move monitor)
+        let found = daw.capture.sources()
+        let has = false
+        for i in 0..found.len() { if found[i].0 == source { has = true } }
+        assert has
         scope {
             let o: view std.sync.Channel<daw.capture.Order> = orders
             let n: view std.sync.Channel<daw.files.News> = news
-            let worker = fork { daw.capture.run(o, n, source.clone()) }
-            let _ = orders.send(.Begin { track: 0, path: path.clone() })
-            let _ = orders.send(.Go { start: 0 })
+            let worker = fork { daw.capture.run(o, n, source.clone(), monitor) }
+            let _ = orders.send(.Begin { track: 0, path: path.clone(), input: "", monitor: true })
+            let _ = orders.send(.Go { start: 0, delay: 0 })
             // Nothing comes back until Stop; wait that long on the news channel itself.
             assert news.recv_timeout(300_000_000).is_err()
+            // The monitor ring got frames while the take was live.
+            assert monitor.with() { m => m.ready() > 0 }
             let _ = orders.send(.Stop)
             let msg = news.recv_timeout(2_000_000_000).ok() ?? daw.files.News.Recorded { track: 0, start: 0, path: "", frames: 0, why: "nothing came back" }
             match move msg {
@@ -320,5 +331,156 @@ test "captures a real PipeWire source when DRAWBLOOD_TEST_SOURCE names one" {
             worker.join_ok()
         }
         }
+    } }
+}
+
+test "pw-dump's audio sources are read, once each, with their description" {
+    let text = """
+    [
+      {"id": 0, "type": "PipeWire:Interface:Core", "info": {"props": {"media.class": "Audio/Sink", "node.name": "out"}}},
+      {"id": 2, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Source", "node.name": "mic", "node.description": "My Mic"}}},
+      {"id": 3, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": "virt", "node.description": "Virtual", "media.class": "Audio/Source/Virtual"}}},
+      {"id": 4, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Source", "node.name": "mic", "node.description": "Again"}}},
+      {"id": 5, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Stream/Output/Audio"}}}
+    ]
+    """
+    assert daw.capture.parse_sources(text) == [("mic", "My Mic"), ("virt", "Virtual")]
+    assert daw.capture.parse_sources("not json").is_empty()
+    assert daw.capture.parse_sources("[]").is_empty()
+}
+
+test "the take drops the output delay, clamped, and the ring keeps what is left to drop" {
+    provide { std.Unsafe } { provide { daw.vst3.Sys } {
+        let ring = daw.capture.ring_new(8)
+        let src = daw.vst3.Sys.calloc(16, 4)
+        for i in 0..5u64 { cap_put(src, i, i.to_f32(), -(i.to_f32())) }
+        assert ring.with() { r => r.push(src, 5, 8) } == 5
+        let buf: Vec<f32> = []
+        assert ring.with() { r => r.take_into(mut buf, 2) } == 0
+        assert buf == [2.0, -2.0, 3.0, -3.0, 4.0, -4.0]
+        // Fewer frames than the delay: they are all dropped, and the rest of the delay is kept.
+        cap_put(src, 0, 10.0, -10.0)
+        cap_put(src, 1, 11.0, -11.0)
+        assert ring.with() { r => r.push(src, 2, 8) } == 2
+        assert ring.with() { r => r.take_into(mut buf, 3) } == 1
+        assert buf.len() == 6
+        cap_put(src, 0, 20.0, -20.0)
+        cap_put(src, 1, 21.0, -21.0)
+        cap_put(src, 2, 22.0, -22.0)
+        assert ring.with() { r => r.push(src, 3, 8) } == 3
+        assert ring.with() { r => r.take_into(mut buf, 1) } == 0
+        assert buf == [2.0, -2.0, 3.0, -3.0, 4.0, -4.0, 21.0, -21.0, 22.0, -22.0]
+        daw.vst3.Sys.free(src)
+        daw.capture.ring_close(move ring)
+    } }
+    assert daw.capture.delay_frames(0) == 0 && daw.capture.delay_frames(123) == 123
+    assert daw.capture.delay_frames(1_000_000) == daw.capture.MAX_DELAY
+    assert daw.capture.MAX_DELAY == daw.out.MAX_FRAMES * 4
+    // The window's delay goes out with Go, clamped too.
+    let r = Roll { loop_ticks: 3840.0, count_in: false }
+    r.tracks[0].audio = true
+    r.rec_delay = 1_000_000
+    r.toggle_record()
+    assert r.rec_audio_steps.contains(.Go { start: 0, delay: daw.capture.MAX_DELAY })
+}
+
+test "Escape cancels an armed or recording take, and keeps a song that was already playing" {
+    provide { std.sys.Host } { provide { std.sys.Stdio.Null } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let old = daw.song.AudioClip { start: 0, len: 960, offset: 0 }
+        let d = cap_desk(t.path(), false)
+        defer cap_release(move d)
+        cap_press(mut d.r, .Record)
+        cap_step(mut d)
+        match move d.w.rec_orders.try_recv() { .Ok(o) => assert o == .Begin { track: 0, path: "${t.path()}/a - take 1.wav", input: "", monitor: false }, .Err(_) => assert false }
+        match move d.w.rec_orders.try_recv() { .Ok(o) => assert o == .Go { start: 1980, delay: 0 }, .Err(_) => assert false }
+        d.r.outbox = []
+        cap_press(mut d.r, .Escape)
+        assert !d.r.playing && !d.r.recording_audio() && d.r.rec_audio is .None
+        assert d.r.says == "Take cancelled" && d.r.rec_audio_steps == [.Cancel]
+        assert d.r.outbox == [daw.song.Cmd.Stop]
+        assert d.r.tracks[0].audio_clips == [old] && d.r.undo.is_empty() && d.r.take is .None
+        cap_step(mut d)
+        match move d.w.rec_orders.try_recv() { .Ok(o) => assert o == .Cancel, .Err(_) => assert false }
+        // A song that was already playing goes on.
+        let e = cap_desk(t.path(), false)
+        defer cap_release(move e)
+        daw.roll.play(mut e.r)
+        e.r.outbox = []
+        cap_press(mut e.r, .Record)
+        assert e.r.playing && e.r.rec_audio is .Some(a) && a.started && a.was_playing
+        e.r.outbox = []
+        cap_press(mut e.r, .Escape)
+        assert e.r.playing && e.r.rec_audio is .None && e.r.says == "Take cancelled" && e.r.outbox.is_empty()
+        // A take that is being written is not cancelled.
+        let f = cap_desk(t.path(), false)
+        defer cap_release(move f)
+        cap_press(mut f.r, .Record)
+        cap_press(mut f.r, .Record)
+        assert f.r.rec_audio is .Some(a) && a.stopping
+        f.r.rec_audio_steps = []
+        cap_press(mut f.r, .Escape)
+        assert f.r.rec_audio is .Some(a) && a.stopping && f.r.rec_audio_steps.is_empty()
+        // A count-in still cancels with its own words.
+        let g = cap_desk(t.path(), true)
+        defer cap_release(move g)
+        cap_press(mut g.r, .Record)
+        g.r.rec_audio_steps = []
+        cap_press(mut g.r, .Escape)
+        assert !g.r.counting() && !g.r.playing && !g.r.recording_audio() && g.r.rec_audio is .None
+        assert g.r.says == "Count-in cancelled" && g.r.rec_audio_steps == [.Cancel]
+    } }
+}
+
+test "the input list picks a source, monitoring toggles, and changing it while recording starts again" {
+    provide { std.sys.Host } { provide { std.sys.Stdio.Null } {
+        let r = Roll { w: 1280.0, h: 800.0 }
+        r.input_sources = [("mic", "My Mic"), ("line", "")]
+        assert r.lines(.Input) == [("Default source", true), ("My Mic", false), ("line", false)]
+        assert r.menu_pick(.Input, 1) is .None && r.input == "mic" && r.says == "Audio input: My Mic"
+        assert r.lines(.Input)[1] == ("My Mic", true)
+        let _ = r.menu_pick(.Input, 0)
+        assert r.input == "" && r.says == "Audio input: default"
+        let _ = r.menu_pick(.Input, 2)
+        assert r.input == "line" && r.says == "Audio input: line"
+        let files = r.lines(.Files)
+        let at_input: u64 = 999
+        let at_monitor: u64 = 999
+        for i in 0..FILES.len {
+            if FILES[i].1 is .Inputs { at_input = i }
+            if FILES[i].1 is .Monitor { at_monitor = i }
+        }
+        assert at_input < FILES.len && at_monitor < FILES.len
+        assert r.menu_pick(.Files, at_input) is .Some(.Inputs)
+        assert r.menu_pick(.Files, at_monitor) is .Some(.Monitor)
+        assert files.len() > at_input
+        cap_press(mut r, .Inputs)
+        assert r.menu is .Some(m) && m.what is .Input && r.input_ask
+        assert !r.monitor
+        cap_press(mut r, .Monitor)
+        assert r.monitor && r.says == "Input monitoring on (use headphones)"
+        cap_press(mut r, .Monitor)
+        assert !r.monitor && r.says == "Input monitoring off"
+        // Changing the input while a take records cancels it and begins again with the new one.
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = cap_desk(t.path(), false)
+        defer cap_release(move d)
+        d.r.input = "mic"
+        cap_press(mut d.r, .Record)
+        assert d.r.rec_audio is .Some(a) && a.started
+        d.r.rec_audio_steps = []
+        d.r.outbox = []
+        d.r.set_input("line")
+        assert d.r.input == "line" && d.r.says == "Audio input: line"
+        assert d.r.rec_audio is .Some(a) && a.started && a.track == 0
+        assert d.r.rec_audio_steps == [.Cancel, .Begin, .Go { start: 1980, delay: 0 }]
+        assert d.r.outbox == [daw.song.Cmd.Stop, daw.song.Cmd.Play]
+        assert d.r.undo.is_empty()
+        // Monitoring while recording tells the capture thread at once.
+        d.r.rec_audio_steps = []
+        cap_press(mut d.r, .Monitor)
+        assert d.r.rec_audio_steps == [.Monitor { on: true }]
     } }
 }

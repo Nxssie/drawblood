@@ -58,13 +58,14 @@ priv fn demo_song() -> str needs { std.sys.Fs } {
     ""
 }
 
-priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, gain: f32, w: daw.files.Wires, link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<daw.midi.Hit>, keys: u64, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, daw.pw.Client, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
+priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, gain: f32, w: daw.files.Wires, link: std.sync.Shared<daw.song.Link>, hits: std.sync.Channel<daw.midi.Hit>, keys: u64, hands: u64, monitor: std.sync.Shared<daw.monitor.Ring>) -> u8 needs { daw.crew.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost, daw.pw.Client, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
     let notes = r.tracks[0].notes.len()
     let b = daw.win.Bench.new(secs)
     let k = daw.host.Desk.new()
     let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
     r.give(mut song)
-    let out = try { daw.out.Output.open(daw.out.Voice.playing(.Song, gain, song), f.settings.buffer, sink, link, hands)? } catch {
+    let voice = daw.out.Voice.playing(.Song, gain, song)
+    let out = try { daw.out.Output.open(voice, f.settings.buffer, sink, link, hands, monitor)? } catch {
         e => {
             fault("drawblood could not open the audio output. Is PipeWire running? ($e)", secs == 0)
             return 1
@@ -274,7 +275,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
         split: f.settings.browser, full: f.settings.browser_full, width: f.settings.browser_w, added: f.settings.folders.clone()
         home: std.sys.Env.var("HOME") ?? ""
     }
-    let r = daw.roll.Roll { layout: f.settings.layout, detail_h: f.settings.detail_h, velocity: true, instruments: [daw.inst.DRUMS.clone()], w: f.settings.w, h: f.settings.h, browser, count_in: f.settings.count_in }
+    let r = daw.roll.Roll { layout: f.settings.layout, detail_h: f.settings.detail_h, velocity: true, instruments: [daw.inst.DRUMS.clone()], w: f.settings.w, h: f.settings.h, browser, count_in: f.settings.count_in, input: f.settings.input.clone(), monitor: f.settings.monitor }
     if r.layout == .Split {
         r.view = .Song
         r.detail = .Notes
@@ -352,6 +353,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
             let pbell = daw.port.Bell.new()
             defer pbell.close()
             let port_path = if ours { daw.port.socket_path() ?? "" } else { "" }
+            let monitor = daw.monitor.ring_new(daw.monitor.FRAMES)
             scope {
                 // A thread can borrow a channel, but not all of them at once.
                 let asks: view std.sync.Channel<daw.host.Ask> = w.asks
@@ -370,9 +372,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
                 let dialogs = fork { daw.files.dialogs(picks, news, kde) }
                 let exports = fork { daw.export.run(orders, news, asks, loans, hands) }
                 let keyboards = fork { daw.midi.run(link, hits, bell) }
-                let capture = fork { daw.capture.run(rec_orders, news, capture_source.clone()) }
+                let capture = fork { daw.capture.run(rec_orders, news, capture_source.clone(), monitor) }
                 // Whatever happens to the window, the threads have to hear that it is over.
-                let code = try { if drive.is_empty() { app(mut r, mut f, secs, sink, gain, w, link, hits, keys, hands)? } else { daw.drive.run(std.sys.Fs.read_text(drive)?, mut r, mut f, w)? } } catch {
+                let code = try { if drive.is_empty() { app(mut r, mut f, secs, sink, gain, w, link, hits, keys, hands, monitor)? } else { daw.drive.run(std.sys.Fs.read_text(drive)?, mut r, mut f, w)? } } catch {
                     _ => {
                         std.sys.Stdio.eprintln("drawblood had to stop: something could not be read or written")
                         1u8
@@ -388,6 +390,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
                 dialogs.join_ok()
                 files.join_ok()
                 capture.join_ok()
+                daw.monitor.ring_close(move monitor)
                 // It gives its plugins back to their thread, which goes last.
                 exports.join_ok()
                 let _ = w.asks.send(.Quit)

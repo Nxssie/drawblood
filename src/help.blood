@@ -2,18 +2,19 @@
 namespace daw.roll
 
 /// Each group with its keys. The ones of the README, in the same words.
-const KEYS_LEFT: [(str, str); 37] = [
-    ("Play", ""), ("Space", "Play or stop"), ("Shift+Space", "Play only this track"), ("Home", "Go to the start"), ("R", "Record"), ("J", "Jam on this track"), ("Ctrl+K", "Play with the letters")
+const KEYS_LEFT: [(str, str); 39] = [
+    ("Play", ""), ("Space", "Play or stop"), ("Shift+Space", "Play only this track"), ("Home", "Go to the start"), ("R", "Record"), ("Escape", "Cancel a count-in or an audio take"), ("J", "Jam on this track"), ("Ctrl+K", "Play with the letters")
     ("Notes and clips", ""), ("Click, double click", "Draw a note, make a clip"), ("Right click", "Erase"), ("Ctrl+drag", "Select"), ("Alt+drag", "Ignore grid and scale")
     ("Ctrl+A, C, X, V", "Select all, copy, cut, paste"), ("Ctrl+B", "Repeat after itself"), ("Arrows", "Move"), ("Shift+Up, Down", "Move by an octave")
     ("Ctrl+E", "Split a clip"), ("Q", "Move to the grid"), ("H", "Humanise"), ("G", "Join notes (legato)"), ("U", "Strum a chord"), ("I", "Arpeggio a chord"), ("A", "Automation band"), ("L", "Loop the clip shown"), ("Delete", "Erase what is selected"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("F2", "Name a clip or a track"), ("M", "Marker at the playhead")
-    ("Audio", ""), ("A .wav on a track", "It plays as an audio track, in clips you can drag, trim, split, erase, copy, paste, repeat and duplicate with Ctrl"), ("R on an audio track", "Record the default input as a new take clip")
+    ("Audio", ""), ("A .wav on a track", "It plays as an audio track, in clips you can drag, trim, split, erase, copy, paste, repeat and duplicate with Ctrl"), ("R on an audio track", "Record the input as a new take clip"), ("File > Audio input...", "Choose the input source; Monitor input hears it while armed")
     ("Session", ""), ("Click a cell, scene or head", "Launch or stop clips; Stop all stops every clip"), ("1 to 8, 0", "Launch a scene, or stop them all"), ("Arrows, Enter", "Choose a cell and launch it"), ("Wheel, Shift+wheel", "Scroll tracks, or the scenes")
-    ("FX1, FX2 on a track", "The two effects of a chain, played in order; left click a cell in the mixer for its window, right click to pick or bypass it")]
+    ("FX1, FX2 on a track", "The two effects of a chain, played in order; left click a cell in the mixer for its window, right click to pick or bypass it")
+]
 const KEYS_RIGHT: [(str, str); 21] = [
     ("Look around", ""), ("Ctrl+wheel", "Zoom"), ("Z", "Fit what is shown"), ("Middle drag", "Move the view"), ("Tab", "Change view"), ("Shift+Tab", "Notes or sound"), ("Ctrl+M", "Mixer")
     ("Ctrl+L", "Change layout"), ("Page Up, Down", "Previous or next track"), ("E", "The instrument's controls"), ("Ctrl+Alt+B", "Show the browser"), ("Ctrl+F", "Search in it")
-    ("Songs", ""), ("Ctrl+N, Ctrl+O", "New, open"), ("Ctrl+S", "Save"), ("Ctrl+Shift+S", "Save as"), ("Ctrl+R", "Export to WAV"), ("Export stems", "One WAV for each track"), ("File menu", "Count-in before recording"), ("Ctrl+Q", "Quit"), ("F1", "Show or hide this")
+    ("Songs", ""), ("Ctrl+N, Ctrl+O", "New, open"), ("Ctrl+S", "Save"), ("Ctrl+Shift+S", "Save as"), ("Ctrl+R", "Export to WAV"), ("Export stems", "One WAV for each track"), ("File menu", "Count-in, audio input and monitoring"), ("Ctrl+Q", "Quit"), ("F1", "Show or hide this")
 ]
 
 const HELP_W: f32 = 680.0

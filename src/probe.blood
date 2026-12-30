@@ -9,7 +9,7 @@ pub fn report(s: daw.out.Stats, at: u64) -> str {
 }
 
 /// `a` is what follows `probe` on the command line.
-pub fn run(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.pw.Client, daw.crew.Sys, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+pub fn run(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.pw.Client, daw.crew.Sys, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     if a.len < 4 {
         std.sys.Stdio.eprintln("usage: drawblood probe tone|mono|strings|song SECONDS GAIN QUANTUM [SINK]")
         return 2
@@ -22,7 +22,9 @@ pub fn run(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw
     let link = std.sync.Shared.new(daw.song.Link.new())
     defer std.sync.Shared.release(move link)
     let voice = if source == .Song { daw.out.Voice.playing(source, gain, chords(16, 4)) } else { daw.out.Voice.new(source, gain) }
-    let out = try { daw.out.Output.open(voice, quantum, sink, link, hands)? } catch {
+    let monitor = daw.monitor.ring_new(daw.monitor.FRAMES)
+    defer daw.monitor.ring_close(move monitor)
+    let out = try { daw.out.Output.open(voice, quantum, sink, link, hands, monitor)? } catch {
         e => {
             std.sys.Stdio.eprintln("could not open the audio output: ${e}")
             return 1
