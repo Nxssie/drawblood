@@ -469,6 +469,12 @@ pub enum Msg {
     Quantise
     /// Makes the notes a little less exact.
     Humanise
+    /// Joins each note to the next one of its pitch.
+    Legato
+    /// Spreads chords low to high.
+    Strum
+    /// Turns chords into arpeggios.
+    Arpeggio
     /// Turns the computer keyboard into a piano, or back.
     Piano
     Do { wish: Wish }
@@ -679,6 +685,9 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Record => r.toggle_record()
         .Quantise => r.quantise()
         .Humanise => r.humanise()
+        .Legato => r.legato()
+        .Strum => r.strum()
+        .Arpeggio => r.arpeggio()
         .Piano => r.toggle_piano()
         .Do { wish } => r.wish = .Some(wish)
         .Fit => r.fit_view()

@@ -1,0 +1,102 @@
+/// Musical edits of the selected notes of the current track, or of all of them if none is
+/// selected: legato, strum and arpeggio. Each one is a single step of undo.
+namespace daw.roll
+
+/// How far each note of a chord moves in a strum: about 10 ms at 120 bpm.
+const STRUM_TICKS: u32 = 15
+/// The least an arpeggio note lasts.
+const SHORTEST: u64 = 30
+
+/// Joins each chosen note to the next one of the same pitch, when there is a gap between them.
+/// Notes that already touch or overlap, and those with no later note of their pitch, stay put.
+fn Roll.legato(mut r: Roll) {
+    if r.busy() { return }
+    let all = r.selected() == 0
+    let joined: u64 = 0
+    for i in 0..r.tracks[r.cur].notes.len() {
+        let n = r.tracks[r.cur].notes[i]
+        if n.len == 0 || !all && !r.picked(i) { continue }
+        let end = n.start.to_u64() + n.len.to_u64()
+        let (next, found) = (0u64, false)
+        for j in 0..r.tracks[r.cur].notes.len() {
+            let m = r.tracks[r.cur].notes[j]
+            if m.len == 0 || m.pitch != n.pitch || m.start <= n.start { continue }
+            if !found || m.start.to_u64() < next { next = m.start.to_u64(); found = true }
+        }
+        // Only a real gap: touching is already joined and an overlap is left alone.
+        if !found || next <= end { continue }
+        r.set(r.cur, i, daw.song.Note { len: (next - n.start.to_u64()).to_u32(), ..n })
+        joined += 1
+    }
+    r.says = if joined == 0 { "Nothing to join" } else if joined == 1 { "1 note joined" } else { "$joined notes joined" }
+    r.finish()
+}
+
+/// Spreads each chosen chord: its notes, from low to high, start `STRUM_TICKS` apart.
+fn Roll.strum(mut r: Roll) {
+    if r.busy() { return }
+    let all = r.selected() == 0
+    let picked: Vec<(u64, daw.song.Note)> = []
+    for i in 0..r.tracks[r.cur].notes.len() {
+        let n = r.tracks[r.cur].notes[i]
+        if n.len == 0 || !all && !r.picked(i) { continue }
+        picked.push((i, n))
+    }
+    picked.sort_by { a, b => if a.1.start != b.1.start { a.1.start.cmp(b.1.start) } else if a.1.pitch != b.1.pitch { a.1.pitch.cmp(b.1.pitch) } else { a.0.cmp(b.0) } }
+    let moved: u64 = 0
+    let i: u64 = 0
+    while i < picked.len() {
+        let start = picked[i].1.start
+        let j = i + 1
+        while j < picked.len() && picked[j].1.start == start { j += 1 }
+        if j - i >= 2 {
+            for k in 0..j - i {
+                let p = picked[i + k]
+                let at = std.num.min(p.1.start.to_u64() + k * STRUM_TICKS.to_u64(), daw.vein.MAX_TICK.to_u64()).to_u32()
+                r.set(r.cur, p.0, daw.song.Note { start: at, ..p.1 })
+                moved += 1
+            }
+        }
+        i = j
+    }
+    r.says = if moved == 0 { "Nothing to strum" } else { "Strummed $moved notes" }
+    r.finish()
+}
+
+/// Turns each chosen chord into an arpeggio: its notes, from low to high, one after another,
+/// each lasting a whole multiple of `SNAP` that fits in the chord's longest note.
+fn Roll.arpeggio(mut r: Roll) {
+    if r.busy() { return }
+    let all = r.selected() == 0
+    let picked: Vec<(u64, daw.song.Note)> = []
+    for i in 0..r.tracks[r.cur].notes.len() {
+        let n = r.tracks[r.cur].notes[i]
+        if n.len == 0 || !all && !r.picked(i) { continue }
+        picked.push((i, n))
+    }
+    picked.sort_by { a, b => if a.1.start != b.1.start { a.1.start.cmp(b.1.start) } else if a.1.pitch != b.1.pitch { a.1.pitch.cmp(b.1.pitch) } else { a.0.cmp(b.0) } }
+    let grid = SNAP.to_u32().to_u64()
+    let moved: u64 = 0
+    let i: u64 = 0
+    while i < picked.len() {
+        let start = picked[i].1.start
+        let j = i + 1
+        while j < picked.len() && picked[j].1.start == start { j += 1 }
+        let n = j - i
+        if n >= 2 {
+            let span: u64 = 0
+            for k in i..j { span = std.num.max(span, picked[k].1.len.to_u64()) }
+            let avg = span / n
+            let step = if avg < grid { std.num.max(SHORTEST, avg) } else { avg / grid * grid }
+            for k in 0..n {
+                let p = picked[i + k]
+                let at = std.num.min(start.to_u64() + k * step, daw.vein.MAX_TICK.to_u64()).to_u32()
+                r.set(r.cur, p.0, daw.song.Note { start: at, len: step.to_u32(), ..p.1 })
+                moved += 1
+            }
+        }
+        i = j
+    }
+    r.says = if moved == 0 { "Nothing to arpeggio" } else { "Arpeggiated $moved notes" }
+    r.finish()
+}

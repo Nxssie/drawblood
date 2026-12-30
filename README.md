@@ -141,6 +141,8 @@ M puts a marker on the ruler at the playhead and starts typing its name. Click a
 it, double click to name it, drag it to move it along the song grid (Alt ignores the grid) and
 right click to delete it. A marker dragged onto another takes its place.
 
+G joins each selected note to the next one of its pitch (legato), U strums chords from low to high and I turns each chord into an arpeggio. With nothing selected they act on the whole track, and each is one undo step.
+
 | Keys | |
 |---|---|
 | Space, Home | Play or stop, go to the start |
@@ -153,6 +155,7 @@ right click to delete it. A marker dragged onto another takes its place.
 | R | Record |
 | J | Jam on this track |
 | Q, H | Move to the grid, make it less exact |
+| G, U, I | Legato, strum a chord, arpeggio a chord |
 | A, L | Show or hide the automation band, loop the clip shown |
 | M | Marker at the playhead |
 | Ctrl+K | Play with the letters: A to P are notes, Z and X change the octave, C and V how hard |
