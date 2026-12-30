@@ -10,7 +10,8 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 
 ![The arrangement and the piano roll](docs/drawblood.png)
 
-- Up to 16 tracks, each on a built-in synth, drums, a WAV file or a VST3 instrument.
+- Up to 16 tracks, each on a built-in synth, drums, a sampler, a VST3 instrument, or an audio track.
+- Audio tracks play a WAV file laid on the timeline as a clip, at its own pitch and length.
 - Scales: new and moved notes land on the one you choose, and one click can draw a whole chord.
 - Swing, and a key that makes notes a little less exact.
 - A mixer with volume, pan, reverb, delay, distortion, and tracks that give way to the kick.
@@ -75,7 +76,18 @@ drawblood song.vein                        # open a song, or start it
 drawblood demo/demo.vein                   # a song to look around in
 drawblood export song.vein out.wav         # without a window; --loop for only the loop
 drawblood song.vein --vst Synth.vst3       # put the first track on a plugin
+drawblood audio song.vein loop.wav         # put the first track on a WAV file, as an audio track
+drawblood audio loop.wav                   # a new song whose first track plays that WAV file
+drawblood song.vein --wav loop.wav         # the same as `audio`, with any song
 ```
+
+Drop a `.wav` file from the browser, or choose one under "A WAV file...", and the track becomes an
+audio track: the file is one clip from the start of the song, as long as it lasts at the current
+tempo. It plays at its own pitch, with no time-stretching; where the clip is not, the track is
+silent. Its volume, pan, sends, distortion, duck, mute, solo and export work as any other track's.
+Notes cannot be drawn on it, and its instrument is the file: `.vein` files keep its path, relative to
+the song's folder when the file is inside it. If the file is missing the song opens with that track
+silent and says so.
 
 VST3 plugins are looked for in `~/.vst3`, `/usr/lib/vst3` and `/usr/local/lib/vst3`.
 
@@ -136,7 +148,10 @@ Settings are kept in `~/.config/drawblood/settings`, one per line.
 
 - A plugin runs inside the program: if it crashes, so does drawblood. The recovery copy remains.
 - Only VST3 instruments. No effect plugins, no CLAP, no LV2.
-- No audio tracks and no automation.
+- No automation.
+- Audio tracks play one WAV file per track, without time-stretching: changing the tempo moves where
+  its clip starts and ends in time, it does not stretch the sound. Clips are not moved, trimmed or
+  split yet.
 - A plugin with random parts may not export exactly the same twice.
 
 ## Contributing
