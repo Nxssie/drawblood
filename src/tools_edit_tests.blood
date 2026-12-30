@@ -1,0 +1,200 @@
+/// Legato, strum and arpeggio on the selected notes, and their keys.
+namespace daw.roll
+
+priv fn te_note(start: u32, len: u32, pitch: u8, vel: u8 = 100) -> daw.song.Note { daw.song.Note { start, len, pitch, vel } }
+
+priv fn te_roll(notes: Vec<daw.song.Note>) -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0 }
+    for n in notes { r.tracks[0].notes.push(n) }
+    r.settle()
+    r
+}
+
+priv fn te_pick(mut r: Roll, slots: Vec<u64>) {
+    r.sel = []
+    for s in slots { r.pick(s, true) }
+}
+
+priv fn te_key(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut r: Roll, ch: i32, mods: u32) needs { ui.WindowHost } {
+    w.invalidate()
+    let _ = w.step_with(r, mut sh, ui.OutlineText {}, draw)
+    let text = ch > 32 && ch < 0xF700 && ch != 127 && mods & 1 == 0
+    let ev = ui.engine.HostEvent { kind: if text { ui.engine.EV_TEXT } else { ui.engine.EV_KEY }, mods, a: if text { 0 } else { ch }, b: if text { ch } else { 0 }, t_ns: 1000 }
+    let _ = sh.route_event_with(ev, mut w, mut r, draw) { mut r, move msg, move cmds =>
+        update(mut r, msg, mut cmds)
+        move cmds
+    }
+}
+
+test "legato joins each note to the next of its pitch, leaves overlaps and the rest alone, and undo puts them back" {
+    let r = te_roll([
+        te_note(0, 240, 60), te_note(480, 240, 60), te_note(960, 240, 60),
+        te_note(0, 480, 64), te_note(240, 240, 64), te_note(1440, 240, 64),
+        te_note(0, 240, 67), te_note(240, 240, 67)
+    ])
+    let was = r.tracks[0].notes.clone()
+    r.legato()
+    // 0 -> 480, 480 -> 960, and 240 (pitch 64) -> 1440. The overlap at 0, the touching pair
+    // at 0/240 (pitch 67) and the last notes stay as they were.
+    assert r.tracks[0].notes[0].len == 480
+    assert r.tracks[0].notes[1].len == 480
+    assert r.tracks[0].notes[2].len == 240
+    assert r.tracks[0].notes[3].len == 480
+    assert r.tracks[0].notes[4].len == 1200
+    assert r.tracks[0].notes[5].len == 240
+    assert r.tracks[0].notes[6].len == 240 && r.tracks[0].notes[7].len == 240
+    assert r.says == "3 notes joined" && r.undo.len() == 1
+    r.step_back(false)
+    assert r.tracks[0].notes == was
+}
+
+test "legato follows the selection when there is one" {
+    let r = te_roll([te_note(0, 240, 60), te_note(480, 240, 60), te_note(960, 240, 60)])
+    let was = r.tracks[0].notes.clone()
+    te_pick(mut r, [0])
+    r.legato()
+    assert r.tracks[0].notes[0].len == 480 && r.tracks[0].notes[1].len == 240
+    assert r.says == "1 note joined" && r.undo.len() == 1
+    r.step_back(false)
+    assert r.tracks[0].notes == was
+}
+
+test "strum spreads chords low to high by STRUM_TICKS, keeps lengths and velocities, and undo puts them back" {
+    let r = te_roll([
+        te_note(0, 480, 67, 80), te_note(0, 480, 60, 90), te_note(0, 480, 64, 100),
+        te_note(960, 240, 72, 70),
+        te_note(1920, 300, 55, 60), te_note(1920, 300, 50, 65)
+    ])
+    let was = r.tracks[0].notes.clone()
+    r.strum()
+    assert r.tracks[0].notes[0].start == 30 && r.tracks[0].notes[1].start == 0 && r.tracks[0].notes[2].start == 15
+    assert r.tracks[0].notes[3].start == 960
+    assert r.tracks[0].notes[4].start == 1935 && r.tracks[0].notes[5].start == 1920
+    for i in 0..r.tracks[0].notes.len() {
+        assert r.tracks[0].notes[i].len == was[i].len && r.tracks[0].notes[i].vel == was[i].vel && r.tracks[0].notes[i].pitch == was[i].pitch
+    }
+    assert r.says == "Strummed 5 notes" && r.undo.len() == 1
+    r.step_back(false)
+    assert r.tracks[0].notes == was
+}
+
+test "strum only moves the selected chords and never past the last tick" {
+    let r = te_roll([te_note(0, 240, 60), te_note(0, 240, 64), te_note(0, 240, 67), te_note(960, 240, 72), te_note(960, 240, 76)])
+    te_pick(mut r, [0, 1, 2])
+    r.strum()
+    assert r.tracks[0].notes[0].start == 0 && r.tracks[0].notes[1].start == 15 && r.tracks[0].notes[2].start == 30
+    assert r.tracks[0].notes[3].start == 960 && r.tracks[0].notes[4].start == 960
+    assert r.says == "Strummed 3 notes"
+    let end = te_roll([te_note(daw.vein.MAX_TICK - 5, 1, 60), te_note(daw.vein.MAX_TICK - 5, 1, 64)])
+    end.strum()
+    assert end.tracks[0].notes[0].start == daw.vein.MAX_TICK - 5 && end.tracks[0].notes[1].start == daw.vein.MAX_TICK
+}
+
+test "arpeggio turns a chord into notes of a SNAP multiple from its start" {
+    let r = te_roll([te_note(0, 3840, 67, 80), te_note(0, 3840, 60, 90), te_note(0, 3840, 64, 100)])
+    let was = r.tracks[0].notes.clone()
+    r.arpeggio()
+    // A bar over three notes: 1280 / 240 is 5, so each lasts 1200, low to high.
+    assert r.tracks[0].notes[1].pitch == 60 && r.tracks[0].notes[1].start == 0 && r.tracks[0].notes[1].len == 1200
+    assert r.tracks[0].notes[2].pitch == 64 && r.tracks[0].notes[2].start == 1200 && r.tracks[0].notes[2].len == 1200
+    assert r.tracks[0].notes[0].pitch == 67 && r.tracks[0].notes[0].start == 2400 && r.tracks[0].notes[0].len == 1200
+    assert r.tracks[0].notes[0].vel == 80 && r.tracks[0].notes[1].vel == 90 && r.tracks[0].notes[2].vel == 100
+    assert r.says == "Arpeggiated 3 notes" && r.undo.len() == 1
+    r.step_back(false)
+    assert r.tracks[0].notes == was
+}
+
+test "arpeggio fits a four-note chord in a bar and falls back on short spans" {
+    let r = te_roll([te_note(0, 3840, 60), te_note(0, 3840, 64), te_note(0, 3840, 67), te_note(0, 3840, 71)])
+    r.arpeggio()
+    // 3840 / 4 is 960, a whole multiple of SNAP.
+    for k in 0..4u64 {
+        assert r.tracks[0].notes[k].start == (k * 960).to_u32() && r.tracks[0].notes[k].len == 960
+    }
+    assert r.says == "Arpeggiated 4 notes"
+    // A short chord: 100 / 2 is 50, below SNAP but above the 30-tick minimum.
+    let small = te_roll([te_note(0, 100, 60), te_note(0, 100, 64)])
+    small.arpeggio()
+    assert small.tracks[0].notes[0].start == 0 && small.tracks[0].notes[0].len == 50
+    assert small.tracks[0].notes[1].start == 50 && small.tracks[0].notes[1].len == 50
+    // Tiny: 60 / 3 is 20, raised to 30.
+    let tiny = te_roll([te_note(0, 60, 60), te_note(0, 60, 64), te_note(0, 60, 67)])
+    tiny.arpeggio()
+    assert tiny.tracks[0].notes[0].len == 30 && tiny.tracks[0].notes[1].start == 30 && tiny.tracks[0].notes[2].start == 60
+}
+
+test "arpeggio does each group on its own, respects the selection and leaves single notes alone" {
+    let r = te_roll([
+        te_note(0, 480, 64), te_note(0, 480, 60),
+        te_note(960, 240, 67),
+        te_note(1920, 960, 72), te_note(1920, 960, 76), te_note(1920, 960, 79)
+    ])
+    r.arpeggio()
+    assert r.tracks[0].notes[0].start == 240 && r.tracks[0].notes[0].len == 240
+    assert r.tracks[0].notes[1].start == 0 && r.tracks[0].notes[1].len == 240
+    assert r.tracks[0].notes[2].start == 960 && r.tracks[0].notes[2].len == 240
+    assert r.tracks[0].notes[3].start == 1920 && r.tracks[0].notes[4].start == 2160 && r.tracks[0].notes[5].start == 2400
+    assert r.tracks[0].notes[3].len == 240 && r.tracks[0].notes[4].len == 240 && r.tracks[0].notes[5].len == 240
+    assert r.says == "Arpeggiated 5 notes" && r.undo.len() == 1
+    r.step_back(false)
+    te_pick(mut r, [3, 4, 5])
+    r.arpeggio()
+    assert r.tracks[0].notes[0].start == 0 && r.tracks[0].notes[0].len == 480
+    assert r.tracks[0].notes[1].start == 0 && r.tracks[0].notes[1].len == 480
+    assert r.tracks[0].notes[3].start == 1920 && r.tracks[0].notes[4].start == 2160 && r.tracks[0].notes[5].start == 2400
+    assert r.says == "Arpeggiated 3 notes"
+}
+
+test "nothing to do says so, makes no step of undo, and waits while the mouse is busy" {
+    let r = Roll { w: 1280.0, h: 800.0 }
+    r.legato()
+    assert r.says == "Nothing to join" && r.undo.is_empty()
+    r.strum()
+    assert r.says == "Nothing to strum" && r.undo.is_empty()
+    r.arpeggio()
+    assert r.says == "Nothing to arpeggio" && r.undo.is_empty()
+    let one = te_roll([te_note(0, 240, 60)])
+    one.strum()
+    assert one.says == "Nothing to strum" && one.undo.is_empty()
+    one.arpeggio()
+    assert one.says == "Nothing to arpeggio" && one.undo.is_empty()
+    let busy = te_roll([te_note(0, 240, 60), te_note(480, 240, 60), te_note(0, 480, 64), te_note(0, 480, 67)])
+    busy.held = .Some(.Notes)
+    busy.legato()
+    busy.strum()
+    busy.arpeggio()
+    assert busy.undo.is_empty() && busy.tracks[0].notes[0].len == 240 && busy.tracks[0].notes[2].start == 0
+}
+
+test "G, U and I run the three tools, unless the letters are a piano" {
+    let r = te_roll([
+        te_note(0, 3840, 60), te_note(0, 3840, 64), te_note(0, 3840, 67),
+        te_note(4800, 240, 60)
+    ])
+    let was = r.tracks[0].notes.clone()
+    let w = ui.Scene.open<Msg>(64, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        te_key(mut sh, mut w, mut r, 103, 0)
+        assert r.tracks[0].notes[0].len == 4800 && r.says == "1 note joined"
+        // Ctrl+Z takes it back.
+        te_key(mut sh, mut w, mut r, 122, 1)
+        assert r.tracks[0].notes == was
+        te_key(mut sh, mut w, mut r, 117, 0)
+        assert r.tracks[0].notes[0].start == 0 && r.tracks[0].notes[1].start == 15 && r.tracks[0].notes[2].start == 30
+        assert r.says == "Strummed 3 notes"
+        te_key(mut sh, mut w, mut r, 122, 1)
+        assert r.tracks[0].notes == was
+        te_key(mut sh, mut w, mut r, 105, 0)
+        assert r.tracks[0].notes[0].start == 0 && r.tracks[0].notes[0].len == 1200
+        assert r.tracks[0].notes[1].start == 1200 && r.tracks[0].notes[2].start == 2400
+        assert r.says == "Arpeggiated 3 notes"
+        te_key(mut sh, mut w, mut r, 122, 1)
+        assert r.tracks[0].notes == was
+        // With the letters playing notes, G is a piano key and not legato.
+        r.piano.on = true
+        r.says = ""
+        te_key(mut sh, mut w, mut r, 103, 0)
+        assert r.tracks[0].notes == was && r.says != "1 note joined"
+    }
+}
