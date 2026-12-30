@@ -116,14 +116,17 @@ const CTRL: [str; 6] = ["level", "pan", "rev", "dly", "drive", "duck"]
 /// What an automation target is called to a program: "track 2 drive", "master", "delay repeat"...
 fn target_text(r: daw.roll.Roll, target: u32) -> str {
     if target < 96 {
-        "track ${number_of(r, (target / 6).to_u64())} ${CTRL[(target % 6).to_u64()]}"
+        let k = (target / 6).to_u64()
+        if k >= r.tracks.len() || !r.is_alive(k) { return "track ${k + 1} ${CTRL[(target % 6).to_u64()]}" }
+        "track ${number_of(r, k)} ${CTRL[(target % 6).to_u64()]}"
     } else if target == 96 { "master" }
     else if target <= 102 {
         let k = target - 97
-        if k < 3 { "reverb ${CTRL_EFFECTS[k.to_u64()]}" } else { "delay ${CTRL_EFFECTS[(k - 3).to_u64()]}" }
+        if k < 3 { "reverb ${CTRL_EFFECTS[k.to_u64()]}" } else { "delay ${DELAY_EFFECTS[(k - 3).to_u64()]}" }
     } else {
         let p = (target - 103).to_u64()
         let (k, index) = (p / 24, p % 24)
+        if k >= r.tracks.len() || !r.is_alive(k) { return "track ${k + 1} control" }
         let all = daw.inst.params(daw.inst.Kind.of(r.tracks[k].sound.path))
         let name = if index < all.len() { std.text.ascii_lower_str(all[index].name) } else { "control" }
         "track ${number_of(r, k)} $name"
@@ -131,6 +134,7 @@ fn target_text(r: daw.roll.Roll, target: u32) -> str {
 }
 
 const CTRL_EFFECTS: [str; 3] = ["size", "damp", "level"]
+const DELAY_EFFECTS: [str; 3] = ["time", "repeat", "level"]
 
 fn target_of(r: daw.roll.Roll, s: str) -> u32 fails { Bad } {
     let words = std.text.split(std.text.ascii_lower_str(std.text.trim(s)), " ")
@@ -191,6 +195,10 @@ fn look(r: daw.roll.Roll) -> str {
     let automation: Vec<SeenCurve> = []
     for c in r.curves {
         if c.points.is_empty() { continue }
+        let show = if c.target < 96 { r.is_alive((c.target / 6).to_u64()) }
+            else if c.target <= 102 { true }
+            else { let k = ((c.target - 103) / 24).to_u64(); k < r.tracks.len() && r.is_alive(k) }
+        if !show { continue }
         let pts: Vec<Vec<f64>> = []
         for p in c.points { pts.push([beats(p.tick.to_f64()), p.value.to_f64() / 1000.0]) }
         automation.push(SeenCurve { target: target_text(r, c.target), points: pts })
