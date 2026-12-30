@@ -134,6 +134,8 @@ REC on and the song playing, turning that knob writes the curve at the playhead.
 
 L loops the clip that is shown, from its start: handy to hear one clip while you shape it.
 
+G joins each selected note to the next one of its pitch (legato), U strums chords from low to high and I turns each chord into an arpeggio. With nothing selected they act on the whole track, and each is one undo step.
+
 | Keys | |
 |---|---|
 | Space, Home | Play or stop, go to the start |
@@ -146,6 +148,7 @@ L loops the clip that is shown, from its start: handy to hear one clip while you
 | R | Record |
 | J | Jam on this track |
 | Q, H | Move to the grid, make it less exact |
+| G, U, I | Legato, strum a chord, arpeggio a chord |
 | A, L | Show or hide the automation band, loop the clip shown |
 | Ctrl+K | Play with the letters: A to P are notes, Z and X change the octave, C and V how hard |
 | Ctrl+Alt+B, Ctrl+F | Show the browser, search in it |
