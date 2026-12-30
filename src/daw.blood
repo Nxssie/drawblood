@@ -225,6 +225,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
             return 2
         }
     }
+    if what == "plugin-host" && args.len() >= 2 {
+        return provide { std.Unsafe } { provide { daw.helper.Threading, daw.vst3.Sys, daw.editor.X } { daw.helper.host(args[1]) } }
+    }
     if what == "--version" || what == "-V" {
         std.sys.Stdio.write_out("drawblood $VERSION\n")?
         return 0

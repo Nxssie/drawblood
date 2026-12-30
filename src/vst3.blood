@@ -18,6 +18,12 @@ pub shareable extern service Sys {
     fn realloc(p: u64, size: u64) -> u64 = "realloc"
     fn free(p: u64) = "free"
     fn memcpy(to: u64, from: u64, size: u64) -> u64 = "memcpy"
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, off: i64) -> u64 = "mmap"
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap"
+    fn ftruncate(fd: i32, len: i64) -> i32 = "ftruncate"
+    fn nanosleep(req: u64, left: u64) -> i32 = "nanosleep"
+    fn load8(p: u64) -> u64 = "__atomic_load_8"
+    fn store8(p: u64, value: u64) = "__atomic_store_8"
     @c_symbol("daw_stream_read") fn stream_read() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
     @c_symbol("daw_stream_write") fn stream_write() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>
     @c_symbol("daw_stream_seek") fn stream_seek() -> std.ffi.CFn<fn(u64, i64, i32, u64) -> i32>
@@ -337,6 +343,156 @@ const IN_BUS: u64 = 196624
 const INFO2: u64 = 197120
 const MEM: u64 = 197632
 
+// Shared memory between a proxy Plugin in drawblood and the helper process that holds the real
+// one. Fixed 64-frame blocks travel through a lock-free ring; the parent is always `LATENCY_BLOCKS`
+// blocks ahead, which is the fixed latency added to the plugin's own.
+pub const BLOCK: u64 = 64
+pub const SLOTS: u64 = 16
+pub const LATENCY_BLOCKS: u64 = 2
+pub const PROXY_LATENCY: u64 = BLOCK * LATENCY_BLOCKS
+/// Header words, from the base of the mapping.
+pub const H_MAGIC: u64 = 0
+pub const H_REQ: u64 = 16
+pub const H_RESP: u64 = 24
+pub const H_MISS: u64 = 32
+pub const H_DEAD: u64 = 40
+pub const H_LAT: u64 = 48
+pub const H_STOP: u64 = 56
+pub const H_FAIL: u64 = 64
+const MAGIC: u64 = 0x4457414D_00000003
+const REQ_BASE: u64 = 256
+const REQ_SLOT: u64 = 8768
+const REQ_KIND: u64 = 0
+const REQ_FRAMES: u64 = 8
+const REQ_PLAYING: u64 = 16
+const REQ_POS: u64 = 24
+const REQ_TEMPO: u64 = 32
+const REQ_COUNT: u64 = 40
+const REQ_AUDIO: u64 = 64
+const REQ_NOTES: u64 = 576
+const RESP_BASE: u64 = 140544
+const RESP_SLOT: u64 = 576
+const RESP_FRAMES: u64 = 0
+const RESP_AUDIO: u64 = 16
+pub const SHM_SIZE: u64 = 151552
+
+/// Marks a proxy in `Plugin.component`; the address of its shared memory is below it.
+const PROXY: u64 = 0x8000_0000_0000_0000
+/// Export and benchmarks wait for every block instead of only reading what is ready.
+const PROXY_SYNC: u64 = 0x4000_0000_0000_0000
+const PROXY_MASK: u64 = 0x3fff_ffff_ffff_ffff
+
+/// A request as the helper side sees it. For tests and the child loop.
+@derive(Copy)
+pub struct WireReq { kind: u64 = 0, frames: u64 = 0, playing: bool = false, pos: u64 = 0, tempo: u64 = 0, count: u64 = 0 }
+
+fn atom_load(at: u64) -> u64 needs { Sys } { Sys.load8(at) }
+fn atom_store(at: u64, v: u64) needs { Sys } { Sys.store8(at, v) }
+
+/// Maps `SHM_SIZE` bytes of an already-open shared file.
+pub fn shm_map(fd: i32) -> u64 needs { Sys } {
+    let p = Sys.mmap(0, SHM_SIZE, 3, 1, fd, 0)
+    if p == std.u64.MAX { 0 } else { p }
+}
+
+pub fn shm_unmap(base: u64) -> bool needs { Sys } {
+    if base == 0 { return true }
+    Sys.munmap(base, SHM_SIZE) == 0
+}
+
+pub fn shm_fit(fd: i32) -> bool needs { Sys } { Sys.ftruncate(fd, SHM_SIZE.to_i64()) == 0 }
+
+pub fn shm_init(base: u64) needs { std.Unsafe } {
+    for i in 0..(SHM_SIZE / 8) { poke<u64>(base + i * 8, 0) }
+    poke<u64>(base + H_MAGIC, MAGIC)
+}
+
+pub fn shm_marked(base: u64) -> bool needs { std.Unsafe } { word(base + H_MAGIC) == MAGIC }
+
+/// A proxy that sends its audio to the helper mapped at `base`. `latency` is what PDC sees: the
+/// plugin's own plus `LATENCY`.
+pub fn Plugin.proxy(base: u64, latency: u64, sync: bool) -> Plugin {
+    Plugin { component: PROXY | (if sync { PROXY_SYNC } else { 0 }) | (base & PROXY_MASK), processor: latency, process: 0, controller: 0, mem: base }
+}
+
+pub fn Plugin.is_proxy(p: Plugin) -> bool { p.component & PROXY != 0 }
+pub fn Plugin.proxy_base(p: Plugin) -> u64 { p.component & PROXY_MASK }
+pub fn Plugin.proxy_sync(p: Plugin) -> bool { p.component & PROXY_SYNC != 0 }
+pub fn Plugin.proxy_latency(p: Plugin) -> u32 { if p.is_proxy() { p.processor.to_u32() } else { 0 } }
+
+/// Whether the helper died or stalled.
+pub fn proxy_dead(base: u64) -> bool needs { Sys } { atom_load(base + H_DEAD) != 0 || atom_load(base + H_FAIL) != 0 }
+pub fn proxy_misses(base: u64) -> u64 needs { Sys } { atom_load(base + H_MISS) }
+pub fn set_stop(base: u64) needs { Sys } { atom_store(base + H_STOP, 1) }
+pub fn stopped(base: u64) -> bool needs { Sys } { atom_load(base + H_STOP) != 0 }
+pub fn set_dead(base: u64) needs { Sys } { atom_store(base + H_DEAD, 1) }
+pub fn set_latency(base: u64, frames: u64) needs { Sys } { atom_store(base + H_LAT, frames) }
+pub fn request_count(base: u64) -> u64 needs { Sys } { atom_load(base + H_REQ) }
+
+fn wait_response(base: u64, wanted: u64) -> bool needs { Sys } {
+    if atom_load(base + H_FAIL) != 0 { return false }
+    let deadline = std.perf.now_ns() + 1_000_000_000
+    loop {
+        if atom_load(base + H_RESP) > wanted { return true }
+        if atom_load(base + H_DEAD) != 0 || atom_load(base + H_FAIL) != 0 { return false }
+        if std.perf.now_ns() > deadline { atom_store(base + H_FAIL, 1); return false }
+    }
+}
+
+/// Copies one request out of the ring into `audio` and `notes`. `seq` must be published.
+pub fn wire_read(base: u64, seq: u64, mut audio: [f32], mut notes: Vec<Note>) -> WireReq needs { Sys, std.Unsafe } {
+    let slot = base + REQ_BASE + (seq % SLOTS) * REQ_SLOT
+    let kind = word(slot + REQ_KIND)
+    let frames = std.num.min(word(slot + REQ_FRAMES), BLOCK)
+    let raw_count = word(slot + REQ_COUNT)
+    let count = std.num.min(raw_count, notes.len())
+    let src = slot + REQ_NOTES
+    for i in 0..count {
+        let at = src + i * 16
+        let flags = std.ffi.MutPtr.from_raw<u32>(at + 4).read()
+        notes[i] = Note {
+            at: std.ffi.MutPtr.from_raw<u32>(at).read()
+            on: flags != 0
+            pitch: std.ffi.MutPtr.from_raw<u32>(at + 8).read().to_u8()
+            vel: std.f32.from_bits(std.ffi.MutPtr.from_raw<u32>(at + 12).read())
+        }
+    }
+    if kind == 2 && frames <= audio.len / 2 {
+        let from = slot + REQ_AUDIO
+        for i in 0..frames * 2 { audio[i] = std.ffi.MutPtr.from_raw<f32>(from + i * 4).read() }
+    }
+    WireReq { kind, frames, playing: word(slot + REQ_PLAYING) != 0, pos: word(slot + REQ_POS), tempo: word(slot + REQ_TEMPO), count }
+}
+
+/// Publishes a response for `seq` and advances the response counter.
+pub fn wire_write(base: u64, seq: u64, audio: [f32], frames: u64) needs { Sys, std.Unsafe } {
+    let slot = base + RESP_BASE + (seq % SLOTS) * RESP_SLOT
+    poke<u64>(slot + RESP_FRAMES, frames)
+    let n = std.num.min(frames * 2, audio.len)
+    for i in 0..n { poke<f32>(slot + RESP_AUDIO + i * 4, audio[i]) }
+    atom_store(base + H_RESP, seq + 1)
+}
+
+/// Runs one block in the helper if the parent has asked for one. Nothing is allocated.
+pub fn slave_step(base: u64, p: Plugin, next: u64, mut one: [f32], mut notes: Vec<Note>) -> (u64, bool) needs { Sys, std.Unsafe } {
+    if next >= atom_load(base + H_REQ) { return (next, false) }
+    let rq = wire_read(base, next, mut one, mut notes)
+    let frames = rq.frames
+    if frames > 0 {
+        if rq.kind == 1 {
+            for i in 0..frames * 2 { one[i] = 0.0 }
+            let clock = daw.song.Clock { playing: rq.playing, origin: 0, played: rq.pos, tempo: rq.tempo, loop_at: 0, loop_len: 1 << 60 }
+            p.render(notes[0..rq.count], rq.count, clock, mut one, frames)
+        } else if rq.kind == 2 {
+            p.process(mut one, frames)
+        } else {
+            for i in 0..frames * 2 { one[i] = 0.0 }
+        }
+    }
+    wire_write(base, next, one, frames)
+    (next + 1, true)
+}
+
 /// Where the library is inside a `.vst3` folder.
 pub fn library(path: str) -> str {
     let p = if std.text.ends_with(path, "/") { path[0..path.len() - 1].clone() } else { path.clone() }
@@ -560,8 +716,98 @@ pub fn Plugin.from_words(w: Vec<std.sync.Atomic<u64>>, i: u64) -> Option<Plugin>
 @derive(Copy)
 pub struct Note { at: u32, on: bool, pitch: u8, vel: f32 }
 
+/// Queues `len` frames of a render request into slot `seq`.
+fn ask_render(base: u64, seq: u64, notes: [Note], n: u64, c: daw.song.Clock, pos: u64, done: u64, len: u64) needs { Sys, std.Unsafe } {
+    let slot = base + REQ_BASE + (seq % SLOTS) * REQ_SLOT
+    poke<u64>(slot + REQ_KIND, 1)
+    poke<u64>(slot + REQ_FRAMES, len)
+    poke<u64>(slot + REQ_PLAYING, if c.playing { 1 } else { 0 })
+    poke<u64>(slot + REQ_POS, pos + done)
+    poke<u64>(slot + REQ_TEMPO, c.tempo)
+    let count: u64 = 0
+    let to = slot + REQ_NOTES
+    for i in 0..n {
+        let e = notes[i]
+        let at = e.at.to_u64()
+        if at >= done && at < done + len && count < MAX_EVENTS {
+            let w = to + count * 16
+            poke<u32>(w, (at - done).to_u32())
+            poke<u32>(w + 4, if e.on { 1u32 } else { 0u32 })
+            poke<u32>(w + 8, e.pitch.to_u32())
+            poke<u32>(w + 12, std.f32.to_bits(e.vel))
+            count += 1
+        }
+    }
+    poke<u64>(slot + REQ_COUNT, count)
+    atom_store(base + H_REQ, seq + 1)
+}
+
+/// Queues `len` frames of an effect request, with `one` as its input.
+fn ask_process(base: u64, seq: u64, mut one: [f32], done: u64, len: u64) needs { Sys, std.Unsafe } {
+    let slot = base + REQ_BASE + (seq % SLOTS) * REQ_SLOT
+    poke<u64>(slot + REQ_KIND, 2)
+    poke<u64>(slot + REQ_FRAMES, len)
+    poke<u64>(slot + REQ_PLAYING, 0)
+    poke<u64>(slot + REQ_POS, 0)
+    poke<u64>(slot + REQ_TEMPO, 0)
+    poke<u64>(slot + REQ_COUNT, 0)
+    let from = slot + REQ_AUDIO
+    for i in 0..len * 2 { poke<f32>(from + i * 4, one[done * 2 + i]) }
+    atom_store(base + H_REQ, seq + 1)
+}
+
+/// Reads the response `wanted` into `one`, or leaves it silent and counts the miss.
+priv fn take_response(base: u64, have_want: bool, wanted: u64, sync: bool, mut one: [f32], done: u64, len: u64) needs { Sys, std.Unsafe } {
+    for i in 0..len * 2 { one[done * 2 + i] = 0.0 }
+    let ok = have_want && (if sync { wait_response(base, wanted) } else { atom_load(base + H_RESP) > wanted })
+    if !ok {
+        // The first blocks have no response yet: that is the latency, not a miss.
+        if have_want {
+            let m = atom_load(base + H_MISS)
+            atom_store(base + H_MISS, m + 1)
+        }
+        return
+    }
+    let rs = base + RESP_BASE + (wanted % SLOTS) * RESP_SLOT
+    let got = std.num.min(word(rs + RESP_FRAMES), len)
+    let from = rs + RESP_AUDIO
+    for i in 0..got * 2 { one[done * 2 + i] = std.ffi.MutPtr.from_raw<f32>(from + i * 4).read() }
+}
+
+fn proxy_render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, mut one: [f32], frames: u64) needs { Sys, std.Unsafe } {
+    let base = p.proxy_base()
+    let sync = p.proxy_sync()
+    let pos = c.pos()
+    let done: u64 = 0
+    while done < frames {
+        let len = std.num.min(BLOCK, frames - done)
+        let seq = atom_load(base + H_REQ)
+        ask_render(base, seq, notes, n, c, pos, done, len)
+        let have = seq >= LATENCY_BLOCKS
+        let wanted = if have { seq - LATENCY_BLOCKS } else { 0 }
+        take_response(base, have, wanted, sync, mut one, done, len)
+        done += len
+    }
+}
+
+fn proxy_process(p: Plugin, mut one: [f32], frames: u64) needs { Sys, std.Unsafe } {
+    let base = p.proxy_base()
+    let sync = p.proxy_sync()
+    let done: u64 = 0
+    while done < frames {
+        let len = std.num.min(BLOCK, frames - done)
+        let seq = atom_load(base + H_REQ)
+        ask_process(base, seq, mut one, done, len)
+        let have = seq >= LATENCY_BLOCKS
+        let wanted = if have { seq - LATENCY_BLOCKS } else { 0 }
+        take_response(base, have, wanted, sync, mut one, done, len)
+        done += len
+    }
+}
+
 /// Renders one cycle with the first `n` of `notes` into `one`. `c` is where the song is.
 pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, mut one: [f32], frames: u64) needs { Sys, std.Unsafe } {
+    if p.is_proxy() { proxy_render(p, notes, n, c, mut one, frames); return }
     let list = std.ffi.MutPtr.from_raw<Event>(p.mem + EVENTS)
     let count = std.num.min(n, MAX_EVENTS)
     for i in 0..count {
@@ -592,6 +838,7 @@ pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, mut on
 /// Runs one cycle of an effect over `one`: interleaved stereo in and out. Nothing is allocated.
 @budget(max_heap_allocs: 0)
 pub fn Plugin.process(p: Plugin, mut one: [f32], frames: u64) needs { Sys, std.Unsafe } {
+    if p.is_proxy() { proxy_process(p, mut one, frames); return }
     let il = std.ffi.MutPtr.from_raw<f32>(p.mem + IN_LEFT)
     let ir = std.ffi.MutPtr.from_raw<f32>(p.mem + IN_RIGHT)
     for i in 0..frames {
@@ -610,6 +857,7 @@ pub fn Plugin.process(p: Plugin, mut one: [f32], frames: u64) needs { Sys, std.U
 
 /// How many frames late the plugin says its sound comes out. 0 if it does not say.
 pub fn Plugin.latency(p: Plugin) -> u32 needs { Sys, std.Unsafe } {
+    if p.is_proxy() { return p.processor.to_u32() }
     let f = slot(p.processor, LATENCY)
     if f == 0 { return 0 }
     Sys.latency_of(f, p.processor)

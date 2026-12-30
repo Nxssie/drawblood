@@ -1,0 +1,181 @@
+/// The shared-memory ring and the control protocol, with a trivial child (a shell) and a
+/// hand-driven helper side.
+namespace daw.helper
+
+priv fn answer_is_timeout(a: Answer) -> bool { match a { .TimedOut => true, _ => false } }
+priv fn answer_is_closed(a: Answer) -> bool { match a { .Closed => true, _ => false } }
+
+test "peer speaks lines to a trivial child, waits and hears it close" {
+    provide { std.sys.Host, std.Unsafe } {
+        let script = r"printf 'ready\n'; while read line; do case $line in state) echo 'state QUJD' ;; close_me) exit 0 ;; *) echo pong $line ;; esac; done"
+        let args: Vec<str> = ["-c", script]
+        match Peer.spawn("/bin/sh", args) {
+            .Ok(p) => {
+                assert p.pid() > 0
+                match p.read_line(500_000_000) {
+                    .Line(l) => assert l == "ready"
+                    _ => assert false
+                }
+                assert p.send_line("state")
+                match p.read_line(500_000_000) {
+                    .Line(l) => assert l == "state QUJD"
+                    _ => assert false
+                }
+                assert p.send_line("hello world")
+                match p.read_line(500_000_000) {
+                    .Line(l) => assert l == "pong hello world"
+                    _ => assert false
+                }
+                // With nothing to read it times out instead of hanging.
+                match p.read_line(20_000_000) { a => assert answer_is_timeout(a) }
+                assert p.send_line("close_me")
+                // The child leaves, so its stdout reaches EOF.
+                let closed = true
+                for _ in 0..10u64 {
+                    match p.read_line(100_000_000) {
+                        .Closed => break
+                        .Line(_) => continue
+                        .TimedOut => { closed = false }
+                    }
+                }
+                assert closed
+                p.kill()
+            }
+            .Err(_) => assert false
+        }
+    }
+}
+
+priv fn unmap(base: u64) needs { daw.vst3.Sys } { let _ = daw.vst3.shm_unmap(base) }
+
+priv fn mapped(path: str) -> u64 needs { std.sys.Fs, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+    let raw = file.borrow().raw_fd()
+    assert daw.vst3.shm_fit(raw)
+    let base = daw.vst3.shm_map(raw)
+    std.sys.Fs.close_quiet(move file)
+    assert base != 0
+    base
+}
+
+priv fn open_ring(dir: str) -> (u64, u64) needs { std.sys.Fs, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
+    let path = "$dir/ring.shm"
+    let a = mapped(path)?
+    let f = std.sys.Fs.open(path, .ReadWrite)?
+    let raw = f.borrow().raw_fd()
+    let b = daw.vst3.shm_map(raw)
+    std.sys.Fs.close_quiet(move f)
+    assert b != 0 && b != a
+    daw.vst3.shm_init(a)
+    (a, b)
+}
+
+test "an effect proxy adds two blocks of latency and carries audio both ways" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let (parent, child) = open_ring(t.path())?
+        defer unmap(parent)
+        defer unmap(child)
+        let proxy = daw.vst3.Plugin.proxy(parent, daw.vst3.PROXY_LATENCY, false)
+        assert proxy.is_proxy() && proxy.proxy_base() == parent && !proxy.proxy_sync()
+        assert proxy.latency() == daw.vst3.LATENCY_BLOCKS.to_u32() * daw.vst3.BLOCK.to_u32()
+        let one: Vec<f32> = Vec.filled(daw.vst3.BLOCK * 2, 0.0)
+        let ear: Vec<f32> = Vec.filled(daw.vst3.BLOCK * 2, 0.0)
+        let notes: Vec<daw.vst3.Note> = Vec.filled(daw.vst3.MAX_EVENTS, daw.vst3.Note { at: 0, on: false, pitch: 0, vel: 0.0 })
+        let k = daw.vst3.LATENCY_BLOCKS
+        for s in 0..(k + 3) {
+            if s >= k {
+                let rq = daw.vst3.wire_read(child, s - k, mut ear, mut notes)
+                assert rq.kind == 2 && rq.frames == daw.vst3.BLOCK
+                for i in 0..daw.vst3.BLOCK * 2 { ear[i] = ear[i] * 2.0 }
+                daw.vst3.wire_write(child, s - k, ear, daw.vst3.BLOCK)
+            }
+            for i in 0..daw.vst3.BLOCK * 2 { one[i] = (s + 1).to_f32() }
+            proxy.process(mut one, daw.vst3.BLOCK)
+            if s < k {
+                for i in 0..daw.vst3.BLOCK * 2 { assert one[i] == 0.0 }
+            } else {
+                let want = ((s - k) + 1).to_f32() * 2.0
+                for i in 0..daw.vst3.BLOCK * 2 { assert one[i] == want }
+            }
+        }
+        assert daw.vst3.proxy_misses(parent) == 0
+    } }
+}
+
+test "a missing response is silence and a counted miss" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let (parent, _child) = open_ring(t.path())?
+        defer unmap(parent)
+        let proxy = daw.vst3.Plugin.proxy(parent, daw.vst3.PROXY_LATENCY, false)
+        let one: Vec<f32> = Vec.filled(daw.vst3.BLOCK * 2, 1.0)
+        let k = daw.vst3.LATENCY_BLOCKS
+        for s in 0..(k + 1) {
+            for i in 0..daw.vst3.BLOCK * 2 { one[i] = 1.0 }
+            proxy.process(mut one, daw.vst3.BLOCK)
+            for i in 0..daw.vst3.BLOCK * 2 { assert one[i] == 0.0 }
+        }
+        // The first blocks are just latency; the one with a wanted answer is a miss.
+        assert daw.vst3.proxy_misses(parent) == 1
+    } }
+}
+
+test "a render proxy sends notes, clock and position" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let (parent, child) = open_ring(t.path())?
+        defer unmap(parent)
+        defer unmap(child)
+        let proxy = daw.vst3.Plugin.proxy(parent, daw.vst3.PROXY_LATENCY, false)
+        let one: Vec<f32> = Vec.filled(daw.vst3.BLOCK * 2, 0.0)
+        let ear: Vec<f32> = Vec.filled(daw.vst3.BLOCK * 2, 0.0)
+        let own: Vec<daw.vst3.Note> = [daw.vst3.Note { at: 16, on: true, pitch: 60, vel: 0.5 }]
+        let theirs: Vec<daw.vst3.Note> = Vec.filled(daw.vst3.MAX_EVENTS, daw.vst3.Note { at: 0, on: false, pitch: 0, vel: 0.0 })
+        let clock = daw.song.Clock { playing: true, origin: 0, played: 1000, tempo: 12000, loop_at: 0, loop_len: 1 << 40 }
+        let k = daw.vst3.LATENCY_BLOCKS
+        for s in 0..(k + 2) {
+            if s >= k {
+                let rq = daw.vst3.wire_read(child, s - k, mut ear, mut theirs)
+                assert rq.kind == 1 && rq.frames == daw.vst3.BLOCK
+                assert rq.playing && rq.pos == 1000 && rq.tempo == 12000
+                assert rq.count == 1 && theirs[0].at == 16 && theirs[0].on && theirs[0].pitch == 60
+                assert theirs[0].vel > 0.49 && theirs[0].vel < 0.51
+                let value = (s - k + 1).to_f32() * 0.25
+                for i in 0..daw.vst3.BLOCK * 2 { ear[i] = value }
+                daw.vst3.wire_write(child, s - k, ear, daw.vst3.BLOCK)
+            }
+            for i in 0..daw.vst3.BLOCK * 2 { one[i] = 0.0 }
+            proxy.render(own, 1, clock, mut one, daw.vst3.BLOCK)
+            if s < k {
+                assert one[0] == 0.0
+            } else {
+                assert one[0] == (s - k + 1).to_f32() * 0.25
+                assert one[127] == (s - k + 1).to_f32() * 0.25
+            }
+        }
+        assert daw.vst3.proxy_misses(parent) == 0
+    } }
+}
+
+test "a synchronous proxy does not wait for a dead helper" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let (parent, _child) = open_ring(t.path())?
+        defer unmap(parent)
+        daw.vst3.set_dead(parent)
+        let proxy = daw.vst3.Plugin.proxy(parent, daw.vst3.PROXY_LATENCY, true)
+        assert proxy.proxy_sync()
+        let one: Vec<f32> = Vec.filled(daw.vst3.BLOCK * 2, 1.0)
+        let k = daw.vst3.LATENCY_BLOCKS
+        for _ in 0..(k + 1) {
+            proxy.process(mut one, daw.vst3.BLOCK)
+            for i in 0..daw.vst3.BLOCK * 2 { assert one[i] == 0.0 }
+        }
+        assert daw.vst3.proxy_dead(parent)
+    } }
+}

@@ -1,0 +1,566 @@
+/// The helper process that holds real VST3 plugins, so that a plugin that crashes or hangs cannot
+/// take drawblood with it. One child process for each plugin instance. Commands and answers are
+/// lines on its stdin and stdout; audio travels through the shared memory ring in `daw.vst3`.
+namespace daw.helper
+
+pub const KIND_INST: u64 = 1
+pub const KIND_FX: u64 = 2
+
+pub shareable extern service Threading {
+    fn create(thread: u64, attr: u64, start: std.ffi.CFn<fn(u64) -> u64>, arg: u64) -> i32 = "pthread_create"
+    fn join(thread: u64, out: u64) -> i32 = "pthread_join"
+    @c_symbol("daw_audio_thread") fn entry() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+pub enum Answer { Line(str), TimedOut, Closed }
+
+pub enum Error { Spawn { why: str }, Gone }
+
+/// One end of a line protocol over a child's pipes.
+pub linear struct Peer {
+    io: std.sys.IoChild
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+}
+
+fn remove_file(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn b64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+fn b64_or_dash(bytes: [u8]) -> str { if bytes.len() == 0 { "-" } else { std.enc.base64_str(bytes, .Standard) } }
+fn unb64(s: str) -> Vec<u8> {
+    if s == "-" || s.is_empty() { return [] }
+    try { std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard)? } catch { std.Malformed { .. } => [] }
+}
+
+/// Starts `program` with `args`, lines on stdin and stdout, stderr dropped.
+pub fn Peer.spawn(program: str, args: Vec<str>) -> Result<Peer, Error> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let o = std.sys.SpawnOptions.piped()
+    o.stderr = .Null
+    let io = try { std.sys.spawn_io(cmd, o)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Error.Spawn { why: "${kind}" })
+    }
+    .Ok(Peer { io })
+}
+
+pub fn Peer.pid(p: Peer) -> u32 { p.io.pid() }
+
+pub fn Peer.send_line(mut p: Peer, line: str) -> bool {
+    let raw = "$line\n"
+    let ok = try { p.io.write_all(std.bytes.of_str(raw))?; true } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+/// Reads one line with at most `timeout_ns` of waiting (0 polls once). A partial line stays
+/// buffered until complete.
+pub fn Peer.read_line(mut p: Peer, timeout_ns: u64) -> Answer {
+    let deadline = std.perf.now_ns() + timeout_ns
+    loop {
+        let n = p.pending.len()
+        let nl: u64 = std.u64.MAX
+        for i in 0..n {
+            if p.pending.byte(i) == '\n' { nl = i; break }
+        }
+        if nl != std.u64.MAX {
+            let raw = std.text.from_utf8_lossy(p.pending.view_range(0, nl))
+            p.pending.consume(nl + 1)
+            let line = if raw.len() > 0 && raw.byte(raw.len() - 1) == '\r' { raw[0..raw.len() - 1].clone() } else { raw }
+            return .Line(line)
+        }
+        let now = std.perf.now_ns()
+        let wait = if deadline > now { deadline - now } else { 0 }
+        p.chunk.clear()
+        let got = try { p.io.read_stdout_within(mut p.chunk, wait)? } catch {
+            std.sys.IoError { kind, .. } => match kind {
+                .TimedOut => return .TimedOut
+                .WouldBlock => return .TimedOut
+                _ => return .Closed
+            }
+        }
+        if got == 0 { return .Closed }
+        p.pending.push_bytes(p.chunk.view_of())
+        if std.perf.now_ns() >= deadline && timeout_ns == 0 {
+            // One non-blocking look was all that was asked for.
+            let m = p.pending.len()
+            for i in 0..m { if p.pending.byte(i) == '\n' { break } }
+            return .TimedOut
+        }
+    }
+}
+
+pub fn Peer.reap(move p: Peer) needs { std.sys.Process } {
+    let Peer { io, pending, chunk } = move p
+    let _ = pending
+    let _ = chunk
+    let _ = try { let _ = io.close_exit()?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn Peer.kill(move p: Peer) needs { std.sys.Process } {
+    let Peer { io, pending, chunk } = move p
+    let _ = pending
+    let _ = chunk
+    io.abort()
+}
+
+/// A plugin running in its own process.
+pub linear struct Helper {
+    peer: Peer
+    base: u64 = 0
+    pid: u32 = 0
+    path: str = ""
+    kind: u64 = 0
+    raw_latency: u32 = 0
+    edits: u64 = 0
+    edits_sent: u64 = 0
+    editor_open: bool = false
+    dead: bool = false
+    lost_why: str = ""
+}
+
+pub fn Helper.spawn() -> Result<Helper, Error> needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys, std.Unsafe } {
+    let me = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => return .Err(Error.Spawn { why: "cannot find drawblood" }) }
+    let id = std.sync.next_unique_id()
+    let path = "/dev/shm/drawblood-${std.sys.Process.pid()}-$id.shm"
+    let file = try { std.sys.Fs.open(path, .ReadWriteCreateNew)? } catch { std.sys.IoError { .. } => return .Err(Error.Spawn { why: "no shared memory" }) }
+    let raw = file.borrow().raw_fd()
+    if !daw.vst3.shm_fit(raw) {
+        std.sys.Fs.close_quiet(move file)
+        remove_file(path)
+        return .Err(Error.Spawn { why: "no shared memory" })
+    }
+    let base = daw.vst3.shm_map(raw)
+    std.sys.Fs.close_quiet(move file)
+    if base == 0 {
+        remove_file(path)
+        return .Err(Error.Spawn { why: "no shared memory" })
+    }
+    daw.vst3.shm_init(base)
+    let args: Vec<str> = ["plugin-host", path.clone()]
+    let peer = match Peer.spawn(me, args) {
+        .Ok(p) => p,
+        .Err(e) => {
+            let _ = daw.vst3.shm_unmap(base)
+            remove_file(path)
+            return .Err(e)
+        }
+    }
+    let h = Helper { peer, base, pid: peer.pid(), path: path.clone() }
+    // The child maps the same file and says so; afterwards the name is ours alone.
+    let deadline = std.perf.now_ns() + 2_000_000_000
+    loop {
+        let now = std.perf.now_ns()
+        if now >= deadline { break }
+        match h.peer.read_line(deadline - now) {
+            .Line(l) => if l == "ready" {
+                remove_file(path)
+                h.path = ""
+                return .Ok(h)
+            }
+            .TimedOut => break
+            .Closed => break
+        }
+    }
+    Helper.kill(move h)
+    .Err(Error.Spawn { why: "it did not start" })
+}
+
+fn Helper.async_line(mut h: Helper, line: str) -> bool {
+    if std.text.starts_with(line, "edited ") {
+        if (try std.num.parse_u64(line[7..line.len()])).ok() is .Some(n) { h.edits = n }
+        return true
+    }
+    if line == "editor 0" { h.editor_open = false; return true }
+    if line == "editor 1" { h.editor_open = true; return true }
+    false
+}
+
+/// Sends `cmd` and waits for a line starting with `a` or `b` (empty `b` means none).
+pub fn Helper.ask(mut h: Helper, cmd: str, a: str, b: str, timeout_ns: u64) -> Answer {
+    if h.dead { return .Closed }
+    if !h.peer.send_line(cmd) { h.dead = true; return .Closed }
+    let deadline = std.perf.now_ns() + timeout_ns
+    loop {
+        let now = std.perf.now_ns()
+        let wait = if deadline > now { deadline - now } else { 0 }
+        match h.peer.read_line(wait) {
+            .Line(l) => {
+                if l == a || std.text.starts_with(l, "$a ") || (!b.is_empty() && (l == b || std.text.starts_with(l, "$b "))) { return .Line(l) }
+                if h.async_line(l) { continue }
+                // Junk a plugin printed on stdout; keep waiting.
+            }
+            .TimedOut => return .TimedOut
+            .Closed => { h.dead = true; h.lost_why = "stopped"; return .Closed }
+        }
+    }
+}
+
+/// Asks the helper to load `path`, with `state` (base64) if not empty. Answers the plugin's own
+/// latency and whether the state was taken.
+pub fn Helper.load(mut h: Helper, kind: u64, path: str, state: str, offline: bool) -> Result<(u32, bool, str), str> {
+    let mode = if kind == KIND_FX { "fx" } else { "inst" }
+    let p64 = b64(std.bytes.of_str(path))
+    let s64 = if state.is_empty() { "-" } else { state.clone() }
+    let off = if offline { "1" } else { "0" }
+    let got = h.ask("load $mode $off $p64 $s64", "loaded", "failed", 15_000_000_000)
+    match got {
+        .Line(l) => {
+            if std.text.starts_with(l, "failed ") {
+                let why = std.text.from_utf8_lossy(unb64(l[7..l.len()]))
+                return .Err(why)
+            }
+            let w = std.text.split(l, " ")
+            let lat = if w.len() > 1 { (try std.num.parse_u64(w[1])).ok() ?? 0 } else { 0 }
+            let restored = w.len() > 2 && w[2] != "0"
+            let heard = if w.len() > 3 { std.text.from_utf8_lossy(unb64(w[3])) } else { "" }
+            h.kind = kind
+            h.raw_latency = lat.to_u32()
+            .Ok((lat.to_u32(), restored, heard))
+        }
+        .TimedOut => .Err("it did not answer")
+        .Closed => { h.lost_why = "stopped"; .Err("it stopped") }
+    }
+}
+
+/// Reads the plugin's state and latency.
+pub fn Helper.get_state(mut h: Helper, timeout_ns: u64) -> Option<(u32, str)> {
+    match h.ask("getstate", "state", "failed", timeout_ns) {
+        .Line(l) => {
+            if std.text.starts_with(l, "failed ") { return .None }
+            let w = std.text.split(l, " ")
+            let lat = if w.len() > 1 { (try std.num.parse_u64(w[1])).ok() ?? 0 } else { 0 }
+            let st = if w.len() > 2 { std.text.from_utf8_lossy(unb64(w[2])) } else { "" }
+            if lat > 0 { h.raw_latency = lat.to_u32() }
+            .Some((lat.to_u32(), st))
+        }
+        .TimedOut => .None
+        .Closed => .None
+    }
+}
+
+pub fn Helper.set_state(mut h: Helper, state: str) -> bool {
+    let s64 = if state.is_empty() { "-" } else { state.clone() }
+    match h.ask("setstate $s64", "ok", "failed", 2_000_000_000) {
+        .Line(l) => l == "ok 1",
+        .TimedOut => false,
+        .Closed => false
+    }
+}
+
+/// Opens or closes the plugin's window. True when it is open now.
+pub fn Helper.toggle(mut h: Helper) -> bool {
+    match h.ask("toggle", "window", "failed", 2_000_000_000) {
+        .Line(l) => {
+            let open = l == "window 1"
+            h.editor_open = open
+            open
+        }
+        .TimedOut => false
+        .Closed => false
+    }
+}
+
+fn Helper.mark_dead(mut h: Helper, why: str) needs { daw.vst3.Sys } {
+    if h.dead { return }
+    h.dead = true
+    h.lost_why = why.clone()
+    h.editor_open = false
+    if h.base != 0 { daw.vst3.set_dead(h.base) }
+}
+
+/// Reads whatever the child has said, without waiting, and notices if it has died.
+pub fn Helper.pump(mut h: Helper) needs { daw.vst3.Sys } {
+    let limit: u64 = 4
+    for _ in 0..limit {
+        match h.peer.read_line(0) {
+            .Line(l) => { let _ = h.async_line(l) }
+            .TimedOut => break
+            .Closed => { h.mark_dead("stopped"); break }
+        }
+    }
+    if h.dead { return }
+    let got: Option<std.sys.Exit> = try { h.peer.io.try_wait()? } catch { std.sys.IoError { .. } => Option.Some(std.sys.Exit.Unknown) }
+    match got {
+        .Some(exit) => {
+            let why = match exit { .Signal { .. } => "crashed", _ => "stopped" }
+            h.mark_dead(why)
+        }
+        .None => {}
+    }
+}
+
+/// Lets the helper close its plugin and exits, killing it if it does not answer.
+pub fn Helper.close(move h: Helper) needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys } {
+    let Helper { peer, base, pid, path, kind, raw_latency, edits, edits_sent, editor_open, dead, lost_why } = move h
+    let _ = (pid, kind, raw_latency, edits, edits_sent, editor_open, lost_why)
+    if !dead {
+        let _ = peer.send_line("quit")
+        let gone: Option<std.sys.Exit> = try { peer.io.wait_within(300_000_000)? } catch { std.sys.IoError { .. } => Option.None }
+        if gone is .Some(_) {
+            Peer.reap(move peer)
+        } else {
+            Peer.kill(move peer)
+        }
+    } else {
+        Peer.kill(move peer)
+    }
+    if base != 0 { let _ = daw.vst3.shm_unmap(base) }
+    if !path.is_empty() { remove_file(path) }
+}
+
+/// Drops the process without waiting for the plugin, for a helper that will not answer.
+pub fn Helper.kill(move h: Helper) needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys } {
+    let Helper { peer, base, pid, path, kind, raw_latency, edits, edits_sent, editor_open, dead, lost_why } = move h
+    let _ = (pid, kind, raw_latency, edits, edits_sent, editor_open, dead, lost_why)
+    Peer.kill(move peer)
+    if base != 0 { let _ = daw.vst3.shm_unmap(base) }
+    if !path.is_empty() { remove_file(path) }
+}
+
+// --- The child side ---------------------------------------------------------------
+
+@derive(Copy)
+struct AudioJob { base: u64, p: daw.vst3.Plugin }
+
+@repr(C) @derive(Copy)
+struct ThreadJob { base: u64, component: u64, processor: u64, process: u64, controller: u64, mem: u64, tid: u64, pad: u64 }
+
+pub fn start_audio(base: u64, p: daw.vst3.Plugin, mut tid_out: [u64]) -> bool needs { Threading, daw.vst3.Sys, std.Unsafe } {
+    let job = daw.vst3.Sys.calloc(1, 64)
+    if job == 0 { return false }
+    std.ffi.MutPtr.from_raw<u64>(job).write(base)
+    std.ffi.MutPtr.from_raw<u64>(job + 8).write(p.component)
+    std.ffi.MutPtr.from_raw<u64>(job + 16).write(p.processor)
+    std.ffi.MutPtr.from_raw<u64>(job + 24).write(p.process)
+    std.ffi.MutPtr.from_raw<u64>(job + 32).write(p.controller)
+    std.ffi.MutPtr.from_raw<u64>(job + 40).write(p.mem)
+    if Threading.create(job + 48, 0, Threading.entry(), job) != 0 {
+        daw.vst3.Sys.free(job)
+        return false
+    }
+    if tid_out.len() > 0 { tid_out[0] = std.ffi.MutPtr.from_raw<u64>(job + 48).read() }
+    if tid_out.len() > 1 { tid_out[1] = job }
+    true
+}
+
+pub fn finish_audio(tid: u64, job: u64) needs { Threading, daw.vst3.Sys } {
+    if tid != 0 { let _ = Threading.join(tid, 0) }
+    if job != 0 { daw.vst3.Sys.free(job) }
+}
+
+@c_fn("daw_audio_thread")
+fn on_audio_thread(arg: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { daw.vst3.Sys } {
+            let base = std.ffi.MutPtr.from_raw<u64>(arg).read()
+            let p = daw.vst3.Plugin {
+                component: std.ffi.MutPtr.from_raw<u64>(arg + 8).read()
+                processor: std.ffi.MutPtr.from_raw<u64>(arg + 16).read()
+                process: std.ffi.MutPtr.from_raw<u64>(arg + 24).read()
+                controller: std.ffi.MutPtr.from_raw<u64>(arg + 32).read()
+                mem: std.ffi.MutPtr.from_raw<u64>(arg + 40).read()
+            }
+            audio_run(AudioJob { base, p })
+        }
+    }
+    0
+}
+
+fn sleep_ns(ts: u64, ns: u64) needs { daw.vst3.Sys, std.Unsafe } {
+    let secs = ns / 1_000_000_000
+    let rest = ns % 1_000_000_000
+    std.ffi.MutPtr.from_raw<u64>(ts).write(secs)
+    std.ffi.MutPtr.from_raw<u64>(ts + 8).write(rest)
+    let _ = daw.vst3.Sys.nanosleep(ts, 0)
+}
+
+fn audio_run(a: AudioJob) needs { daw.vst3.Sys, std.Unsafe } {
+    let one: Vec<f32> = Vec.filled(daw.vst3.BLOCK * 2, 0.0)
+    let notes: Vec<daw.vst3.Note> = Vec.filled(daw.vst3.MAX_EVENTS, daw.vst3.Note { at: 0, on: false, pitch: 0, vel: 0.0 })
+    let ts = daw.vst3.Sys.calloc(1, 16)
+    let next: u64 = 0
+    let idle_ns: u64 = 50_000
+    loop {
+        if daw.vst3.stopped(a.base) { break }
+        let (after, did) = daw.vst3.slave_step(a.base, a.p, next, mut one, mut notes)
+        if did {
+            next = after
+            if idle_ns != 50_000 { idle_ns = 50_000 }
+            continue
+        }
+        let spin_until = std.perf.now_ns() + 20_000
+        let ready = false
+        while std.perf.now_ns() < spin_until {
+            if daw.vst3.stopped(a.base) { break }
+            if daw.vst3.request_count(a.base) > next { ready = true; break }
+        }
+        if daw.vst3.stopped(a.base) { break }
+        if ready { continue }
+        sleep_ns(ts, idle_ns)
+        if idle_ns < 1_000_000 { idle_ns = std.num.min(idle_ns * 2, 1_000_000) }
+    }
+    if ts != 0 { daw.vst3.Sys.free(ts) }
+}
+
+fn out(line: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Splits complete lines out of `buf`, leaving any tail.
+fn take_line(mut buf: std.bytes.Bytes) -> Option<str> {
+    let n = buf.len()
+    let nl: u64 = std.u64.MAX
+    for i in 0..n { if buf.byte(i) == '\n' { nl = i; break } }
+    if nl == std.u64.MAX { return .None }
+    let raw = std.text.from_utf8_lossy(buf.view_range(0, nl))
+    buf.consume(nl + 1)
+    .Some(if raw.len() > 0 && raw.byte(raw.len() - 1) == '\r' { raw[0..raw.len() - 1].clone() } else { raw })
+}
+
+/// The helper process: `drawblood plugin-host SHM_PATH`.
+pub fn host(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, Threading, daw.vst3.Sys, daw.editor.X, std.Unsafe } {
+    let file = try { std.sys.Fs.open(path, .ReadWrite)? } catch { std.sys.IoError { .. } => return 1 }
+    let raw = file.borrow().raw_fd()
+    let base = daw.vst3.shm_map(raw)
+    std.sys.Fs.close_quiet(move file)
+    if base == 0 || !daw.vst3.shm_marked(base) {
+        if base != 0 { let _ = daw.vst3.shm_unmap(base) }
+        return 1
+    }
+    out("ready")
+    let p: Option<daw.vst3.Plugin> = .None
+    let editor: Option<daw.editor.Editor> = .None
+    let audio_tid: u64 = 0
+    let audio_job: u64 = 0
+    let edits: u64 = 0
+    let running = true
+    let lines: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+    let got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+    let fds = daw.vst3.Sys.calloc(1, 8)
+    if fds != 0 {
+        std.ffi.MutPtr.from_raw<i32>(fds).write(0)
+        std.ffi.MutPtr.from_raw<i16>(fds + 4).write(1)
+    }
+    while running {
+        if p is .Some(plugin) {
+            // The plugin window, and its timers and files.
+            if editor is .Some(e) {
+                let own = e
+                if own.pump() {
+                    editor = .Some(own)
+                    let busy = true
+                    while busy && std.perf.now_ns() < std.perf.now_ns() + 1_000_000 { busy = daw.editor.serve(plugin.mem + daw.vst3.UI) }
+                } else {
+                    own.close()
+                    editor = .None
+                    out("editor 0")
+                }
+            }
+            let now_edits = plugin.edits()
+            if now_edits != edits {
+                edits = now_edits
+                out("edited $edits")
+            }
+        }
+        // Commands already complete in the buffer.
+        loop {
+            let .Some(line) = take_line(mut lines) else { break }
+            let w = std.text.split(line, " ")
+            if w.len() == 0 || w[0].is_empty() { continue }
+            if w[0] == "load" && w.len() >= 5 {
+                if p is .Some(_) {
+                    out("failed ${b64(std.bytes.of_str("it is already loaded"))}")
+                    continue
+                }
+                let kind: u64 = if w[1] == "fx" { KIND_FX } else { KIND_INST }
+                let offline = w[2] != "0"
+                let file_path = std.text.from_utf8_lossy(unb64(w[3]))
+                let state: Vec<u8> = unb64(w[4])
+                let loaded_p: Option<daw.vst3.Plugin> = if kind == KIND_FX {
+                    try { Option.Some(daw.vst3.Plugin.load_fx(file_path)?) } catch {
+                        e => {
+                            out("failed ${b64(std.bytes.of_str(daw.vst3.reason(e)))}")
+                            Option.None
+                        }
+                    }
+                } else {
+                    try { Option.Some(daw.vst3.Plugin.load(file_path)?) } catch {
+                        e => {
+                            out("failed ${b64(std.bytes.of_str(daw.vst3.reason(e)))}")
+                            Option.None
+                        }
+                    }
+                }
+                if loaded_p is .None { continue }
+                let .Some(loaded_p) = loaded_p else { continue }
+                p = .Some(loaded_p)
+                if offline { loaded_p.offline() }
+                let restored = true
+                if state.len() > 0 {
+                    restored = loaded_p.restore(state)
+                }
+                let lat = loaded_p.latency()
+                daw.vst3.set_latency(base, lat.to_u64())
+                let heard = loaded_p.state()
+                let ids: Vec<u64> = [0, 0]
+                if !start_audio(base, loaded_p, mut ids) {
+                    p = .None
+                    out("failed ${b64(std.bytes.of_str("it could not start its audio thread"))}")
+                    continue
+                }
+                audio_tid = ids[0]
+                audio_job = ids[1]
+                out("loaded $lat ${if restored { "1" } else { "0" }} ${b64_or_dash(heard)}")
+            } else if w[0] == "getstate" {
+                if p is .Some(plugin) {
+                    out("state ${plugin.latency()} ${b64_or_dash(plugin.state())}")
+                } else { out("failed ${b64(std.bytes.of_str("no plugin"))}") }
+            } else if w[0] == "setstate" && w.len() >= 2 {
+                if p is .Some(plugin) {
+                    let state: Vec<u8> = unb64(w[1])
+                    let ok = plugin.restore(state)
+                    out("ok ${if ok { "1" } else { "0" }}")
+                } else { out("ok 0") }
+            } else if w[0] == "latency" {
+                if p is .Some(plugin) { out("latency ${plugin.latency()}") } else { out("latency 0") }
+            } else if w[0] == "toggle" {
+                if p is .Some(plugin) {
+                    if editor is .Some(e) {
+                        let own = e
+                        own.close()
+                        editor = .None
+                        out("window 0")
+                    } else {
+                        let opened = daw.editor.Editor.open(plugin)
+                        if opened is .Some(e) {
+                            editor = .Some(e)
+                            out("window 1")
+                        } else { out("window 0") }
+                    }
+                } else { out("window 0") }
+            } else if w[0] == "quit" {
+                running = false
+            }
+        }
+        if !running { break }
+        if fds == 0 { break }
+        std.ffi.MutPtr.from_raw<i16>(fds + 6).write(0)
+        let ready = daw.editor.X.poll(fds, 1, 4)
+        if ready > 0 {
+            got.clear()
+            let n = try { std.sys.Stdio.read_in(mut got)? } catch { std.sys.IoError { .. } => 0 }
+            if n == 0 { break }
+            lines.push_bytes(got.view_of())
+        }
+    }
+    if fds != 0 { daw.vst3.Sys.free(fds) }
+    daw.vst3.set_stop(base)
+    finish_audio(audio_tid, audio_job)
+    if editor is .Some(e) { e.close() }
+    if p is .Some(plugin) { plugin.close() }
+    out("bye")
+    let _ = daw.vst3.shm_unmap(base)
+    0
+}
