@@ -11,6 +11,8 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 ![The arrangement and the piano roll](docs/drawblood.png)
 
 - Up to 16 tracks, each on a built-in synth, drums, a sampler, a VST3 instrument, or an audio track.
+- A session view like a clip launcher: launch the arrangement's clips from a grid of scenes and
+  tracks, looping live until stopped.
 - Audio tracks play a WAV file laid on the timeline as a clip, at its own pitch and length.
 - Scales: new and moved notes land on the one you choose, and one click can draw a whole chord.
 - Swing, and a key that makes notes a little less exact.
@@ -116,6 +118,24 @@ For others, the command is `drawblood mcp`. Each change shows at the bottom of t
 Ctrl+Z. It waits while you are dragging or typing. drawblood gives it no way to open, save or read
 files, and sends nothing anywhere: what the assistant reads of your song goes where the assistant does.
 With several windows open, it works on the last one opened.
+
+### Session view
+
+The Session tab is a grid of clips for launching live. The columns are scenes, numbered 1 upwards,
+and there are at least eight; each row is a track, and each cell is one of the clips that track
+already has in the arrangement, in order of start. The clips are not copied or saved: the song file
+stays as it is, and the session view is only what is playing now. An empty cell is just that, and
+audio tracks show "audio" and take no clips.
+
+Click a cell to launch that clip: it loops over the arrangement until stopped. Clicking a cell that
+is playing or queued stops that track, which goes back to playing its arrangement. While the song
+plays, a launch or a stop waits for the next bar (shown with an outline and a small mark while
+queued); from stopped, clicking a cell starts the song from bar 1 at once. A track with a session
+clip plays only that clip; a track without one keeps playing the arrangement. The track head stops
+that track's session clip and focuses the track. Clicking a scene number launches every track's clip
+in that column (a track with no clip there is stopped on the bar); "Stop all" (or Shift+Escape)
+returns every track to the arrangement on the next bar. Stop or seek ends every session clip too.
+Tab cycles the views; Ctrl+Z does not undo session launches, because they change nothing in the song.
 
 On the piano roll, click to draw a note, drag it to move it, drag its end to stretch it and right
 click to erase it.
