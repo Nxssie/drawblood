@@ -1,6 +1,6 @@
 # Maintainer: Nxssie
 pkgname=drawblood
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc='A small studio to write music on a piano roll'
 arch=('x86_64')
