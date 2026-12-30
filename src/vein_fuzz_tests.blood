@@ -38,6 +38,18 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
             for _ in 0..n { bytes.push(fuzz_rnd(mut seed, 256).to_u8()) }
             text_of(bytes)
         }
+        let audio = fuzz_rnd(mut seed, 4) == 0
+        if audio && path.is_empty() { path = "/sounds/loop.wav" }
+        let audio_clips: Vec<daw.song.AudioClip> = []
+        if audio {
+            let at = fuzz_range(mut seed, 0, 5000)
+            for _ in 0..fuzz_rnd(mut seed, 4) {
+                let len = fuzz_range(mut seed, 1, 100_000)
+                if at + len > MAX_TICK.to_u64() { break }
+                audio_clips.push(daw.song.AudioClip { start: at.to_u32(), len: len.to_u32(), offset: fuzz_range(mut seed, 0, MAX_TICK.to_u64()).to_u32() })
+                at += len + fuzz_range(mut seed, 1, 5000)
+            }
+        }
         tracks.push(daw.roll.Track {
             name: FUZZ_NAMES[fuzz_rnd(mut seed, FUZZ_NAMES.len())].clone()
             notes
@@ -50,6 +62,8 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
             drive: fuzz_range(mut seed, 0, 1000).to_u32()
             duck: fuzz_range(mut seed, 0, 1000).to_u32()
             sound: Sound { path, state, params }
+            audio
+            audio_clips
         })
     }
     let effects: [u32; 6] = daw.mix.usual()
@@ -91,9 +105,10 @@ priv fn fuzz_join(ls: Vec<str>) -> str {
 }
 
 priv const FUZZ_BAD_NUMBERS: [str; 7] = ["-1", "4294967296", "99999999999999999999", "nan", "1e9", "", "x"]
-priv const FUZZ_EXTRA_LINES: [str; 11] = [
+priv const FUZZ_EXTRA_LINES: [str; 14] = [
     "note 0 240 60 100", "track X", "bpm nan", "level -1", "plugin", "state %%%",
     "", "effects", "garbage", "note 1 2 3 4 5", "track",
+    "audio /sounds/a.wav", "audio_clip 0 10 0", "audio_clip 0 0 0",
 ]
 
 priv fn fuzz_cut(mut seed: u64, text: str) -> str {

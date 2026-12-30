@@ -107,7 +107,11 @@ fn why_of(e: std.sys.IoError) -> str {
 }
 
 fn read_song(path: str) -> Result<daw.roll.Roll, str> needs { std.sys.Fs } {
-    try { .Ok(daw.vein.read(std.sys.Fs.read_text(path)?)?) } catch {
+    try {
+        let text = std.sys.Fs.read_text(path)?
+        let dir = daw.vein.folder(path)
+        .Ok(if dir.is_empty() { daw.vein.read(text)? } else { daw.vein.read_in(text, dir)? })
+    } catch {
         daw.vein.Bad { line, why } => .Err("line $line: $why")
         std.Malformed { .. } => .Err("it is not text")
         std.sys.IoError { path: at, kind } => .Err(why_of(std.sys.IoError { path: at, kind }))
@@ -174,7 +178,7 @@ fn write_song(song: daw.roll.Roll, kind: Kind, path: str, drop: str) -> str need
         // Ours may not be there yet. The user's always is.
         if kind == .Spare && !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
         if kind == .Midi { std.sys.Fs.write_durable(path, daw.smf.write(song), .Stable)? }
-        else { std.sys.Fs.write_durable(path, std.bytes.of_str(daw.vein.write(song)), .Stable)? }
+        else { std.sys.Fs.write_durable(path, std.bytes.of_str(daw.vein.write_in(song, dir)), .Stable)? }
         if !drop.is_empty() && std.sys.Fs.exists(drop)? { std.sys.Fs.remove(drop)? }
         ""
     } catch { e => why_of(e) }
@@ -412,6 +416,7 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     song.instruments = std.mem.take(mut r.instruments)
     song.browser = std.mem.replace(mut r.browser, daw.roll.Browser {})
     for i in 0..song.tracks.len() {
+        if song.tracks[i].audio { continue }
         let path = song.tracks[i].sound.path.clone()
         if !path.is_empty() && !song.instruments.contains(path) { song.instruments.push(path) }
     }
@@ -803,7 +808,7 @@ fn Files.hear(mut f: Files, mut r: daw.roll.Roll, move n: News, w: Wires) {
         .Rendered { path, why, missing } => {
             r.exporting = .None
             r.says = if why == "stopped" { "Export stopped" } else if !why.is_empty() { "Could not export: $why" }
-                else if !missing.is_empty() { "Exported ${name_of(path)}, but with our synth in place of $missing" } else { "Exported ${name_of(path)}" }
+                else if !missing.is_empty() { "Exported ${name_of(path)}, but could not load $missing" } else { "Exported ${name_of(path)}" }
         }
     }
 }
