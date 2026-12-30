@@ -1,7 +1,7 @@
 # Maintainer: Nxssie
 # The program of the AppImage, which has wgpu-native inside, without the AppImage around it.
 pkgname=drawblood-bin
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='A small studio to write music on a piano roll (already built)'
 arch=('x86_64')

@@ -1,7 +1,7 @@
 # Builds the tree it is in, be it a checkout or a release's tarball: `cd packaging && makepkg -si`.
 # `blood` 0.0.26 has to be in the PATH: from the AUR, blood-lang, or from its own installer.
 pkgname=drawblood
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='A small studio to write music on a piano roll'
 arch=('x86_64')

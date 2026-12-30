@@ -33,7 +33,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - The tracks are played on several cores.
 - A recovery copy every minute, in case something goes wrong.
 
-This is version 0.2.0. It is young: it only runs on Linux, and a plugin that crashes takes it down.
+This is version 0.3.0. It is young: it only runs on Linux, and a plugin that crashes takes it down.
 Keep copies of what matters to you.
 
 ![Copying and splitting clips, and the mixer](docs/drawblood.webp)
@@ -224,7 +224,6 @@ Settings are kept in `~/.config/drawblood/settings`, one per line.
 - A plugin runs inside the program: if it crashes, so does drawblood. The recovery copy remains.
 - VST3 instruments, and one VST3 insert effect per track. No CLAP, no LV2, and effect latency is
   not compensated.
-- No automation.
 - Audio tracks play one WAV file per track, without time-stretching: changing the tempo moves where
   its clips start and end in time, it does not stretch the sound. Audio clips are moved, trimmed,
   split and erased in the arrangement, but not copied or pasted yet.
