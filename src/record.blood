@@ -21,6 +21,40 @@ pub struct Tape {
     armed: Option<u64> = .None
 }
 
+/// Audio recording: armed (waiting for the count-in or playback) or running.
+pub struct RecAudio {
+    track: u64
+    /// Playhead tick where playback started, and recording with it. 0 until started.
+    start_tick: f32 = 0.0
+    /// Playback has begun and the capture is keeping frames.
+    started: bool = false
+    /// The file the take will be written to, chosen by `daw.files`.
+    path: str = ""
+    /// Order.Stop was sent and the take is being written.
+    stopping: bool = false
+    /// The song was already playing when audio recording started.
+    was_playing: bool = false
+}
+
+/// What the window still has to tell the capture thread.
+@derive(Copy, Eq, Show)
+pub enum RecStep {
+    Begin
+    Go { start: u32 }
+    Stop
+    Cancel
+}
+
+/// A take on its way onto a track.
+pub struct TakeClip {
+    track: u64
+    path: str
+    start: u32
+    len: u32
+    /// What the bar says once the take is on its track.
+    says: str
+}
+
 pub fn Tape.is_down(t: Tape, pitch: u8) -> bool {
     let bit = 1u64 << (pitch % 64).to_u64()
     (if pitch < 64 { t.low } else { t.high }) & bit != 0
@@ -29,11 +63,72 @@ pub fn Tape.is_down(t: Tape, pitch: u8) -> bool {
 /// Whether a count-in is running. The song is still stopped and the bar's clicks sound alone.
 pub fn Roll.counting(r: Roll) -> bool { r.count_left > 0.0 }
 
+/// Whether audio is being armed or recorded from the input. The REC button is lit for it too.
+pub fn Roll.recording_audio(r: Roll) -> bool { r.rec_audio.is_some() }
+
+/// Lets go of an audio recording that has not started playing: nothing is written.
+fn Roll.cancel_armed_audio(mut r: Roll) {
+    if r.rec_audio is .Some(a) {
+        if !a.started {
+            r.rec_audio = .None
+            r.rec_audio_steps.push(.Cancel)
+        }
+    }
+}
+
+/// Asks the capture thread to finish the take being recorded.
+fn Roll.stop_audio(mut r: Roll) {
+    if r.rec_audio is .Some(a) {
+        if !a.stopping {
+            if !a.started {
+                r.rec_audio = .None
+                r.rec_audio_steps.push(.Cancel)
+            } else {
+                let track = a.track
+                let start_tick = a.start_tick
+                let path = a.path.clone()
+                let was = a.was_playing
+                r.rec_audio = .Some(RecAudio { track, start_tick, started: true, path, stopping: true, was_playing: was })
+                r.rec_audio_steps.push(.Stop)
+                r.says = "Finishing the take..."
+            }
+        }
+    }
+}
+
+/// Playback has really started: remember where, and tell the capture thread to keep what comes.
+pub fn Roll.audio_go(mut r: Roll) {
+    if r.rec_audio is .Some(a) {
+        if !a.started && !a.stopping && r.playing {
+            let track = a.track
+            let path = a.path.clone()
+            let was = a.was_playing
+            let start = std.num.max(r.head, 0.0)
+            r.rec_audio = .Some(RecAudio { track, start_tick: start, started: true, path, stopping: false, was_playing: was })
+            r.rec_audio_steps.push(.Go { start: std.num.max(round_to(start, 1.0), 0.0).to_u32() })
+            r.says = "Recording audio..."
+        }
+    }
+}
+
+/// Starts recording audio on the current track: it must be an audio track.
+fn Roll.start_audio(mut r: Roll) {
+    let was = r.playing
+    r.rec_audio = .Some(RecAudio { track: r.cur, was_playing: was })
+    r.rec_audio_steps.push(.Begin)
+    r.finish_preview()
+    r.jam.on = false
+    r.jam.left = 0.0
+    if !r.playing {
+        if r.count_in { r.start_count_in() } else { play(mut r); r.audio_go() }
+    } else { r.audio_go() }
+}
+
 /// Starts the bar of clicks that comes before recording. The song starts when it ends.
 fn Roll.start_count_in(mut r: Roll) {
     let frames = daw.song.frames_of(BAR.to_u64(), r.tempo.to_u64())
     r.count_left = frames.to_f32() / daw.out.RATE.to_f32()
-    r.record = true
+    if r.rec_audio is .None { r.record = true }
     // Nothing else sounds while it counts, neither a preview nor the jam.
     r.finish_preview()
     r.jam.on = false
@@ -47,6 +142,7 @@ fn Roll.cancel_count_in(mut r: Roll) {
     if r.count_left <= 0.0 { return }
     r.count_left = 0.0
     r.record = false
+    r.cancel_armed_audio()
     r.outbox.push(.Stop)
     r.says = "Count-in cancelled"
 }
@@ -56,17 +152,56 @@ fn Roll.drop_count_in(mut r: Roll) {
     if r.count_left <= 0.0 { return }
     r.count_left = 0.0
     if !r.playing { r.record = false }
+    r.cancel_armed_audio()
 }
 
 /// Starts or stops recording. A song that is stopped starts to play, after a count-in if it is on.
+/// On an audio track R records the input as a new take instead of notes.
 fn Roll.toggle_record(mut r: Roll) {
     if r.counting() {
         r.cancel_count_in()
         return
     }
+    if r.rec_audio.is_some() {
+        r.stop_audio()
+        return
+    }
+    if r.tracks[r.cur].audio {
+        r.start_audio()
+        return
+    }
     r.record = !r.record
     if r.record && !r.playing {
         if r.count_in { r.start_count_in() } else { play(mut r) }
+    }
+}
+
+/// Puts a recorded take on its track, once its WAV file has loaded there.
+pub fn Roll.start_take(mut r: Roll, track: u64, path: str, start: u32, len: u32, says: str) {
+    r.touch(track)
+    r.touch_mix(track)
+    r.take = .Some(TakeClip { track, path: path.clone(), start, len, says: says.clone() })
+    r.play_on(track, path, .None)
+}
+
+/// The WAV of a take has been loaded on `track`: lay it as one clip where it was recorded, in one
+/// step of undo.
+pub fn Roll.take_landed(mut r: Roll, track: u64) {
+    if r.take is .Some(t) {
+        if t.track != track { return }
+        let path = t.path.clone()
+        let start = t.start
+        let len = t.len
+        let says = t.says.clone()
+        r.take = .None
+        if len > 0 && start.to_u64() <= daw.vein.MAX_TICK && r.tracks[track].audio && r.tracks[track].sound.path == path {
+            r.tracks[track].audio_clips = [daw.song.AudioClip { start, len, offset: 0 }]
+            r.tracks[track].audio_for = path
+            r.push_audio_clips(track)
+            r.dirty = true
+            r.finish()
+            if !says.is_empty() { r.says = says }
+        }
     }
 }
 
@@ -76,9 +211,9 @@ pub fn Roll.tick_countin(mut r: Roll, dt: f32) {
     r.count_left -= dt
     if r.counting() { return }
     r.count_left = 0.0
-    r.record = true
+    if r.rec_audio is .None { r.record = true }
     if !r.playing { play(mut r) }
-    r.says = "Recording"
+    if r.rec_audio.is_some() { r.audio_go() } else { r.says = "Recording" }
 }
 
 /// A key went down or up when `tick` was being heard. Whoever calls has already made it sound.

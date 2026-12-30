@@ -50,6 +50,9 @@ pub enum News {
     Rendered { path: str, why: str, missing: str }
     /// How many stem files were written beside `base`.
     Stems { base: str, n: u64, why: str, missing: str }
+    /// An audio take from the input: `start` is the tick it began at and `frames` its length.
+    /// `why` is empty when the file was written.
+    Recorded { track: u64, start: u32, path: str, frames: u64, why: str }
 }
 
 /// What there was in a song's place.
@@ -74,18 +77,19 @@ pub linear struct Wires {
     news: std.sync.Channel<News>
     calls: std.sync.Channel<daw.port.Call>
     answers: std.sync.Channel<daw.port.Answer>
+    rec_orders: std.sync.Channel<daw.capture.Order>
 }
 
 pub fn Wires.new() -> Wires {
     Wires {
         asks: std.sync.Channel.unbounded<daw.host.Ask>(), told: std.sync.Channel.unbounded<daw.host.Told>(), loans: std.sync.Channel.unbounded<daw.host.Loan>()
         orders: std.sync.Channel.unbounded<daw.export.Order>(), jobs: std.sync.Channel.unbounded<Job>(), picks: std.sync.Channel.unbounded<Pick>(), news: std.sync.Channel.unbounded<News>()
-        calls: std.sync.Channel.unbounded<daw.port.Call>(), answers: std.sync.Channel.unbounded<daw.port.Answer>()
+        calls: std.sync.Channel.unbounded<daw.port.Call>(), answers: std.sync.Channel.unbounded<daw.port.Answer>(), rec_orders: std.sync.Channel.unbounded<daw.capture.Order>()
     }
 }
 
 pub fn Wires.release(move w: Wires) {
-    let Wires { asks, told, loans, orders, jobs, picks, news, calls, answers } = move w
+    let Wires { asks, told, loans, orders, jobs, picks, news, calls, answers, rec_orders } = move w
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move told)
     std.sync.Channel.release(move loans)
@@ -95,6 +99,7 @@ pub fn Wires.release(move w: Wires) {
     std.sync.Channel.release(move news)
     std.sync.Channel.release(move calls)
     std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move rec_orders)
 }
 
 // The threads.
@@ -462,7 +467,8 @@ pub fn Files.hurried(f: Files) -> bool { f.coming is .Some(_) || f.box != 0 }
 
 /// Runs once per frame, after the plugins' `Desk`, and never waits. Returns `false` when it is
 /// time to close the window.
-pub fn step(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: Wires) -> bool needs { std.sys.Stdio } {
+pub fn step(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: Wires) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    f.capture(mut r, w)
     loop {
         match move w.news.try_recv() {
             .Ok(n) => {
@@ -498,6 +504,61 @@ fn Files.attend_calls(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
         }
         .Err(_) => {}
     }
+}
+
+/// Passes what `Roll` asked about audio recording to the capture thread, choosing where the take
+/// goes when it starts.
+fn Files.capture(mut f: Files, mut r: daw.roll.Roll, w: Wires) needs { std.sys.Fs, std.sys.Clock } {
+    for step in std.mem.take(mut r.rec_audio_steps) {
+        match step {
+            .Begin => {
+                if r.rec_audio is .Some(a) {
+                    let track = a.track
+                    let path = if a.path.is_empty() {
+                        let stamp = std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1_000_000_000
+                        daw.capture.take_path(f.doc.path, f.home, stamp)
+                    } else { a.path.clone() }
+                    r.rec_audio = .Some(daw.roll.RecAudio { track, path: path.clone(), start_tick: a.start_tick, started: a.started, stopping: a.stopping, was_playing: a.was_playing })
+                    let _ = w.rec_orders.send(.Begin { track, path })
+                }
+            }
+            .Go { start } => { let _ = w.rec_orders.send(.Go { start }) }
+            .Stop => { let _ = w.rec_orders.send(.Stop) }
+            .Cancel => { let _ = w.rec_orders.send(.Cancel) }
+        }
+    }
+}
+
+/// A take came back from the capture thread: put it on its track, or say why not.
+fn Files.recorded(mut f: Files, mut r: daw.roll.Roll, track: u64, start: u32, path: str, frames: u64, why: str) {
+    // Another song, or a cancellation, has already given this recording up.
+    if r.rec_audio is .None { return }
+    let was_playing = if r.rec_audio is .Some(a) { a.was_playing } else { false }
+    r.rec_audio = .None
+    if !why.is_empty() {
+        if r.count_left > 0.0 {
+            r.count_left = 0.0
+            r.record = false
+            r.outbox.push(.Stop)
+        }
+        if !was_playing && r.playing { daw.roll.play(mut r) }
+        r.says = why.clone()
+        return
+    }
+    if frames == 0 {
+        r.says = "Nothing was recorded"
+        return
+    }
+    let tenths = frames * 10 / daw.out.RATE.to_u64()
+    let secs = "${tenths / 10}.${tenths % 10}"
+    if track >= r.tracks.len() || !r.is_alive(track) {
+        r.says = "Recorded $secs s: ${name_of(path)}"
+        return
+    }
+    let len = daw.song.ticks_for(frames, r.tempo.to_u64())
+    let says = "Take recorded: $secs s"
+    r.start_take(track, path, start, len, says.clone())
+    r.says = says
 }
 
 /// Takes down that the song has changed.
@@ -658,6 +719,10 @@ fn Files.come(mut f: Files, mut r: daw.roll.Roll, move song: daw.roll.Roll, move
     r.playing = false
     r.record = false
     r.count_left = 0.0
+    if r.rec_audio is .Some(a) { if !a.stopping { let _ = w.rec_orders.send(.Cancel) } }
+    r.rec_audio = .None
+    r.take = .None
+    r.rec_audio_steps = []
     // The old song's last edits do not matter any more, but its volume does: it slides to
     // nothing during a cycle, so what was sounding does not click.
     r.outbox = [daw.song.Cmd.Stop, .Master { level: 0 }]
@@ -834,6 +899,7 @@ fn Files.hear(mut f: Files, mut r: daw.roll.Roll, move n: News, w: Wires) {
                 else if !missing.is_empty() { "Exported $count stems in $where, but could not load $missing" }
                 else { "Exported $count stems in $where" }
         }
+        .Recorded { track, start, path, frames, why } => f.recorded(mut r, track, start, path, frames, why)
     }
 }
 

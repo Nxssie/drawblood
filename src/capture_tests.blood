@@ -1,0 +1,324 @@
+/// Audio capture: the ring, the WAV file, take names and the window's recording state.
+namespace daw.roll
+
+priv fn cap_put(src: u64, at: u64, l: f32, r: f32) needs { std.Unsafe } {
+    std.ffi.MutPtr.from_raw<f32>(src + at * 8).write(l)
+    std.ffi.MutPtr.from_raw<f32>(src + at * 8 + 4).write(r)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_push_budgeted(ring: std.sync.Shared<daw.capture.Ring>, src: u64, frames: u64) -> u64 needs { std.Unsafe } {
+    ring.with() { r => r.push(src, frames, 8) }
+}
+
+test "the capture ring wraps, drains and counts the frames it dropped" {
+    provide { std.Unsafe } { provide { daw.vst3.Sys } {
+        let ring = daw.capture.ring_new(4)
+        let src = daw.vst3.Sys.calloc(16, 4)
+        cap_put(src, 0, 1.0, -1.0)
+        cap_put(src, 1, 2.0, -2.0)
+        cap_put(src, 2, 3.0, -3.0)
+        cap_put(src, 3, 4.0, -4.0)
+        cap_put(src, 4, 5.0, -5.0)
+        // A push of three into an empty ring keeps them all, and no allocation happens.
+        let kept = cap_push_budgeted(ring, src, 3)
+        assert kept == 3
+        assert ring.with() { r => r.ready() } == 3
+        let out: Vec<f32> = []
+        let got = ring.with() { r => r.drain(mut out) }
+        assert got == 3 && out == [1.0, -1.0, 2.0, -2.0, 3.0, -3.0]
+        assert ring.with() { r => r.ready() } == 0
+        // After a drain, the next frames wrap around the end of the ring.
+        cap_put(src, 0, 10.0, -10.0)
+        cap_put(src, 1, 11.0, -11.0)
+        cap_put(src, 2, 12.0, -12.0)
+        assert ring.with() { r => r.push(src, 3, 8) } == 3
+        let again: Vec<f32> = []
+        assert ring.with() { r => r.drain(mut again) } == 3
+        assert again == [10.0, -10.0, 11.0, -11.0, 12.0, -12.0]
+        // With three of four slots full, a push of two keeps one and drops one.
+        assert ring.with() { r => r.push(src, 3, 8) } == 3
+        cap_put(src, 0, 20.0, -20.0)
+        cap_put(src, 1, 21.0, -21.0)
+        assert ring.with() { r => r.push(src, 2, 8) } == 1
+        assert ring.with() { r => r.overruns() } == 1
+        // A push into a full ring drops all of it; a skip empties the ring.
+        assert ring.with() { r => r.push(src, 2, 8) } == 0
+        assert ring.with() { r => r.overruns() } == 3
+        assert ring.with() { r => r.skip() } == 4
+        assert ring.with() { r => r.ready() } == 0 && ring.with() { r => r.skip() } == 0
+        daw.vst3.Sys.free(src)
+        daw.capture.ring_close(move ring)
+    } }
+}
+
+test "a take is written as a valid 24-bit stereo 48 kHz WAV" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let xs: Vec<f32> = []
+        let n = 480u64
+        for i in 0..n {
+            xs.push(((i % 7).to_i64() - 3).to_f32() / 4.0)
+            xs.push(((i % 5).to_i64() - 2).to_f32() / 4.0)
+        }
+        let path = "${t.path()}/takes/deep/take.wav"
+        let written = match daw.capture.write_wav(path, xs) {
+            .Ok(k) => k
+            .Err(why) => {
+                assert false
+                return
+            }
+        }
+        assert written == n
+        let bytes = std.sys.Fs.read(path)?
+        assert bytes.len() == daw.capture.HEADER + n * 6
+        assert bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+        assert bytes[8] == 'W' && bytes[12] == 'f' && bytes[14] == 't' && bytes[15] == ' '
+        assert std.bytes.load_u32_le(bytes, 4).to_u64() == bytes.len() - 8 && std.bytes.load_u32_le(bytes, 40).to_u64() == n * 6
+        assert std.bytes.load_u32_le(bytes, 24).to_u64() == 48000 && bytes[22].to_u64() | bytes[23].to_u64() << 8 == 2
+        assert bytes[34] == 24 && bytes[20].to_u64() | bytes[21].to_u64() << 8 == 1
+        // Every sample is the clipped, rounded 24-bit value of what went in.
+        for i in 0..n {
+            for c in 0..2u64 {
+                let at = 44 + (i * 2 + c) * 3
+                let raw = bytes[at].to_u64() | bytes[at + 1].to_u64() << 8 | bytes[at + 2].to_u64() << 16
+                let got = if raw >= 1u64 << 23 { raw.to_i64() - (1i64 << 24) } else { raw.to_i64() }
+                let x = xs[i * 2 + c]
+                let want = std.num.clamp(std.f64.floor(x.to_f64() * 8_388_607.0 + 0.5), -8_388_608.0, 8_388_607.0).to_i64()
+                assert got == want
+            }
+        }
+        let sample = daw.sampler.open(path)?
+        assert sample.frames == n
+        daw.sampler.close(sample.at)
+        // Nothing to write is an error, not an empty file.
+        let none: Vec<f32> = []
+        assert daw.capture.write_wav("${t.path()}/empty.wav", none) is .Err { .. }
+        assert !std.sys.Fs.exists("${t.path()}/empty.wav")?
+    } }
+}
+
+test "takes are named beside a named song, or under the state folder" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let song = "$dir/My Song.vein"
+        assert daw.capture.take_path(song, "$dir/state/drawblood", 1000) == "$dir/My Song - take 1.wav"
+        std.sys.Fs.write("$dir/My Song - take 1.wav", [])?
+        assert daw.capture.take_path(song, "$dir/state/drawblood", 1000) == "$dir/My Song - take 2.wav"
+        // A song without a name goes under the state folder with the time.
+        let home = "$dir/state/drawblood"
+        let first = daw.capture.take_path("", home, 1000)
+        assert first == "$home/takes/take-1000.wav"
+        std.sys.Fs.make_dir_all("$home/takes")?
+        std.sys.Fs.write(first, [])?
+        assert daw.capture.take_path("", home, 1000) == "$home/takes/take-1000-2.wav"
+        assert daw.capture.take_path("", home, 1001) == "$home/takes/take-1001.wav"
+    }
+}
+
+/// A song with one audio track playing `old.wav`, and the window's threads done by hand.
+priv linear struct CapDesk { f: daw.files.Files, r: Roll, k: daw.host.Desk, w: daw.files.Wires, link: std.sync.Shared<daw.song.Link> }
+
+priv fn cap_desk(dir: str, count_in: bool) -> CapDesk {
+    let r = Roll { count_in, loop_ticks: 3840.0 }
+    r.tracks[0].name = "Vox"
+    r.tracks[0].level = 600
+    r.tracks[0].audio = true
+    r.tracks[0].sound = daw.vein.Sound { path: "$dir/old.wav" }
+    r.tracks[0].audio_for = "$dir/old.wav"
+    r.tracks[0].audio_clips = [daw.song.AudioClip { start: 0, len: 960, offset: 0 }]
+    r.head = 1980.0
+    r.settle()
+    let f = daw.files.Files.new(daw.vein.Doc { path: "$dir/a.vein" }, daw.settings.Settings { buffer: 0 }, "$dir/state", 7)
+    CapDesk { f, r, k: daw.host.Desk.new(), w: daw.files.Wires.new(), link: std.sync.Shared.new(daw.song.Link.new()) }
+}
+
+priv fn cap_release(move d: CapDesk) {
+    let CapDesk { w, link, .. } = move d
+    daw.files.Wires.release(move w)
+    std.sync.Shared.release(move link)
+}
+
+priv fn cap_press(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+priv fn cap_step(mut d: CapDesk) needs { std.sys.Host, std.sys.Stdio } {
+    let _ = daw.files.step(mut d.f, mut d.r, mut d.k, d.link, d.w)
+}
+
+test "R on an audio track counts in, records and turns into a take clip that undo puts back" {
+    provide { std.sys.Host } { provide { std.sys.Stdio.Null } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = cap_desk(t.path(), true)
+        defer cap_release(move d)
+        let old = daw.song.AudioClip { start: 0, len: 960, offset: 0 }
+        cap_press(mut d.r, .Record)
+        assert d.r.recording_audio() && !d.r.record && d.r.counting() && !d.r.playing
+        assert d.r.rec_audio is .Some(a) && a.track == 0 && !a.started && a.path.is_empty()
+        assert d.r.says == "Counting in" && d.r.rec_audio_steps == [.Begin]
+        assert d.r.outbox == [daw.song.Cmd.Countdown { frames: 96_000 }]
+        // The window gives the take its name and tells the capture thread before playback starts.
+        cap_step(mut d)
+        match move d.w.rec_orders.try_recv() {
+            .Ok(o) => assert o == .Begin { track: 0, path: "${t.path()}/a - take 1.wav" }
+            .Err(_) => assert false
+        }
+        assert d.r.rec_audio is .Some(a) && a.path == "${t.path()}/a - take 1.wav" && !a.started
+        // The count-in ends: the song plays from where it was, and capture starts there.
+        d.r.outbox = []
+        d.r.tick_countin(2.5)
+        assert d.r.playing && !d.r.record && !d.r.counting()
+        assert d.r.rec_audio is .Some(a) && a.started && a.start_tick == 1980.0
+        assert d.r.says == "Recording audio..." && d.r.rec_audio_steps == [.Go { start: 1980 }]
+        assert d.r.outbox == [daw.song.Cmd.Play]
+        cap_step(mut d)
+        match move d.w.rec_orders.try_recv() {
+            .Ok(o) => assert o == .Go { start: 1980 }
+            .Err(_) => assert false
+        }
+        // R again asks to finish; the song keeps playing.
+        cap_press(mut d.r, .Record)
+        assert d.r.playing && d.r.rec_audio is .Some(a) && a.stopping && d.r.says == "Finishing the take..."
+        assert d.r.rec_audio_steps == [.Stop]
+        cap_step(mut d)
+        match move d.w.rec_orders.try_recv() {
+            .Ok(o) => assert o == .Stop
+            .Err(_) => assert false
+        }
+        // The take comes back: one second from tick 1980, at the current tempo.
+        let _ = d.w.news.send(.Recorded { track: 0, start: 1980, path: "${t.path()}/a - take 1.wav", frames: 48_000, why: "" })
+        cap_step(mut d)
+        assert d.r.rec_audio is .None && !d.r.recording_audio() && d.r.says == "Take recorded: 1.0 s"
+        assert d.r.take is .Some(_) && d.r.swap is .Some(s) && s.audio && s.path == "${t.path()}/a - take 1.wav"
+        assert d.r.tracks[0].audio_clips == [old]
+        d.r.outbox = []
+        // The WAV loads with the length the sampler read.
+        d.k.hear(mut d.r, .Loaded { track: 0, ticket: 0, path: "${t.path()}/a - take 1.wav", plugin: .None, sample: daw.inst.Sample { frames: 48_000 }, heard: "", audio: true })
+        assert d.r.take is .None
+        assert d.r.tracks[0].audio && d.r.tracks[0].sound.path == "${t.path()}/a - take 1.wav"
+        assert d.r.tracks[0].audio_for == "${t.path()}/a - take 1.wav"
+        assert d.r.tracks[0].audio_clips == [daw.song.AudioClip { start: 1980, len: 1920, offset: 0 }]
+        assert d.r.tracks[0].name == "Vox" && d.r.tracks[0].level == 600
+        assert d.r.undo.len() == 1
+        assert d.r.outbox.contains(.Clip { track: 0, slot: 0, start: 1980, len: 1920, offset: 0 })
+        // Undo takes the take away in one step, and the old file comes back as it was.
+        d.r.outbox = []
+        d.r.step_back(false)
+        assert d.r.tracks[0].audio_clips == [old] && d.r.tracks[0].audio_for == "${t.path()}/old.wav"
+        assert d.r.swap is .Some(s) && s.audio && s.path == "${t.path()}/old.wav"
+        d.k.hear(mut d.r, .Loaded { track: 0, ticket: 0, path: "${t.path()}/old.wav", plugin: .None, sample: daw.inst.Sample { frames: 960 }, heard: "", audio: true })
+        assert d.r.tracks[0].audio && d.r.tracks[0].sound.path == "${t.path()}/old.wav"
+        assert d.r.tracks[0].audio_clips == [old] && d.r.tracks[0].name == "Vox" && d.r.tracks[0].level == 600
+    } }
+}
+
+test "a count-in for audio can be cancelled, and R on a synth still records notes" {
+    provide { std.sys.Host } { provide { std.sys.Stdio.Null } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = cap_desk(t.path(), true)
+        defer cap_release(move d)
+        cap_press(mut d.r, .Record)
+        cap_step(mut d)
+        assert d.r.outbox.contains(daw.song.Cmd.Countdown { frames: 96_000 })
+        d.r.outbox = []
+        // R during the count-in cancels it and lets the input go.
+        cap_press(mut d.r, .Record)
+        assert !d.r.counting() && !d.r.playing && !d.r.recording_audio() && d.r.rec_audio is .None
+        assert d.r.rec_audio_steps == [.Cancel] && d.r.outbox == [daw.song.Cmd.Stop]
+        // Space stops playback during an audio take and finishes it.
+        let e = cap_desk(t.path(), false)
+        defer cap_release(move e)
+        cap_press(mut e.r, .Record)
+        assert e.r.playing && e.r.recording_audio()
+        cap_press(mut e.r, .PlayStop)
+        assert !e.r.playing && e.r.rec_audio is .Some(a) && a.stopping && e.r.rec_audio_steps.contains(.Stop)
+        // A synth track is still MIDI recording, with its count-in and its red REC.
+        e.r.tracks[0].audio = false
+        e.r.rec_audio = .None
+        e.r.rec_audio_steps = []
+        e.r.count_left = 0.0
+        e.r.count_in = true
+        cap_press(mut e.r, .Record)
+        assert e.r.record && e.r.counting() && !e.r.recording_audio() && e.r.rec_audio is .None
+    } }
+}
+
+test "a failed or empty recording says why and leaves the track alone" {
+    provide { std.sys.Host } { provide { std.sys.Stdio.Null } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let old = daw.song.AudioClip { start: 0, len: 960, offset: 0 }
+        // No input while the count-in is running: the count-in stops and the track is as it was.
+        let d = cap_desk(t.path(), true)
+        defer cap_release(move d)
+        cap_press(mut d.r, .Record)
+        cap_step(mut d)
+        d.r.outbox = []
+        let _ = d.w.news.send(.Recorded { track: 0, start: 0, path: "", frames: 0, why: "No audio input: PipeWire is not running" })
+        cap_step(mut d)
+        assert d.r.says == "No audio input: PipeWire is not running"
+        assert !d.r.counting() && !d.r.recording_audio() && d.r.rec_audio is .None
+        assert d.r.outbox == [daw.song.Cmd.Stop]
+        assert d.r.tracks[0].audio && d.r.tracks[0].sound.path == "${t.path()}/old.wav"
+        assert d.r.tracks[0].audio_clips == [old] && d.r.undo.is_empty()
+        // Too short after playback started: playback stops and nor is an empty take kept.
+        let e = cap_desk(t.path(), false)
+        defer cap_release(move e)
+        cap_press(mut e.r, .Record)
+        assert e.r.playing && e.r.rec_audio is .Some(a) && a.started
+        let _ = e.w.news.send(.Recorded { track: 0, start: 1980, path: "", frames: 12, why: "Nothing was recorded: the take was too short" })
+        cap_step(mut e)
+        assert e.r.says == "Nothing was recorded: the take was too short"
+        assert !e.r.playing && !e.r.recording_audio() && e.r.tracks[0].audio_clips == [old] && e.r.undo.is_empty()
+    } }
+}
+
+test "captures a real PipeWire source when DRAWBLOOD_TEST_SOURCE names one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe } { provide { daw.pw.Client, daw.vst3.Sys } {
+        provide { std.sys.Stdio.Null } {
+        let .Some(source) = std.sys.Env.var("DRAWBLOOD_TEST_SOURCE") else {
+            assert std.sys.Env.var("DRAWBLOOD_TEST_SOURCE") is .None
+            return
+        }
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = "${t.path()}/take.wav"
+        let orders = std.sync.Channel.unbounded<daw.capture.Order>()
+        defer std.sync.Channel.release(move orders)
+        let news = std.sync.Channel.unbounded<daw.files.News>()
+        defer std.sync.Channel.release(move news)
+        scope {
+            let o: view std.sync.Channel<daw.capture.Order> = orders
+            let n: view std.sync.Channel<daw.files.News> = news
+            let worker = fork { daw.capture.run(o, n, source.clone()) }
+            let _ = orders.send(.Begin { track: 0, path: path.clone() })
+            let _ = orders.send(.Go { start: 0 })
+            // Nothing comes back until Stop; wait that long on the news channel itself.
+            assert news.recv_timeout(300_000_000).is_err()
+            let _ = orders.send(.Stop)
+            let msg = news.recv_timeout(2_000_000_000).ok() ?? daw.files.News.Recorded { track: 0, start: 0, path: "", frames: 0, why: "nothing came back" }
+            match move msg {
+                .Recorded { track, start, path: p, frames, why } => {
+                    assert why == ""
+                    assert track == 0 && start == 0 && p == path
+                    assert frames >= 4800
+                    assert std.sys.Fs.exists(path) ?? false
+                    let sample = daw.sampler.open(path) ?? daw.inst.Sample {}
+                    assert sample.frames == frames
+                    daw.sampler.close(sample.at)
+                }
+                _ => assert false
+            }
+            let _ = orders.send(.Quit)
+            worker.join_ok()
+        }
+        }
+    } }
+}

@@ -128,6 +128,7 @@ pub fn Roll.finish(mut r: Roll) {
 pub fn Roll.step_back(mut r: Roll, again: bool) {
     if r.edit is .Some(_) || r.knob is .Some(_) || r.hold is .Some(_) { return }
     r.cut_tape()
+    r.take = .None
     let step = if again { r.redo.pop() ?? return } else { r.undo.pop() ?? return }
     let now = r.globals()
     r.sel = []

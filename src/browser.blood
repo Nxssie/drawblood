@@ -505,6 +505,7 @@ pub fn Roll.arrived(mut r: Roll, track: u64) {
         r.tracks[track].preset = all[k].name.clone()
         r.dirty = true
     }
+    r.take_landed(track)
 }
 
 /// Moves the choice `by` lines, over those that are only words.

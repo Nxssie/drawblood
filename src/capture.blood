@@ -1,0 +1,440 @@
+/// Audio capture from the default PipeWire input: a capture stream whose realtime callback copies
+/// interleaved stereo f32 frames into a lock-free ring of preallocated memory. A thread of its own
+/// drains the ring into a growable buffer while the take runs, and writes a 24-bit stereo 48 kHz
+/// WAV file when it stops. The realtime callback never allocates, locks or touches the disk.
+namespace daw.capture
+
+pub const RATE: u32 = 48000
+/// The ring holds 2^20 frames, a little over 21 seconds at 48 kHz. It must be a power of two.
+pub const RING_FRAMES: u64 = 1 << 20
+/// A take shorter than this is not worth keeping.
+pub const MIN_FRAMES: u64 = 100
+/// Three bytes a sample, two samples a frame.
+pub const FRAME: u64 = 6
+pub const HEADER: u64 = 44
+/// A WAV file counts its bytes in 32 bits.
+pub const MOST: u64 = (4_294_967_295 - HEADER) / FRAME
+
+/// What the window asks the capture thread to do.
+@derive(Eq, Show)
+pub enum Order {
+    /// Open the input (when `path` is not empty, that is where a take goes) and get ready.
+    Begin { track: u64, path: str }
+    /// Playback began at tick `start`; keep frames from now on.
+    Go { start: u32 }
+    /// Stop and write the take.
+    Stop
+    /// Drop it without writing anything.
+    Cancel
+    Quit
+}
+
+/// An error opening the capture stream.
+@derive(Copy, Eq, Show)
+pub enum Error { NoLoop, NoStream, NoState, NoMemory, Connect { code: i32 } }
+
+/// A single-producer, single-consumer ring of interleaved stereo f32 frames. The producer is the
+/// realtime callback and the consumer is the capture thread. `head` and `tail` count frames, always
+/// growing, and their low bits pick the slot. Samples sit in raw memory allocated once.
+pub struct Ring {
+    base: u64
+    frames: u64
+    head: std.sync.Atomic<u64>
+    tail: std.sync.Atomic<u64>
+    /// Frames the producer could not keep because the ring was full.
+    dropped: std.sync.Atomic<u64>
+}
+
+/// Allocates a ring of `frames` frames; it must be a power of two.
+pub fn ring_new(frames: u64) -> std.sync.Shared<Ring> needs { daw.vst3.Sys, std.Unsafe } {
+    let cap = if frames == 0 { RING_FRAMES } else { frames }
+    let base = daw.vst3.Sys.calloc(cap * 2, 4)
+    std.sync.Shared.new(Ring { base, frames: cap, head: std.sync.Atomic.new(0u64), tail: std.sync.Atomic.new(0u64), dropped: std.sync.Atomic.new(0u64) })
+}
+
+/// Frees the memory of a ring that nobody else holds any more.
+pub fn ring_close(move r: std.sync.Shared<Ring>) needs { daw.vst3.Sys, std.Unsafe } {
+    match std.sync.Shared.try_unwrap(move r) {
+        .Ok(ring) => if ring.base != 0 { daw.vst3.Sys.free(ring.base) }
+        .Err(left) => std.sync.Shared.release(move left)
+    }
+}
+
+/// How many frames are waiting to be drained.
+pub fn Ring.ready(r: Ring) -> u64 {
+    let head = r.head.load(.Acquire)
+    let tail = r.tail.load(.Acquire)
+    if head > tail { head - tail } else { 0 }
+}
+
+/// Frames dropped because the ring was full.
+pub fn Ring.overruns(r: Ring) -> u64 { r.dropped.load(.Relaxed) }
+
+/// Copies `frames` interleaved stereo f32 frames from `src` (each `stride` bytes apart) into the
+/// ring. When it is full it keeps what fits and counts the rest as dropped. Returns the frames kept.
+@budget(max_heap_allocs: 0)
+pub fn Ring.push(r: Ring, src: u64, frames: u64, stride: u64) -> u64 needs { std.Unsafe } {
+    if r.base == 0 || frames == 0 { return 0 }
+    let step = if stride >= 8 { stride } else { 8 }
+    let head = r.head.load(.Relaxed)
+    let tail = r.tail.load(.Acquire)
+    let used = if head >= tail { head - tail } else { 0 }
+    let free = if used >= r.frames { 0 } else { r.frames - used }
+    let take = std.num.min(frames, free)
+    for i in 0..take {
+        let at = ((head + i) & (r.frames - 1)) * 2
+        let from = src + i * step
+        let l = std.ffi.Ptr.from_raw<f32>(from).read()
+        let rr = std.ffi.Ptr.from_raw<f32>(from + 4).read()
+        std.ffi.MutPtr.from_raw<f32>(r.base + at * 4).write(l)
+        std.ffi.MutPtr.from_raw<f32>(r.base + at * 4 + 4).write(rr)
+    }
+    if take > 0 { r.head.store(head + take, .Release) }
+    if take < frames { let _ = r.dropped.fetch_add(frames - take, .Relaxed) }
+    take
+}
+
+/// Appends every frame waiting in the ring to `out`, as pairs of f32. Returns the frames taken.
+pub fn Ring.drain(r: Ring, mut out: Vec<f32>) -> u64 needs { std.Unsafe } {
+    if r.base == 0 { return 0 }
+    let tail = r.tail.load(.Acquire)
+    let head = r.head.load(.Acquire)
+    if head <= tail { return 0 }
+    let n = head - tail
+    for i in 0..n {
+        let at = ((tail + i) & (r.frames - 1)) * 2
+        out.push(std.ffi.Ptr.from_raw<f32>(r.base + at * 4).read())
+        out.push(std.ffi.Ptr.from_raw<f32>(r.base + at * 4 + 4).read())
+    }
+    r.tail.store(tail + n, .Release)
+    n
+}
+
+/// Throws away whatever is waiting, for frames captured before playback started. Returns how many.
+pub fn Ring.skip(r: Ring) -> u64 {
+    let tail = r.tail.load(.Acquire)
+    let head = r.head.load(.Acquire)
+    if head <= tail { return 0 }
+    r.tail.store(head, .Release)
+    head - tail
+}
+
+/// One capture stream and its loop, ready to deliver frames into `ring`.
+pub linear struct Input {
+    priv thread: daw.pw.ThreadLoop
+    priv stream: daw.pw.Stream
+    priv state: u64
+    priv events: Vec<daw.pw.StreamEvents>
+}
+
+/// What the realtime callback reaches through its `void *data`.
+struct RtCap {
+    stream: Option<daw.pw.Stream> = .None
+    ring: std.sync.Shared<Ring>
+}
+
+priv fn drop_cap(move st: RtCap) {
+    let RtCap { ring, .. } = move st
+    std.sync.Shared.release(move ring)
+}
+
+priv fn free_cap(state: u64) {
+    if std.hot.try_box_into_inner<RtCap>(state) is .Some(st) { drop_cap(move st) }
+}
+
+/// Opens a stereo f32 48 kHz capture stream feeding `ring`, from the default source or `target`.
+pub fn open(ring: std.sync.Shared<Ring>, target: str) -> Input needs { daw.pw.Client, std.Unsafe } fails { Error } {
+    let state = match std.hot.try_box_new_shared(RtCap { ring: ring.share() }) {
+        .Ok(h) => h
+        .Err(st) => {
+            drop_cap(move st)
+            fail .NoState
+        }
+    }
+    errdefer free_cap(state)
+    daw.pw.Client.init(0, 0)
+    let thread = daw.pw.Client.loop_new(c"daw-capture", 0) ?? fail .NoLoop
+    errdefer daw.pw.Client.loop_destroy(thread)
+    let events: Vec<daw.pw.StreamEvents> = [daw.pw.StreamEvents { process: daw.pw.Client.on_capture() }]
+    // The stream looks in there until it is destroyed, also when it could not connect.
+    errdefer keep(events)
+    let to = if target.is_empty() { "" } else { " target.object = \"$target\"" }
+    let args = "{ media.type = Audio media.category = Capture media.role = Production stream.capture.sink = false node.name = drawblood-capture media.name = drawblood node.latency = 1024/$RATE$to }"
+    let stream = provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(args) ?? fail .NoStream
+        daw.pw.Client.stream_new(daw.pw.Client.loop_get(thread), c"drawblood", daw.pw.Client.props(c), events, state) ?? fail .NoStream
+    }
+    errdefer daw.pw.Client.stream_destroy(stream)
+    let _ = std.hot.try_with_box_mut<RtCap, bool>(state) { mut st =>
+        st.stream = .Some(stream)
+        true
+    }
+    connect(stream)?
+    let started = daw.pw.Client.loop_start(thread)
+    if started < 0 { fail .Connect { code: started } }
+    Input { thread, stream, state, events }
+}
+
+/// Connects `s` as a capture stream with our one format. PipeWire copies the pod before `connect`
+/// returns.
+priv fn connect(s: daw.pw.Stream) needs { daw.pw.Client, std.Unsafe } fails { Error } {
+    let pod = daw.pw.Client.malloc(168) ?? fail .NoMemory
+    defer daw.pw.Client.free(pod)
+    for i in 0..42u64 { pod.write_at(i, daw.pw.STEREO_F32_48K[i]) }
+    let code = daw.pw.Client.connect(s, daw.pw.DIRECTION_INPUT, daw.pw.ID_ANY, daw.pw.STREAM_FLAGS, [pod], 1)
+    if code < 0 { fail .Connect { code } }
+}
+
+/// Stops the realtime thread before freeing what it uses.
+pub fn Input.close(move i: Input) needs { daw.pw.Client } {
+    let Input { thread, stream, state, events } = move i
+    daw.pw.Client.loop_stop(thread)
+    daw.pw.Client.stream_destroy(stream)
+    daw.pw.Client.loop_destroy(thread)
+    free_cap(state)
+    keep(events)
+}
+
+/// Keeps the event table alive up to here: PipeWire reads it until the stream is gone.
+priv fn keep(_v: Vec<daw.pw.StreamEvents>) {}
+
+/// Reads every buffer the capture stream gives this cycle into its ring.
+fn pull(mut st: RtCap) needs { std.Unsafe, daw.pw.Rt } {
+    let .Some(s) = st.stream else { return }
+    loop {
+        let .Some(pb) = daw.pw.Rt.dequeue(s) else { break }
+        let b = pb.read()
+        let d = b.buffer.read().datas.read()
+        if !d.data.is_null() {
+            let ch = d.chunk.read()
+            let stride = if ch.stride > 0 { ch.stride.to_u64() } else { 8 }
+            let bytes = std.num.min(ch.size.to_u64(), d.maxsize.to_u64())
+            let frames = bytes / stride
+            if frames > 0 {
+                let src = d.data.raw() + ch.offset.to_u64()
+                st.ring.with() { r => let _ = r.push(src, frames, stride) }
+            }
+        }
+        let _ = daw.pw.Rt.queue(s, pb)
+    }
+}
+
+@c_fn("daw_capture_process")
+fn on_process(data: u64) {
+    provide { std.Unsafe, daw.pw.Rt } {
+        // Take and put, not a scoped borrow: the body needs services.
+        let .Some(st) = std.hot.try_box_take<RtCap>(data) else { return }
+        pull(mut st)
+        std.hot.box_put(data, move st)
+    }
+}
+
+/// The capture thread, until it is asked to quit. `source` names a node to capture; empty uses the
+/// default source.
+pub fn run(orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.News>, source: str) needs { std.sys.Fs, std.sys.Stdio, daw.pw.Client, daw.vst3.Sys, std.Unsafe } {
+
+    loop {
+        let next = orders.recv() catch { std.sync.ChannelClosed { .. } => .Quit }
+        match move next {
+            .Begin { track, path } => if record(track, path, source, orders, news) { break }
+            .Quit => break
+            _ => {}
+        }
+    }
+}
+
+/// Opens the stream, waits for `Go`, keeps what arrives until `Stop` and writes the take. Returns
+/// whether the thread was told to quit.
+fn record(track: u64, path: str, source: str, orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.News>) -> bool needs { std.sys.Fs, std.sys.Stdio, daw.pw.Client, daw.vst3.Sys, std.Unsafe } {
+    let ring = ring_new(RING_FRAMES)
+    let input = try { open(ring, source)? } catch { e => {
+        ring_close(move ring)
+        let _ = news.send(.Recorded { track, start: 0, path: "", frames: 0, why: "No audio input: ${reason(e)}" })
+        return false
+    } }
+    let buf: Vec<f32> = []
+    let start: u32 = 0
+    let live = false
+    let quit = false
+    let cancelled = false
+    loop {
+        if live {
+            if (ring.with() { r => r.ready() }) > 0 { ring.with() { r => let _ = r.drain(mut buf) } }
+        } else {
+            ring.with() { r => let _ = r.skip() }
+        }
+        let next: Option<Order> = match move orders.recv_timeout(5_000_000) {
+            .Ok(o) => .Some(o)
+            .Err(e) => if e is .Closed { .Some(.Quit) } else { .None }
+        }
+        if next is .Some(o) {
+            match move o {
+                .Begin { .. } => {}
+                .Go { start: s } => {
+                    start = s
+                    live = true
+                    // Whatever was captured before playback started is not part of the take.
+                    ring.with() { r => let _ = r.skip() }
+                    buf.clear()
+                }
+                .Stop => break
+                .Cancel => {
+                    cancelled = true
+                    break
+                }
+                .Quit => {
+                    quit = true
+                    break
+                }
+            }
+        }
+    }
+    if live { ring.with() { r => let _ = r.drain(mut buf) } }
+    let dropped = ring.with() { r => r.overruns() }
+    if dropped > 0 { std.sys.Stdio.eprintln("capture: the input ran behind and dropped $dropped frames") }
+    input.close()
+    ring_close(move ring)
+    if cancelled { return false }
+    let frames = buf.len() / 2
+    if live && frames >= MIN_FRAMES {
+        match write_wav(path, buf.view_of()) {
+            .Ok(n) => { let _ = news.send(.Recorded { track, start, path: path.clone(), frames: n, why: "" }) }
+            .Err(why) => { let _ = news.send(.Recorded { track, start, path: "", frames, why: "Could not write ${name_of(path)}: $why" }) }
+        }
+    } else if !quit {
+        let why = if !live { "No audio input: recording never started" } else { "Nothing was recorded: the take was too short" }
+        let _ = news.send(.Recorded { track, start, path: "", frames, why })
+    }
+    quit
+}
+
+/// A human reason for an open failure.
+fn reason(e: Error) -> str {
+    match e {
+        .NoLoop => "PipeWire is not running"
+        .NoStream => "PipeWire refused the stream"
+        .NoState => "there is no memory for it"
+        .NoMemory => "there is no memory for the format"
+        .Connect { code } => "PipeWire refused to connect it ($code)"
+    }
+}
+
+/// The file name of a take: beside a named song as `<name> - take N.wav` with the first N that is
+/// free, or in `<home>/takes/take-<stamp>.wav` when the song has no name yet.
+pub fn take_path(song: str, home: str, stamp: u64) -> str needs { std.sys.Fs } {
+    if !song.is_empty() {
+        let dir = daw.vein.folder(song)
+        let parts = std.text.split(song, "/")
+        let last = parts[parts.len() - 1].clone()
+        let low = std.text.ascii_lower_str(last)
+        let base = if std.text.ends_with(low, ".vein") && last.len() > 5 { last[0..last.len() - 5].clone() } else { last.clone() }
+        let name = if base.is_empty() { "take" } else { base }
+        let n: u64 = 1
+        while n < 100_000 {
+            let file = "$name - take $n.wav"
+            let path = if dir.is_empty() { file.clone() } else if std.text.ends_with(dir, "/") { "$dir$file" } else { "$dir/$file" }
+            if !exists(path) { return path }
+            n += 1
+        }
+    }
+    let root = if home.is_empty() { "/tmp/drawblood" } else { home.clone() }
+    let dir = "$root/takes"
+    let n: u64 = 1
+    while n < 100_000 {
+        let name = if n == 1 { "take-$stamp.wav" } else { "take-$stamp-$n.wav" }
+        let path = "$dir/$name"
+        if !exists(path) { return path }
+        n += 1
+    }
+    "$dir/take-$stamp.wav"
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+fn name_of(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    parts[parts.len() - 1].clone()
+}
+
+fn why_of(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "there is no such folder"
+        .Denied | .NotPermitted => "it is not allowed"
+        .IsDir => "it is a folder"
+        k => "${k}"
+    }
+}
+
+/// One sample in 24 bits: clipped and rounded, no dither.
+fn clamp24(x: f32) -> i32 {
+    if x != x { return 0 }
+    let v = if x > 1.0 { 1.0 } else if x < -1.0 { -1.0 } else { x }
+    std.num.clamp(std.f64.floor(v.to_f64() * 8_388_607.0 + 0.5), -8_388_608.0, 8_388_607.0).to_i32()
+}
+
+fn header_bytes(frames: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(HEADER)
+    let size = (frames * FRAME).to_u32()
+    b.push_str("RIFF")
+    b.push_u32_le(size + 36)
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(2)
+    b.push_u32_le(RATE)
+    b.push_u32_le(RATE * 6)
+    b.push_u16_le(6)
+    b.push_u16_le(24)
+    b.push_str("data")
+    b.push_u32_le(size)
+    b
+}
+
+fn push3(mut b: std.bytes.Bytes, v: i32) {
+    b.push_byte((v & 0xff).to_u8())
+    b.push_byte((v >> 8 & 0xff).to_u8())
+    b.push_byte((v >> 16 & 0xff).to_u8())
+}
+
+fn fill_wav(fd: std.os.Fd, samples: [f32], frames: u64) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = header_bytes(frames)
+    for i in 0..frames {
+        push3(mut bytes, clamp24(samples[i * 2]))
+        push3(mut bytes, clamp24(samples[i * 2 + 1]))
+        if bytes.len() >= 32768 {
+            std.sys.Fs.write_all(fd, bytes)?
+            bytes.clear()
+        }
+    }
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+/// Writes interleaved stereo f32 `samples` as a 24-bit stereo 48 kHz WAV file, through a `.part`
+/// file that is renamed into place. Returns the frames written.
+pub fn write_wav(path: str, samples: [f32]) -> Result<u64, str> needs { std.sys.Fs, std.sys.Stdio } {
+    let frames = samples.len() / 2
+    if frames == 0 { return .Err("there is nothing to write") }
+    if frames > MOST { return .Err("it is too long for a WAV file") }
+    let dir = daw.vein.folder(path)
+    if !dir.is_empty() {
+        try { std.sys.Fs.make_dir_all(dir)? } catch { e => return .Err(why_of(e)) }
+    }
+    let part = "$path.part"
+    let fd = try { std.sys.Fs.open(part, .Truncate)? } catch { e => return .Err(why_of(e)) }
+    try { fill_wav(fd, samples, frames)? } catch { e => {
+        std.sys.Fs.close_quiet(move fd)
+        daw.files.remove(part)
+        return .Err(why_of(e))
+    } }
+    try { std.sys.Fs.close(move fd)? } catch { e => {
+        daw.files.remove(part)
+        return .Err(why_of(e))
+    } }
+    try { std.sys.Fs.rename(part, path)? } catch { e => {
+        daw.files.remove(part)
+        return .Err(why_of(e))
+    } }
+    .Ok(frames)
+}
