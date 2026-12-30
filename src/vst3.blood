@@ -1,6 +1,7 @@
-/// A VST3 instrument. VST3 is C++ whose objects are a pointer to a table of functions, so every
-/// call here goes through an address read from such a table; the slots are named below.
-/// A plugin runs inside this process: if it crashes, so do we.
+/// A VST3 instrument or effect. VST3 is C++ whose objects are a pointer to a table of functions, so
+/// every call here goes through an address read from such a table; the slots are named below.
+/// A plugin runs inside this process: if it crashes, so do we. A plugin that reports latency is
+/// played as-is for now: its delay is not compensated.
 namespace daw.vst3
 
 pub shareable extern service Sys {
@@ -290,7 +291,7 @@ fn on_edit(this: u64, _param: u32, _value: f64) -> i32 {
 }
 
 @derive(Eq, Show)
-pub enum Error { NoFile, NotVst3, NoInstrument, Refused { step: str } }
+pub enum Error { NoFile, NotVst3, NoInstrument, NoEffect, Refused { step: str } }
 
 /// For the user.
 pub fn reason(e: Error) -> str {
@@ -298,6 +299,7 @@ pub fn reason(e: Error) -> str {
         .NoFile => "its file is missing or cannot be loaded"
         .NotVst3 => "it is not a VST3 plugin"
         .NoInstrument => "it is an effect, not an instrument"
+        .NoEffect => "it is not an effect"
         .Refused { step } => "it failed to start ($step)"
     }
 }
@@ -322,7 +324,12 @@ const RIGHT: u64 = 34816
 const EVENTS: u64 = 67584
 /// Where `daw.editor` keeps its own things.
 pub const UI: u64 = 98304
-const MEM: u64 = 131072
+/// An effect's input: two planar buffers, their pointers and its input `Bus`.
+const IN_LEFT: u64 = 131072
+const IN_RIGHT: u64 = 163840
+const IN_CHANNELS: u64 = 196608
+const IN_BUS: u64 = 196624
+const MEM: u64 = 197120
 
 /// Where the library is inside a `.vst3` folder.
 pub fn library(path: str) -> str {
@@ -351,6 +358,15 @@ fn link(component: u64, controller: u64, how: u64, id: u64, out: u64) needs { Sy
 
 /// Loads the first instrument in the library and leaves it ready to play stereo at 48 kHz.
 pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } fails { Error } {
+    open(path, false)?
+}
+
+/// Loads the first effect in the library and leaves it ready to process stereo at 48 kHz.
+pub fn Plugin.load_fx(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } fails { Error } {
+    open(path, true)?
+}
+
+fn open(path: str, effect: bool) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } fails { Error } {
     let file = library(path)
     let (lib, enter, factory) = provide { std.mem.Arena } {
         let c = try { std.ffi.CStr.from_str(file)? } catch { std.Malformed { .. } => fail .NoFile }
@@ -385,6 +401,10 @@ pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } 
     let left = mem + LEFT
     let right = mem + RIGHT
     let events = mem + EVENTS
+    let in_left = mem + IN_LEFT
+    let in_right = mem + IN_RIGHT
+    let in_channels = mem + IN_CHANNELS
+    let in_bus = mem + IN_BUS
     let ours: [u64; 6] = [Sys.query().raw(), Sys.count_ref().raw(), Sys.count_ref().raw(), Sys.event_count().raw(), Sys.event_get().raw(), Sys.event_add().raw()]
     for i in 0..6u64 { poke<u64>(list_table + i * 8, ours[i]) }
     for i in 0..3u64 { poke<u64>(host_table + i * 8, ours[i]) }
@@ -411,7 +431,10 @@ pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } 
         }
         if found { break }
     }
-    if !found { fail .NoInstrument }
+    if !found {
+        if effect { fail .NoEffect }
+        fail .NoInstrument
+    }
     put_id(id, ICOMPONENT)
     need(Sys.call_ptr3(slot(f, FACTORY_CREATE), f, info, id, out), "createInstance")?
     let component = word(out)
@@ -419,7 +442,11 @@ pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } 
     put_id(id, IPROCESSOR)
     need(Sys.call_ptr2(slot(component, QUERY), component, id, out), "IAudioProcessor")?
     let processor = word(out)
-    if Sys.bus_count(slot(component, BUS_COUNT), component, EVENT, IN) < 1 { fail .NoInstrument }
+    if effect {
+        if Sys.bus_count(slot(component, BUS_COUNT), component, AUDIO, IN) < 1 { fail .NoEffect }
+    } else {
+        if Sys.bus_count(slot(component, BUS_COUNT), component, EVENT, IN) < 1 { fail .NoInstrument }
+    }
 
     // The controller is what has knobs and a window. Without one the plugin still plays.
     let controller: u64 = 0
@@ -434,12 +461,24 @@ pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } 
     if controller != 0 { let _ = Sys.call_ptr(slot(controller, SET_HANDLER), controller, mem + HANDLER) }
 
     // Left and right. A plugin may refuse and keep its own layout, which for a synth is this one.
+    // An effect has a stereo input bus too.
     poke<u64>(speakers, 3)
-    let _ = Sys.arrange(slot(processor, ARRANGE), processor, 0, 0, speakers, 1)
+    if effect {
+        let _ = Sys.arrange(slot(processor, ARRANGE), processor, speakers, 1, speakers, 1)
+    } else {
+        let _ = Sys.arrange(slot(processor, ARRANGE), processor, 0, 0, speakers, 1)
+    }
     poke(setup, Setup { max: daw.out.MAX_FRAMES.to_i32() })
     need(Sys.call_ptr(slot(processor, SETUP), processor, setup), "setupProcessing")?
     need(Sys.activate_bus(slot(component, ACTIVATE_BUS), component, AUDIO, OUT, 0, 1), "audio output")?
-    need(Sys.activate_bus(slot(component, ACTIVATE_BUS), component, EVENT, IN, 0, 1), "note input")?
+    if effect {
+        need(Sys.activate_bus(slot(component, ACTIVATE_BUS), component, AUDIO, IN, 0, 1), "audio input")?
+    } else {
+        need(Sys.activate_bus(slot(component, ACTIVATE_BUS), component, EVENT, IN, 0, 1), "note input")?
+    }
+    // Effects often have no event bus; only those that do listen to notes.
+    let has_events = Sys.bus_count(slot(component, BUS_COUNT), component, EVENT, IN) >= 1
+    if effect && has_events { let _ = Sys.activate_bus(slot(component, ACTIVATE_BUS), component, EVENT, IN, 0, 1) }
     need(Sys.call_flag(slot(component, SET_ACTIVE), component, 1), "setActive")?
     // Many plugins do not implement this one, which is allowed.
     let _ = Sys.call_flag(slot(processor, SET_PROCESSING), processor, 1)
@@ -448,7 +487,14 @@ pub fn Plugin.load(path: str) -> Plugin needs { Sys, daw.editor.X, std.Unsafe } 
     poke<u64>(channels + 8, right)
     poke(bus, Bus { buffers: channels })
     poke(context, Context {})
-    poke(data, Data { outs: bus, events_in: list, context })
+    if effect {
+        poke<u64>(in_channels, in_left)
+        poke<u64>(in_channels + 8, in_right)
+        poke(in_bus, Bus { buffers: in_channels })
+        poke(data, Data { n_in: 1, ins: in_bus, outs: bus, events_in: if has_events { list } else { 0 }, context })
+    } else {
+        poke(data, Data { outs: bus, events_in: list, context })
+    }
     Plugin { component, processor, process: slot(processor, PROCESS), controller, mem }
 }
 
@@ -497,6 +543,25 @@ pub fn Plugin.render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, mut on
         state: kTimes | if c.playing { kPlaying } else { 0 }
         samples, continuous: samples, quarters, bar: std.f64.floor(quarters / 4.0) * 4.0, tempo: c.tempo.to_f64() / 100.0
     })
+    poke<i32>(p.mem + DATA + 8, frames.to_i32())
+    if Sys.call_ptr(p.process, p.processor, p.mem + DATA) != OK { return }
+    let l = std.ffi.MutPtr.from_raw<f32>(p.mem + LEFT)
+    let r = std.ffi.MutPtr.from_raw<f32>(p.mem + RIGHT)
+    for i in 0..frames {
+        one[i * 2] = l.read_at(i)
+        one[i * 2 + 1] = r.read_at(i)
+    }
+}
+
+/// Runs one cycle of an effect over `one`: interleaved stereo in and out. Nothing is allocated.
+@budget(max_heap_allocs: 0)
+pub fn Plugin.process(p: Plugin, mut one: [f32], frames: u64) needs { Sys, std.Unsafe } {
+    let il = std.ffi.MutPtr.from_raw<f32>(p.mem + IN_LEFT)
+    let ir = std.ffi.MutPtr.from_raw<f32>(p.mem + IN_RIGHT)
+    for i in 0..frames {
+        il.write_at(i, one[i * 2])
+        ir.write_at(i, one[i * 2 + 1])
+    }
     poke<i32>(p.mem + DATA + 8, frames.to_i32())
     if Sys.call_ptr(p.process, p.processor, p.mem + DATA) != OK { return }
     let l = std.ffi.MutPtr.from_raw<f32>(p.mem + LEFT)
