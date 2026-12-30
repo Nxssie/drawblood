@@ -149,6 +149,7 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
     }
     r.stay_alive()
     r.was = r.globals()
+    r.was_curves = r.curves.clone()
     r.strokes += 1
     r.dirty = true
     let other = Step { notes: std.mem.take(mut r.stroke), globals: now, looks, mixes, curves }

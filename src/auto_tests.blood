@@ -19,7 +19,11 @@ test "curves read what is between their points, and keep their ends" {
     assert c.at(100) is .None
     c.points.push(daw.curve.Point { tick: 960, value: 200 })
     c.points.push(daw.curve.Point { tick: 1920, value: 1000 })
-    assert c.at(0) == .Some(0.2) && c.at(960) == .Some(0.2) && c.at(1440) == .Some(0.6) && c.at(99_999) == .Some(1.0)
+    assert c.at(0) is .None && c.at(959) is .None && c.at(960) == .Some(0.2) && c.at(1440) == .Some(0.6) && c.at(99_999) == .Some(1.0)
+    // One point: nothing before it, that value from it on.
+    let one = daw.curve.Curve.new(0)
+    one.points.push(daw.curve.Point { tick: 480, value: 750 })
+    assert one.at(0) is .None && one.at(479) is .None && one.at(480) == .Some(0.75) && one.at(90_000) == .Some(0.75)
 }
 
 test "the band adds points where it is clicked, snaps them, and every change is one step of undo" {
@@ -97,7 +101,9 @@ test "curves are saved in the song, with the version that understands them" {
     assert text.contains("vein 5") && text.contains("curve 6 0 1000 3840 400") && text.contains("curve 96 960 250")
     let back = daw.vein.read(text)?
     assert back.curves.len() == 2
-    assert back.curve_at(6, 1920) == 700 && back.curve_at(96, 0) == 250
+    assert back.curve_at(6, 1920) == 700 && back.curve_at(96, 0) == 700 && back.curve_at(96, 960) == 250
+    back.finish()
+    assert back.undo.is_empty()
     assert daw.vein.write(back) == text
     // Nothing new, version 3.
     let plain = Roll { w: 1280.0, h: 800.0 }
@@ -142,4 +148,123 @@ test "the band is clicked, dragged and erased through the window's messages" {
     r.outbox = []
     tell(mut r, .Redo)
     assert r.curves.is_empty() && r.outbox.any({ c => c == .ClearCurve { target: 0 } }) && r.outbox.any({ c => c is .Level { track: 0, .. } })
+}
+
+test "a new curve goes next to the others, and tick zero, Alt and moving across points work" {
+    let r = board()
+    r.show_auto(96)
+    r.auto_down(x_at(r, 960.0), y_at(r, 0.5), ui.Mods {}, false)
+    r.hold = .None
+    r.finish()
+    r.show_auto(0)
+    r.auto_down(x_at(r, 960.0), y_at(r, 0.25), ui.Mods {}, false)
+    r.hold = .None
+    r.finish()
+    assert r.curves.len() == 2 && r.curves[0].target == 96 && r.curves[1].target == 0
+    assert r.curves[0].points.len() == 1 && r.curves[0].points[0].value == 500
+    assert r.curves[1].points.len() == 1 && r.curves[1].points[0].value == 250
+    // Tick zero is a point like any other.
+    r.auto_down(x_at(r, 0.0), y_at(r, 1.0), ui.Mods {}, false)
+    r.hold = .None
+    r.finish()
+    let pts = r.curves[1].points
+    assert pts.len() == 2 && pts[0].tick == 0 && pts[0].value == 1000 && pts[1].tick == 960 && pts[1].value == 250
+    // Clicking near a point takes it; dragging it moves it, and Alt ignores the grid.
+    r.auto_down(x_at(r, 955.0), y_at(r, 0.5), ui.Mods {}, false)
+    let .Some(h) = r.hold else { assert false; return }
+    r.auto_move(h, x_at(r, 1000.5), y_at(r, 0.75), ui.Mods { opt: true })
+    r.hold = .None
+    r.finish()
+    let q = r.curves[1].points
+    assert q.len() == 2 && q[1].tick == 1000 && (q[1].value.to_i64() - 750).abs() <= 2
+    // A click far from any point adds one, snapped to the grid.
+    r.auto_down(x_at(r, 3840.0), y_at(r, 0.5), ui.Mods {}, false)
+    r.hold = .None
+    r.finish()
+    assert r.curves[1].points.len() == 3 && r.curves[1].points[1].tick == 1000 && r.curves[1].points[2].tick == 3840
+    // Dragging a point onto another takes the other's place and leaves one fewer.
+    assert r.curve_move(0, 1000, 3840, 400)
+    let left = r.curves[1].points
+    assert left.len() == 2 && left[0].tick == 0 && left[1].tick == 3840 && left[1].value == 400
+    // Dragged past another without landing on it, the points stay in order.
+    assert r.curve_put(0, 1920, 300) && r.curve_move(0, 0, 5000, 200)
+    let sorted = r.curves[1].points
+    assert sorted.len() == 3 && sorted[0].tick == 1920 && sorted[1].tick == 3840 && sorted[2].tick == 5000
+    assert sorted[0].value == 300 && sorted[1].value == 400 && sorted[2].value == 200
+    // Values off the band are clamped.
+    assert r.auto_value(y_at(r, 1.5)) == 1000 && r.auto_value(y_at(r, -0.5)) == 0
+}
+
+test "a curve holds at most its points, and put_curve keeps the cap" {
+    let r = board()
+    for i in 0..daw.curve.MAX_POINTS {
+        assert r.curve_put(0, (i * 240).to_u32(), 500)
+    }
+    assert r.curves[0].points.len() == daw.curve.MAX_POINTS
+    assert !r.curve_put(0, 999_999, 100)
+    assert r.curves[0].points.len() == daw.curve.MAX_POINTS
+    r.put_curve(1, r.curves[0].points.clone())
+    assert r.curves[1].points.len() == daw.curve.MAX_POINTS
+}
+
+test "erasing the last point restores the knob, and undo only brings back the curves it changed" {
+    let r = board()
+    r.tracks[0].pan = 1200
+    r.show_auto(1)
+    r.auto_down(x_at(r, 960.0), y_at(r, 0.5), ui.Mods {}, false)
+    r.hold = .None
+    r.finish()
+    r.outbox = []
+    r.auto_down(x_at(r, 960.0), y_at(r, 0.5), ui.Mods {}, true)
+    assert r.curves.is_empty()
+    assert r.outbox.any({ c => c == .ClearCurve { target: 1 } }) && r.outbox.any({ c => c == .Pan { track: 0, pan: 1200 } })
+    // Two curves, then undo of the last and an unrelated edit after.
+    r.outbox = []
+    r.show_auto(0)
+    r.auto_down(x_at(r, 960.0), y_at(r, 0.5), ui.Mods {}, false)
+    r.hold = .None
+    r.finish()
+    r.show_auto(96)
+    r.auto_down(x_at(r, 960.0), y_at(r, 0.5), ui.Mods {}, false)
+    r.hold = .None
+    r.finish()
+    assert r.curves.len() == 2
+    r.outbox = []
+    r.step_back(false)
+    assert r.curves.len() == 1 && r.curves[0].target == 0
+    assert r.outbox.any({ c => c == .ClearCurve { target: 96 } }) && r.outbox.any({ c => c == .Master { level: 700 } })
+    // Undo of a tempo change sends nothing of the curves, and redo does not bring one back.
+    r.outbox = []
+    r.set_tempo(9000)
+    r.finish()
+    r.step_back(false)
+    assert r.curves.len() == 1 && r.curves[0].target == 0 && r.tempo == 12000
+    assert !r.outbox.any({ c => c == .ClearCurve { target: 0 } || c == .ClearCurve { target: 96 } })
+    r.step_back(true)
+    assert r.curves.len() == 1 && r.curves[0].target == 0 && r.tempo == 9000
+}
+
+test "the list and the names cover every target kind" {
+    let r = board()
+    let all = r.auto_choices()
+    // The two tracks' six controls, the current track's instrument, master and the effects.
+    let params = daw.inst.params(.Synth).len()
+    assert all.len() == 6 + params + 7
+    assert all.any({ c => c.1 == 103 }) && all.any({ c => c.0 == "Bass · Cutoff" }) && all.any({ c => c.1 == 102 })
+    assert r.auto_name(1) == "Bass · Pan" && r.auto_name(96) == "Master" && r.auto_name(97) == "Reverb · Size" && r.auto_name(102) == "Delay · Level"
+    assert r.auto_name(103) == "Bass · Shape 1" && r.auto_name(103 + 8) == "Bass · Cutoff"
+    assert aim_target(Aim.Param { track: 1, index: 8 }) == 103 + 24 + 8
+    assert aim_target(Aim.Level { track: 2 }) == 12 && aim_target(Aim.Pan { track: 1 }) == 7
+    assert aim_target(Aim.Reverb { track: 0 }) == 2 && aim_target(Aim.Delay { track: 2 }) == 15
+    assert aim_target(Aim.Drive { track: 1 }) == 10 && aim_target(Aim.Duck { track: 3 }) == 23
+    assert aim_target(Aim.Master) == 96 && aim_target(Aim.Effect { index: 4 }) == 101
+    // Every kind of static value.
+    r.tracks[0].level = 111; r.tracks[0].pan = 1200; r.tracks[0].reverb = 222; r.tracks[0].delay = 333; r.tracks[0].drive = 444; r.tracks[0].duck = 555
+    assert r.auto_static(0) == 111 && r.auto_static(1) == 600 && r.auto_static(2) == 222 && r.auto_static(3) == 333 && r.auto_static(4) == 444 && r.auto_static(5) == 555
+    assert r.auto_static(6) == 1000 && r.auto_static(7) == 500 && r.auto_static(90) == 0
+    assert r.auto_static(96) == r.master && r.auto_static(99) == r.effects[2] && r.auto_static(100) == r.effects[3] * 1000 / daw.mix.most(3)
+    assert r.auto_static(103) == r.param(0, 0) && r.auto_static(103 + 23) == r.param(0, 23) && r.auto_static(103 + 24 * 3) == 0
+    // A curve far past the tracks does not bring the view anywhere.
+    r.show_auto(103 + 24 * 9)
+    assert r.cur == 0
 }

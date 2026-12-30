@@ -22,12 +22,12 @@ pub struct Curve {
 
 pub fn Curve.new(target: u32) -> Curve { Curve { target, points: [] } }
 
-/// What it is at `tick`, if it has any point yet. Linear between two; before the first and after
-/// the last, the nearest.
+/// What it is at `tick`, if the curve has started by then. Linear between two; after the last,
+/// the last. Before the first, nothing: the control stays where the user put it.
 pub fn Curve.at(c: Curve, tick: u64) -> Option<f32> {
     let n = c.points.len()
     if n == 0 { return .None }
-    if tick <= c.points[0].tick.to_u64() { return .Some(c.points[0].value.to_f32() / 1000.0) }
+    if tick < c.points[0].tick.to_u64() { return .None }
     if tick >= c.points[n - 1].tick.to_u64() { return .Some(c.points[n - 1].value.to_f32() / 1000.0) }
     // The last point that is not past it.
     let (lo, hi) = (0u64, n - 1)
