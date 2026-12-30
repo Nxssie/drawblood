@@ -232,3 +232,76 @@ test "a synchronous proxy does not wait for a dead helper" {
         assert daw.vst3.proxy_dead(parent)
     } }
 }
+
+/// A tiny stand-in for the helper's audio thread: doubles whatever audio it is asked to process.
+pub shareable extern service RingWorker {
+    @c_symbol("daw_test_ring_worker") fn entry() -> std.ffi.CFn<fn(u64) -> u64>
+}
+
+@c_fn("daw_test_ring_worker")
+fn on_ring_worker(arg: u64) -> u64 {
+    provide { std.Unsafe } { provide { daw.vst3.Sys } {
+        let base = std.ffi.MutPtr.from_raw<u64>(arg).read()
+        let one: Vec<f32> = Vec.filled(daw.vst3.BLOCK * 2, 0.0)
+        let notes: Vec<daw.vst3.Note> = Vec.filled(daw.vst3.MAX_EVENTS, daw.vst3.Note { at: 0, on: false, pitch: 0, vel: 0.0 })
+        let next: u64 = 0
+        loop {
+            if std.ffi.MutPtr.from_raw<u64>(arg + 8).read() != 0 { break }
+            if next < daw.vst3.request_count(base) {
+                let rq = daw.vst3.wire_read(base, next, mut one, mut notes)
+                for i in 0..rq.frames * 2 { one[i] = one[i] * 2.0 }
+                daw.vst3.wire_write(base, next, one, rq.frames)
+                let c = std.ffi.MutPtr.from_raw<u64>(arg + 24).read()
+                std.ffi.MutPtr.from_raw<u64>(arg + 24).write(c + 1)
+                next += 1
+            } else {
+                let ts = daw.vst3.Sys.calloc(1, 16)
+                if ts != 0 {
+                    std.ffi.MutPtr.from_raw<u64>(ts).write(0)
+                    std.ffi.MutPtr.from_raw<u64>(ts + 8).write(50_000)
+                    let _ = daw.vst3.Sys.nanosleep(ts, 0)
+                    daw.vst3.Sys.free(ts)
+                }
+            }
+        }
+    } }
+    0
+}
+
+test "a cycle with more blocks than the latency waits for its own answers" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.helper.Threading, daw.helper.RingWorker } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let (parent, _child) = open_ring(t.path())?
+        defer unmap(parent)
+        let job = daw.vst3.Sys.calloc(1, 32)
+        assert job != 0
+        defer daw.vst3.Sys.free(job)
+        std.ffi.MutPtr.from_raw<u64>(job).write(parent)
+        std.ffi.MutPtr.from_raw<u64>(job + 8).write(0)
+        std.ffi.MutPtr.from_raw<u64>(job + 24).write(0)
+        assert daw.helper.Threading.create(job + 16, 0, daw.helper.RingWorker.entry(), job) == 0
+        let tid = std.ffi.MutPtr.from_raw<u64>(job + 16).read()
+        let proxy = daw.vst3.Plugin.proxy(parent, daw.vst3.PROXY_LATENCY, false)
+        let one: Vec<f32> = Vec.filled(1024 * 2, 0.0)
+        // 256 frames hold four blocks: the first two are the latency, the other two must wait
+        // for the answer to blocks asked in this very cycle.
+        for round in 0..6 {
+            for i in 0..256 * 2 { one[i] = 1.0 }
+            proxy.process(mut one, 256)
+            let from: u64 = if round == 0 { 256 } else { 0 }
+            for i in 0..from { assert one[i] == 0.0 }
+            for i in from..256 * 2 { assert one[i] == 2.0 }
+        }
+        // And the same with 1024 frames, sixteen blocks in one cycle.
+        for _ in 0..4 {
+            for i in 0..1024 * 2 { one[i] = 1.0 }
+            proxy.process(mut one, 1024)
+            for i in 0..1024 * 2 { assert one[i] == 2.0 }
+        }
+        assert daw.vst3.proxy_misses(parent) == 0
+        assert std.ffi.MutPtr.from_raw<u64>(job + 24).read() >= 6 * 4 + 4 * 16 - 4
+        std.ffi.MutPtr.from_raw<u64>(job + 8).write(1)
+        assert daw.helper.Threading.join(tid, 0) == 0
+    } }
+}

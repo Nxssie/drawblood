@@ -347,7 +347,7 @@ const MEM: u64 = 197632
 // one. Fixed 64-frame blocks travel through a lock-free ring; the parent is always `LATENCY_BLOCKS`
 // blocks ahead, which is the fixed latency added to the plugin's own.
 pub const BLOCK: u64 = 64
-pub const SLOTS: u64 = 16
+pub const SLOTS: u64 = 32
 pub const LATENCY_BLOCKS: u64 = 2
 pub const PROXY_LATENCY: u64 = BLOCK * LATENCY_BLOCKS
 /// Header words, from the base of the mapping.
@@ -370,11 +370,11 @@ const REQ_TEMPO: u64 = 32
 const REQ_COUNT: u64 = 40
 const REQ_AUDIO: u64 = 64
 const REQ_NOTES: u64 = 576
-const RESP_BASE: u64 = 140544
+const RESP_BASE: u64 = 280832
 const RESP_SLOT: u64 = 576
 const RESP_FRAMES: u64 = 0
 const RESP_AUDIO: u64 = 16
-pub const SHM_SIZE: u64 = 151552
+pub const SHM_SIZE: u64 = 299264
 
 /// Marks a proxy in `Plugin.component`; the address of its shared memory is below it.
 const PROXY: u64 = 0x8000_0000_0000_0000
@@ -756,10 +756,30 @@ fn ask_process(base: u64, seq: u64, mut one: [f32], done: u64, len: u64) needs {
     atom_store(base + H_REQ, seq + 1)
 }
 
-/// Reads the response `wanted` into `one`, or leaves it silent and counts the miss.
-priv fn take_response(base: u64, have_want: bool, wanted: u64, sync: bool, mut one: [f32], done: u64, len: u64) needs { Sys, std.Unsafe } {
+/// How long a cycle waits in all for its answers: half its own length, and never less than
+/// 1.5 ms. A plugin that keeps up answers before this; one that does not leaves silence.
+pub fn wait_ns(frames: u64) -> u64 { std.num.max(1_500_000, frames * 1_000_000_000 / 96_000) }
+
+/// Reads the response `wanted` into `one`, or leaves it silent and counts the miss. A cycle waits
+/// up to `deadline` for an answer that is not ready yet: with more than `LATENCY_BLOCKS` blocks
+/// (a larger buffer) it cannot have been asked for before, and the helper may just be waking up.
+priv fn take_response(base: u64, have_want: bool, wanted: u64, sync: bool, mut one: [f32], done: u64, len: u64, deadline: u64) needs { Sys, std.Unsafe } {
     for i in 0..len * 2 { one[done * 2 + i] = 0.0 }
-    let ok = have_want && (if sync { wait_response(base, wanted) } else { atom_load(base + H_RESP) > wanted })
+    let ok = if !have_want {
+        false
+    } else if sync {
+        wait_response(base, wanted)
+    } else if atom_load(base + H_RESP) > wanted {
+        true
+    } else {
+        let got = true
+        loop {
+            if atom_load(base + H_RESP) > wanted { break }
+            if atom_load(base + H_DEAD) != 0 || atom_load(base + H_FAIL) != 0 { got = false; break }
+            if std.perf.now_ns() >= deadline { got = false; break }
+        }
+        got
+    }
     if !ok {
         // The first blocks have no response yet: that is the latency, not a miss.
         if have_want {
@@ -778,6 +798,7 @@ fn proxy_render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, mut one: [f
     let base = p.proxy_base()
     let sync = p.proxy_sync()
     let pos = c.pos()
+    let deadline = std.perf.now_ns() + wait_ns(frames)
     let done: u64 = 0
     while done < frames {
         let len = std.num.min(BLOCK, frames - done)
@@ -785,7 +806,7 @@ fn proxy_render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, mut one: [f
         ask_render(base, seq, notes, n, c, pos, done, len)
         let have = seq >= LATENCY_BLOCKS
         let wanted = if have { seq - LATENCY_BLOCKS } else { 0 }
-        take_response(base, have, wanted, sync, mut one, done, len)
+        take_response(base, have, wanted, sync, mut one, done, len, deadline)
         done += len
     }
 }
@@ -793,6 +814,7 @@ fn proxy_render(p: Plugin, notes: [Note], n: u64, c: daw.song.Clock, mut one: [f
 fn proxy_process(p: Plugin, mut one: [f32], frames: u64) needs { Sys, std.Unsafe } {
     let base = p.proxy_base()
     let sync = p.proxy_sync()
+    let deadline = std.perf.now_ns() + wait_ns(frames)
     let done: u64 = 0
     while done < frames {
         let len = std.num.min(BLOCK, frames - done)
@@ -800,7 +822,7 @@ fn proxy_process(p: Plugin, mut one: [f32], frames: u64) needs { Sys, std.Unsafe
         ask_process(base, seq, mut one, done, len)
         let have = seq >= LATENCY_BLOCKS
         let wanted = if have { seq - LATENCY_BLOCKS } else { 0 }
-        take_response(base, have, wanted, sync, mut one, done, len)
+        take_response(base, have, wanted, sync, mut one, done, len, deadline)
         done += len
     }
 }

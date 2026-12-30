@@ -124,6 +124,17 @@ fn flush_denormals(env: u64) needs { Sys, std.Unsafe } {
 /// Makes this thread a realtime one, if the system lets it.
 pub fn hurry() -> bool needs { Sys, std.Unsafe } { hurry_up(Sys.me()) }
 
+/// Prepares a thread of its own to render audio: tiny numbers become zero and it asks for a
+/// realtime priority, as the audio threads here do.
+pub fn ready() -> bool needs { Sys, std.Unsafe } {
+    let env = Sys.calloc(1, 64)
+    if env != 0 {
+        flush_denormals(env)
+        Sys.free(env)
+    }
+    hurry()
+}
+
 /// A `sched_param` is one number.
 priv fn hurry_up(thread: u64) -> bool needs { Sys, std.Unsafe } {
     let param = Sys.calloc(1, 8)

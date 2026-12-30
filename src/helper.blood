@@ -274,6 +274,8 @@ fn Helper.mark_dead(mut h: Helper, why: str) needs { daw.vst3.Sys } {
 pub fn Helper.pump(mut h: Helper) needs { daw.vst3.Sys } {
     if h.dead {
         if h.base != 0 { daw.vst3.set_dead(h.base) }
+        // A child seen only through EOF may still be on its way out: reap it here.
+        let _ = try { h.peer.io.try_wait()?; true } catch { std.sys.IoError { .. } => false }
         return
     }
     let limit: u64 = 4
@@ -331,7 +333,7 @@ struct AudioJob { base: u64, p: daw.vst3.Plugin }
 @repr(C) @derive(Copy)
 struct ThreadJob { base: u64, component: u64, processor: u64, process: u64, controller: u64, mem: u64, tid: u64, pad: u64 }
 
-pub fn start_audio(base: u64, p: daw.vst3.Plugin, mut tid_out: [u64]) -> bool needs { Threading, daw.vst3.Sys, std.Unsafe } {
+pub fn start_audio(base: u64, p: daw.vst3.Plugin, mut tid_out: [u64]) -> bool needs { Threading, daw.vst3.Sys, daw.crew.Sys, std.Unsafe } {
     let job = daw.vst3.Sys.calloc(1, 64)
     if job == 0 { return false }
     std.ffi.MutPtr.from_raw<u64>(job).write(base)
@@ -357,7 +359,8 @@ pub fn finish_audio(tid: u64, job: u64) needs { Threading, daw.vst3.Sys } {
 @c_fn("daw_audio_thread")
 fn on_audio_thread(arg: u64) -> u64 {
     provide { std.Unsafe } {
-        provide { daw.vst3.Sys } {
+        provide { daw.vst3.Sys, daw.crew.Sys } {
+            let _ = daw.crew.ready()
             let base = std.ffi.MutPtr.from_raw<u64>(arg).read()
             let p = daw.vst3.Plugin {
                 component: std.ffi.MutPtr.from_raw<u64>(arg + 8).read()
@@ -385,13 +388,15 @@ fn audio_run(a: AudioJob) needs { daw.vst3.Sys, std.Unsafe } {
     let notes: Vec<daw.vst3.Note> = Vec.filled(daw.vst3.MAX_EVENTS, daw.vst3.Note { at: 0, on: false, pitch: 0, vel: 0.0 })
     let ts = daw.vst3.Sys.calloc(1, 16)
     let next: u64 = 0
-    let idle_ns: u64 = 50_000
+    let idle_ns: u64 = 25_000
+    let quiet: u64 = 0
     loop {
         if daw.vst3.stopped(a.base) { break }
         let (after, did) = daw.vst3.slave_step(a.base, a.p, next, mut one, mut notes)
         if did {
             next = after
-            if idle_ns != 50_000 { idle_ns = 50_000 }
+            idle_ns = 25_000
+            quiet = 0
             continue
         }
         let spin_until = std.perf.now_ns() + 20_000
@@ -403,7 +408,11 @@ fn audio_run(a: AudioJob) needs { daw.vst3.Sys, std.Unsafe } {
         if daw.vst3.stopped(a.base) { break }
         if ready { continue }
         sleep_ns(ts, idle_ns)
-        if idle_ns < 1_000_000 { idle_ns = std.num.min(idle_ns * 2, 1_000_000) }
+        quiet += 1
+        // While sound is moving it wakes every 200 us at most, so a block never waits long;
+        // after 5 ms without anything to do it backs off to 1 ms.
+        if quiet > 25 { idle_ns = std.num.min(idle_ns * 2, 1_000_000) }
+        else if idle_ns < 200_000 { idle_ns = std.num.min(idle_ns * 2, 200_000) }
     }
     if ts != 0 { daw.vst3.Sys.free(ts) }
 }
@@ -424,7 +433,7 @@ fn take_line(mut buf: std.bytes.Bytes) -> Option<str> {
 }
 
 /// The helper process: `drawblood plugin-host SHM_PATH`.
-pub fn host(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, Threading, daw.vst3.Sys, daw.editor.X, std.Unsafe } {
+pub fn host(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, Threading, daw.vst3.Sys, daw.editor.X, daw.crew.Sys, std.Unsafe } {
     let file = try { std.sys.Fs.open(path, .ReadWrite)? } catch { std.sys.IoError { .. } => return 1 }
     let raw = file.borrow().raw_fd()
     let base = daw.vst3.shm_map(raw)
