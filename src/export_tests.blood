@@ -151,3 +151,79 @@ test "an audio track is exported as its file is, and twice is the same" {
         }
     } }
 }
+
+test "stem names are safe and do not repeat" {
+    assert stem_name(" A/B ", 0) == "A_B"
+    assert stem_name("   ", 2) == "Track 3"
+    assert stem_prefix("/s/song.wav") == "/s/song" && stem_prefix("/s/song.WAV") == "/s/song" && stem_prefix("/s/song") == "/s/song"
+    let used: Vec<str> = []
+    let a = stem_label(mut used, "Kick", 0)
+    let b = stem_label(mut used, " Kick ", 1)
+    let c = stem_label(mut used, "Kick", 2)
+    assert a == "Kick" && b == "Kick 2" && c == "Kick 3"
+}
+
+/// Three tracks: two audible and one muted, all with notes.
+priv fn band() -> daw.roll.Roll {
+    let r = daw.roll.Roll {}
+    r.tracks[0].name = "Bass/Lead"
+    r.tracks[0].notes.push(daw.song.Note { start: 0, len: 480, pitch: 48, vel: 100 })
+    r.add_track()
+    r.tracks[1].name = "Pad"
+    r.tracks[1].level = 500
+    r.tracks[1].notes.push(daw.song.Note { start: 480, len: 960, pitch: 60, vel: 100 })
+    r.add_track()
+    r.tracks[2].name = "Muted"
+    r.tracks[2].mute = true
+    r.tracks[2].notes.push(daw.song.Note { start: 0, len: 1920, pitch: 72, vel: 100 })
+    r
+}
+
+priv fn peaks(wav: Vec<u8>) -> u64 {
+    let loudest: u64 = 0
+    let n = frames_in(wav)
+    for i in 0..n * 2 { loudest = std.num.max(loudest, std.num.min(wav[HEADER + i * 3 + 2].to_u64(), 255 - wav[HEADER + i * 3 + 2].to_u64())) }
+    loudest
+}
+
+test "a stem is each audible track, and a single track is the whole export" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.crew.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let asks = std.sync.Channel.unbounded<daw.host.Ask>()
+        defer std.sync.Channel.release(move asks)
+        let loans = std.sync.Channel.unbounded<daw.host.Loan>()
+        defer std.sync.Channel.release(move loans)
+        let r = band()
+        let missing = ""
+        let got = stems(r, "${t.path()}/mix.wav", asks, loans, 2, mut missing) { _ => true }?
+        assert !got.stopped && missing.is_empty()
+        assert got.paths.len() == 2
+        assert got.paths[0] == "${t.path()}/mix - Bass_Lead.wav" && got.paths[1] == "${t.path()}/mix - Pad.wav"
+        assert std.sys.Fs.list(t.path())?.len() == 2
+        let body = daw.song.frames_of(last_tick(r), r.tempo.to_u64())
+        let a = std.sys.Fs.read(got.paths[0])?
+        let b = std.sys.Fs.read(got.paths[1])?
+        assert frames_in(a) >= body && frames_in(a) <= body + TAIL
+        assert frames_in(b) >= body && frames_in(b) <= body + TAIL
+        assert peaks(a) > 3 && peaks(b) > 3 && peaks(a) != peaks(b)
+        // Twice is the same.
+        let again = stems(r, "${t.path()}/mix.wav", asks, loans, 2, mut missing) { _ => true }?
+        assert again.paths == got.paths && std.sys.Fs.read(got.paths[0])? == a && std.sys.Fs.read(got.paths[1])? == b
+        // One track alone gives the same file as the whole export.
+        let one = daw.roll.Roll {}
+        one.tracks[0].name = "Solo"
+        one.tracks[0].notes.push(daw.song.Note { start: 0, len: 960, pitch: 60, vel: 100 })
+        let _ = render(one, "${t.path()}/whole.wav", true, asks, loans, 2, mut missing) { _ => true }?
+        let only = stems(one, "${t.path()}/only.wav", asks, loans, 2, mut missing) { _ => true }?
+        assert only.paths == ["${t.path()}/only - Solo.wav"]
+        assert std.sys.Fs.read("${t.path()}/whole.wav")? == std.sys.Fs.read(only.paths[0])?
+        // A song with nothing audible says so, and a missing folder is an error.
+        let quiet = daw.roll.Roll {}
+        quiet.tracks[0].mute = true
+        let why = try { let _ = stems(quiet, "${t.path()}/q.wav", asks, loans, 2, mut missing) { _ => true }?; "" } catch { Error { why } => why }
+        assert why == "there are no audible tracks"
+        let gone = try { let _ = stems(band(), "${t.path()}/nope/x.wav", asks, loans, 2, mut missing) { _ => true }?; "" } catch { Error { why } => why }
+        assert gone == "could not write ${t.path()}/nope/x - Bass_Lead.wav"
+    } }
+}

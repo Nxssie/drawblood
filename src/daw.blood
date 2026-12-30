@@ -16,6 +16,8 @@ const HELP: str = """
     drawblood export SONG.vein OUT.wav  writes the song to a WAV file, without a window
     drawblood export SONG.vein OUT.wav --loop
                                         only what is inside its loop
+    drawblood stems SONG.vein [OUT]     one WAV file for each audible track, beside SONG or
+                                        named after OUT: OUT - Track 1.wav and so on
     drawblood mcp                       lets an AI work on the song that is open, over stdio
 
     drawblood audio SOUND.wav           starts a song whose first track plays that WAV file
@@ -114,6 +116,45 @@ priv fn export(song: str, to: str, whole: bool, hands: u64) -> u8 needs { daw.cr
     if why.is_empty() { 0 } else { 1 }
 }
 
+/// Writes one WAV file for each audible track of a song, from the command line.
+priv fn stems(song: str, base: str, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.Unsafe, std.tasks.Tasks, daw.vst3.Sys, daw.editor.X } fails { std.sys.IoError } {
+    let found = daw.files.look(song, "")
+    let .Some(r) = found.song else {
+        std.sys.Stdio.eprintln(if found.absent { "there is no file $song" } else { "$song: ${found.why}" })
+        return 1
+    }
+    let out = if !base.is_empty() { base.clone() } else {
+        let low = std.text.ascii_lower_str(song)
+        if std.text.ends_with(low, ".vein") { song[0..song.len() - 5].clone() } else { song.clone() }
+    }
+    let w = daw.files.Wires.new()
+    defer daw.files.Wires.release(move w)
+    let start = std.perf.now_ns()
+    let missing = ""
+    let (why, paths) = scope {
+        let asks: view std.sync.Channel<daw.host.Ask> = w.asks
+        let told: view std.sync.Channel<daw.host.Told> = w.told
+        let loans: view std.sync.Channel<daw.host.Loan> = w.loans
+        let plugins = fork { daw.host.run(asks, told, loans) }
+        let empty: Vec<str> = []
+        let (why, paths) = try {
+            let got = daw.export.stems(r, out.clone(), w.asks, w.loans, hands, mut missing) { _ => true }?
+            ("", got.paths)
+        } catch { daw.export.Error { why } => (why, empty) }
+        let _ = w.asks.send(.Quit)
+        plugins.join_ok()
+        (why, paths)
+    }
+    if !paths.is_empty() {
+        let ms = std.num.max((std.perf.now_ns() - start) / 1_000_000, 1)
+        for p in paths { std.sys.Stdio.write_out("$p\n")? }
+        std.sys.Stdio.eprintln("wrote ${paths.len()} stem files in ${ms / 1000}.${ms % 1000 / 100} s")
+    }
+    if !missing.is_empty() { std.sys.Stdio.eprintln("could not load $missing; that track is silent or plays on our synth") }
+    if !why.is_empty() { std.sys.Stdio.eprintln("could not export stems: $why") }
+    if why.is_empty() { 0 } else { 1 }
+}
+
 /// Puts the first track on the plugin at `vst`. Returns what is wrong, if anything.
 priv fn plug(mut r: daw.roll.Roll, vst: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(daw.vst3.library(vst))? { return "there is no plugin in $vst" }
@@ -204,8 +245,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     if what == "export" && (args.len() == 3 || args.len() == 4 && args[3] == "--loop") {
         return provide { std.Unsafe } { provide { std.tasks.PoolTasks, daw.crew.Sys, daw.vst3.Sys, daw.editor.X } { export(args[1], args[2], args.len() == 3, hands) } }
     }
+    if what == "stems" && (args.len() == 2 || args.len() == 3) {
+        return provide { std.Unsafe } { provide { std.tasks.PoolTasks, daw.crew.Sys, daw.vst3.Sys, daw.editor.X } { stems(args[1], if args.len() == 3 { args[2].clone() } else { "" }, hands)? } }
+    }
     // The name of a command without what it needs is not a song: that would be `vst.vein`.
-    if what == "export" || what == "vst" || what == "drive" && args.len() == 1 || what == "bench" && args.len() < 3 || std.text.starts_with(what, "-") {
+    if what == "export" || what == "stems" || what == "vst" || what == "drive" && args.len() == 1 || what == "bench" && args.len() < 3 || std.text.starts_with(what, "-") {
         std.sys.Stdio.eprintln(HELP)
         return 2
     }

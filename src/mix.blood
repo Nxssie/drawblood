@@ -25,7 +25,11 @@ pub struct Strip {
 
 /// The strip with the level its automation asks for, if any, instead of the one it has.
 @budget(max_heap_allocs: 0)
-pub fn Strip.at(s: Strip, level: f32) -> Strip { Strip { level: if s.auto >= 0.0 { s.auto } else { s.level }, ..s } }
+pub fn Strip.at(s: Strip, level: f32) -> Strip {
+    // A fader at zero (muted, out of a solo or of "only this track") silences it, curve or not.
+    let l = if s.level <= 0.0 { 0.0 } else if s.auto >= 0.0 { s.auto } else { s.level }
+    Strip { level: l, ..s }
+}
 
 /// The controls of the reverb and the delay, from 0 to 1000. `delay_time` counts in `times()`.
 @derive(Copy, Eq, Show)

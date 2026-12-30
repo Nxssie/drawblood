@@ -188,3 +188,22 @@ test "every command crosses the three-word queue" {
     }
     assert l.pop() is .None && l.idle()
 }
+
+test "a fader at zero silences a track even with a level curve" {
+    provide { std.Unsafe } {
+        let s = Song.new(TEMPO, 30720)
+        s.apply(.Set { track: 0, slot: 0, note: Note { start: 0, len: 30000, pitch: 57 } })
+        put(mut s, 0, [(0, 1000)])
+        s.apply(.Play)
+        let loud = run(mut s, 30)
+        assert loud[25] > 0.01
+        // Muted: Level 0 from the window.
+        s.apply(.Level { track: 0, level: 0 })
+        let quiet = run(mut s, 30)
+        assert quiet[25] < 0.001
+        // Back, the curve is heard again.
+        s.apply(.Level { track: 0, level: 800 })
+        let back = run(mut s, 30)
+        assert back[25] > loud[25] * 0.2
+    }
+}
