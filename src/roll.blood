@@ -89,6 +89,14 @@ pub struct Track {
     /// The state the effect gave last, as `heard` is for the instrument.
     fx_heard: str = ""
     fx_on: bool = true
+    /// The second insert effect, after the first. An empty path is none.
+    fx2_path: str = ""
+    fx2_state: str = ""
+    fx2_heard: str = ""
+    fx2_on: bool = true
+    /// How many frames late each effect says its sound comes out.
+    fx_latency: u32 = 0
+    fx2_latency: u32 = 0
     /// Plugins it played on before, in case the user goes back to one.
     past: Vec<daw.vein.Sound> = []
     /// The name of the last preset chosen for it.
@@ -297,6 +305,8 @@ pub struct Roll {
     fx_swaps: Vec<FxSwap> = []
     /// The track whose effect should open its window, if any.
     fx_editor: Option<u64> = .None
+    /// The same for its second effect.
+    fx2_editor: Option<u64> = .None
     /// What is being heard before it is put on a track: `src/preview.blood`.
     preview: Preview = Preview {}
     /// A pattern on repeat for trying out a sound: `src/jam.blood`.
@@ -380,7 +390,8 @@ pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
 /// How track `i` is mixed.
 pub fn Roll.strip_of(r: Roll, i: u64) -> Vec<daw.song.Cmd> {
     let track = i.to_u8()
-    [daw.song.Cmd.Level { track, level: r.level_of(i) }, .Pan { track, pan: r.tracks[i].pan }, .Reverb { track, send: r.tracks[i].reverb }, .Delay { track, send: r.tracks[i].delay }, .Drive { track, value: r.tracks[i].drive }, .Comp { track, value: r.tracks[i].comp }, .Duck { track, value: r.tracks[i].duck }, .FxOn { track, on: r.tracks[i].fx_on }]
+    let t: view Track = r.tracks[i]
+    [daw.song.Cmd.Level { track, level: r.level_of(i) }, .Pan { track, pan: t.pan }, .Reverb { track, send: t.reverb }, .Delay { track, send: t.delay }, .Drive { track, value: t.drive }, .Comp { track, value: t.comp }, .Duck { track, value: t.duck }, .FxOn { track, slot: 0, on: t.fx_on }, .FxOn { track, slot: 1, on: t.fx2_on }, .FxLatency { track, slot: 0, frames: t.fx_latency }, .FxLatency { track, slot: 1, frames: t.fx2_latency }]
 }
 
 /// The controls of its instrument, which the plugins do not have here.
@@ -526,9 +537,9 @@ pub enum Msg {
     /// Goes to its search.
     Find
     /// Opens the effect's window, or its menu when it has none.
-    FxCell { track: u64 }
-    /// Turns the track's effect on or off.
-    FxToggle { track: u64 }
+    FxCell { track: u64, slot: u8 }
+    /// Turns the track's effect in `slot` on or off.
+    FxToggle { track: u64, slot: u8 }
 }
 
 /// Turns a mouse event over the window into a message.
@@ -757,7 +768,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let p = r.place(.Bar)
             r.open_menu(.Buffer, p.x + 6.0, p.bottom())
         }
-        .FxCell { track } => r.fx_cell(track)
-        .FxToggle { track } => r.set_fx_on(track, !r.tracks[track].fx_on)
+        .FxCell { track, slot } => r.fx_cell_slot(track, slot)
+        .FxToggle { track, slot } => r.set_fx_on_at(track, slot, !r.tracks[track].fx_on_at(slot))
     }
 }

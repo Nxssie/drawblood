@@ -12,10 +12,10 @@ pub enum Ask {
     Drop { id: u64 }
     /// With `base`, only to know from now on what counts as a change.
     State { id: u64, track: u64, base: bool }
-    /// Loads what `track` runs its sound through, or nothing for an empty path.
-    LoadFx { track: u64, ticket: u64, path: str, state: str, show: bool }
-    /// Asks for the state of the track's effect.
-    StateFx { id: u64, track: u64 }
+    /// Loads what `track`, slot `slot`, runs its sound through, or nothing for an empty path.
+    LoadFx { track: u64, slot: u8, ticket: u64, path: str, state: str, show: bool }
+    /// Asks for the state of the track's effect in `slot`.
+    StateFx { id: u64, track: u64, slot: u8 }
     /// Opens or closes its window.
     Toggle { id: u64 }
     /// Loads one more, for a WAV file. The answer is a `Loan`, and `Drop` gives it back.
@@ -30,16 +30,16 @@ pub enum Told {
     Loaded { track: u64, ticket: u64, path: str, plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample, heard: str, audio: bool }
     Failed { track: u64, ticket: u64, path: str, why: str }
     State { id: u64, track: u64, state: str, base: bool }
-    LoadedFx { track: u64, ticket: u64, path: str, plugin: Option<daw.vst3.Plugin>, heard: str }
-    FxFailed { track: u64, ticket: u64, path: str, why: str }
-    FxState { id: u64, track: u64, state: str }
+    LoadedFx { track: u64, slot: u8, ticket: u64, path: str, plugin: Option<daw.vst3.Plugin>, heard: str, latency: u32 }
+    FxFailed { track: u64, slot: u8, ticket: u64, path: str, why: str }
+    FxState { id: u64, track: u64, slot: u8, state: str, latency: u32 }
     /// Something changed in its window.
     Edited { id: u64 }
     NoWindow
 }
 
 /// What an export plays a track on.
-pub enum Loan { Ready { plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample }, Failed { why: str } }
+pub enum Loan { Ready { plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample, latency: u32 }, Failed { why: str } }
 
 @derive(Copy)
 struct Guest { plugin: daw.vst3.Plugin, editor: Option<daw.editor.Editor> = .None, edits: u64 = 0 }
@@ -130,14 +130,14 @@ fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>, l
             let _ = told.send(.Loaded { track, ticket, path, plugin: .Some(p), sample: daw.inst.Sample {}, heard: daw.vein.text_of(p.state()), audio: false })
             guests.push(Guest { plugin: p, editor: if show { daw.editor.Editor.open(p) } else { .None }, edits: p.edits() })
         }
-        .LoadFx { track, ticket, path, state, show } => {
+        .LoadFx { track, slot, ticket, path, state, show } => {
             if path.is_empty() {
-                let _ = told.send(.LoadedFx { track, ticket, path, plugin: .None, heard: "" })
+                let _ = told.send(.LoadedFx { track, slot, ticket, path, plugin: .None, heard: "", latency: 0 })
                 return
             }
             let p = try { daw.vst3.Plugin.load_fx(path)? } catch {
                 e => {
-                    let _ = told.send(.FxFailed { track, ticket, path, why: daw.vst3.reason(e) })
+                    let _ = told.send(.FxFailed { track, slot, ticket, path, why: daw.vst3.reason(e) })
                     return
                 }
             }
@@ -146,17 +146,19 @@ fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>, l
                 // It still plays, with its first sound.
                 if !took { let _ = told.send(.Failed { track, ticket: 0, path: path.clone(), why: "it did not take back its sound" }) }
             }
-            let _ = told.send(.LoadedFx { track, ticket, path, plugin: .Some(p), heard: daw.vein.text_of(p.state()) })
+            let _ = told.send(.LoadedFx { track, slot, ticket, path, plugin: .Some(p), heard: daw.vein.text_of(p.state()), latency: p.latency() })
             guests.push(Guest { plugin: p, editor: if show { daw.editor.Editor.open(p) } else { .None }, edits: p.edits() })
         }
-        .StateFx { id, track } => {
+        .StateFx { id, track, slot } => {
             let state = ""
+            let latency: u32 = 0
             for i in 0..guests.len() {
                 if guests[i].plugin.mem != id { continue }
                 state = daw.vein.text_of(guests[i].plugin.state())
+                latency = guests[i].plugin.latency()
                 guests[i].edits = guests[i].plugin.edits()
             }
-            let _ = told.send(.FxState { id, track, state })
+            let _ = told.send(.FxState { id, track, slot, state, latency })
         }
         .Drop { id } => {
             daw.sampler.close(id)
@@ -201,14 +203,14 @@ fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>, l
 
 fn lend(path: str, state: str, mut guests: Vec<Guest>) -> Loan needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
     if !daw.inst.is_plugin(path) {
-        if daw.inst.Kind.of(path) != .Sampler { return .Ready { plugin: .None, sample: daw.inst.Sample {} } }
-        return try { .Ready { plugin: .None, sample: daw.sampler.open(path)? } } catch { daw.sampler.Error { why } => .Failed { why } }
+        if daw.inst.Kind.of(path) != .Sampler { return .Ready { plugin: .None, sample: daw.inst.Sample {}, latency: 0 } }
+        return try { .Ready { plugin: .None, sample: daw.sampler.open(path)?, latency: 0 } } catch { daw.sampler.Error { why } => .Failed { why } }
     }
     let p = try { daw.vst3.Plugin.load(path)? } catch { e => return .Failed { why: daw.vst3.reason(e) } }
     p.offline()
     if !state.is_empty() { let _ = try { p.restore(daw.vein.bytes_of(state)?) } catch { std.Malformed { .. } => false } }
     guests.push(Guest { plugin: p, edits: p.edits() })
-    .Ready { plugin: .Some(p), sample: daw.inst.Sample {} }
+    .Ready { plugin: .Some(p), sample: daw.inst.Sample {}, latency: 0 }
 }
 
 fn lend_fx(path: str, state: str, mut guests: Vec<Guest>) -> Loan needs { daw.vst3.Sys, daw.editor.X, std.Unsafe } {
@@ -217,7 +219,7 @@ fn lend_fx(path: str, state: str, mut guests: Vec<Guest>) -> Loan needs { daw.vs
     p.offline()
     if !state.is_empty() { let _ = try { p.restore(daw.vein.bytes_of(state)?) } catch { std.Malformed { .. } => false } }
     guests.push(Guest { plugin: p, edits: p.edits() })
-    .Ready { plugin: .Some(p), sample: daw.inst.Sample {} }
+    .Ready { plugin: .Some(p), sample: daw.inst.Sample {}, latency: p.latency() }
 }
 
 /// What a track plays on, as the window sees it.
@@ -231,11 +233,14 @@ struct Seat {
     /// When to ask how it sounds with nothing changed. Not at once: Vital keeps the song's tempo
     /// in its state, and only knows it once it has played.
     base_at: u64 = 0
-    /// The track's effect, and what was asked for in its last load.
-    fx: Option<daw.vst3.Plugin> = .None
-    fx_ticket: u64 = 0
-    fx_touched: bool = false
-    fx_state_want: str = ""
+}
+
+/// One effect slot of a track: what is loaded there, and what was asked for in its last load.
+struct FxSeat {
+    plugin: Option<daw.vst3.Plugin> = .None
+    ticket: u64 = 0
+    touched: bool = false
+    state_want: str = ""
 }
 
 /// An instrument on its way to the realtime thread.
@@ -244,10 +249,12 @@ struct Move { track: u64, plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Samp
 
 /// An effect on its way to the realtime thread.
 @derive(Copy)
-struct FxMove { track: u64, plugin: Option<daw.vst3.Plugin> }
+struct FxMove { track: u64, slot: u8, plugin: Option<daw.vst3.Plugin> }
 
 pub struct Desk {
     seats: Vec<Seat> = []
+    /// Two effect seats for each track, at `track * 2 + slot`.
+    fxs: Vec<FxSeat> = []
     tickets: u64 = 0
     moves: Vec<Move> = []
     fx_moves: Vec<FxMove> = []
@@ -262,11 +269,13 @@ pub struct Desk {
 pub fn Desk.new() -> Desk {
     let d = Desk {}
     for _ in 0..daw.song.MAX_TRACKS { d.seats.push(Seat {}) }
+    for _ in 0..daw.song.MAX_TRACKS * 2 { d.fxs.push(FxSeat {}) }
     d
 }
 
 pub fn Desk.touched(k: Desk) -> bool {
-    for s in k.seats { if s.touched || s.fx_touched { return true } }
+    for s in k.seats { if s.touched { return true } }
+    for s in k.fxs { if s.touched { return true } }
     false
 }
 
@@ -276,18 +285,20 @@ priv fn Desk.load(mut k: Desk, track: u64, path: str, state: str, show: bool, as
     let _ = asks.send(.Load { track, ticket: k.tickets, path: path.clone(), state: state.clone(), show: show && !k.hidden, audio })
 }
 
-priv fn Desk.load_fx(mut k: Desk, track: u64, path: str, state: str, asks: std.sync.Channel<Ask>) {
+priv fn Desk.load_fx(mut k: Desk, track: u64, slot: u8, path: str, state: str, asks: std.sync.Channel<Ask>) {
     k.tickets += 1
-    k.seats[track].fx_ticket = k.tickets
-    k.seats[track].fx_state_want = state.clone()
-    let _ = asks.send(.LoadFx { track, ticket: k.tickets, path: path.clone(), state: state.clone(), show: false })
+    let i = track * 2 + slot.to_u64() % 2
+    k.fxs[i].ticket = k.tickets
+    k.fxs[i].state_want = state.clone()
+    let _ = asks.send(.LoadFx { track, slot, ticket: k.tickets, path: path.clone(), state: state.clone(), show: false })
 }
 
 /// Asks for every plugin of a song just opened. Only the current track's shows its window.
 pub fn Desk.start(mut k: Desk, r: daw.roll.Roll, asks: std.sync.Channel<Ask>) {
     for i in 0..r.tracks.len() {
         if !r.tracks[i].sound.path.is_empty() { k.load(i, r.tracks[i].sound.path, r.tracks[i].sound.state, i == r.cur, asks, r.tracks[i].audio) }
-        if !r.tracks[i].fx_path.is_empty() { k.load_fx(i, r.tracks[i].fx_path, r.tracks[i].fx_state, asks) }
+        if !r.tracks[i].fx_path.is_empty() { k.load_fx(i, 0, r.tracks[i].fx_path, r.tracks[i].fx_state, asks) }
+        if !r.tracks[i].fx2_path.is_empty() { k.load_fx(i, 1, r.tracks[i].fx2_path, r.tracks[i].fx2_state, asks) }
     }
 }
 
@@ -302,11 +313,15 @@ pub fn Desk.clear(mut k: Desk) {
     k.fx_moves = []
     for i in 0..k.seats.len() {
         if k.seats[i].plugin is .Some(p) { k.leaving.push(p.mem) }
-        if k.seats[i].fx is .Some(p) { k.leaving.push(p.mem) }
         if k.seats[i].sample.at != 0 { k.leaving.push(k.seats[i].sample.at) }
         // Whatever is still loading was for the song that leaves.
         k.tickets += 1
         k.seats[i] = Seat { ticket: k.tickets }
+    }
+    for i in 0..k.fxs.len() {
+        if k.fxs[i].plugin is .Some(p) { k.leaving.push(p.mem) }
+        k.tickets += 1
+        k.fxs[i] = FxSeat { ticket: k.tickets }
     }
 }
 
@@ -316,9 +331,9 @@ fn Desk.ask_state(mut k: Desk, id: u64, track: u64, asks: std.sync.Channel<Ask>)
     let _ = asks.send(.State { id, track, base: false })
 }
 
-fn Desk.ask_fx_state(mut k: Desk, id: u64, track: u64, asks: std.sync.Channel<Ask>) {
+fn Desk.ask_fx_state(mut k: Desk, id: u64, track: u64, slot: u8, asks: std.sync.Channel<Ask>) {
     k.waiting += 1
-    let _ = asks.send(.StateFx { id, track })
+    let _ = asks.send(.StateFx { id, track, slot })
 }
 
 /// Asks all of them.
@@ -328,9 +343,11 @@ pub fn Desk.ask_states(mut k: Desk, asks: std.sync.Channel<Ask>) {
             k.seats[i].touched = false
             k.ask_state(p.mem, i, asks)
         }
-        if k.seats[i].fx is .Some(p) {
-            k.seats[i].fx_touched = false
-            k.ask_fx_state(p.mem, i, asks)
+    }
+    for i in 0..k.fxs.len() {
+        if k.fxs[i].plugin is .Some(p) {
+            k.fxs[i].touched = false
+            k.ask_fx_state(p.mem, i / 2, (i % 2).to_u8(), asks)
         }
     }
 }
@@ -393,42 +410,56 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
                 if k.waiting > 0 { k.waiting -= 1 }
             }
         }
-        .LoadedFx { track, ticket, path, plugin, heard } => {
-            if ticket != k.seats[track].fx_ticket {
+        .LoadedFx { track, slot, ticket, path, plugin, heard, latency } => {
+            let idx = track * 2 + slot.to_u64() % 2
+            if ticket != k.fxs[idx].ticket {
                 if plugin is .Some(p) { k.leaving.push(p.mem) }
                 return
             }
             if std.text.starts_with(r.says, "Loading") { r.says = "" }
-            r.fx_coming.retain() { c => c.track != track }
-            let want = k.seats[track].fx_state_want.clone()
-            if path != r.tracks[track].fx_path {
-                r.tracks[track].fx_path = path.clone()
-                r.tracks[track].fx_state = if path.is_empty() { "" } else if !want.is_empty() { want } else { heard.clone() }
+            r.fx_coming.retain() { c => !(c.track == track && c.slot == slot) }
+            let want = k.fxs[idx].state_want.clone()
+            if path != r.tracks[track].fx_path_at(slot) {
+                r.tracks[track].set_fx_path(slot, path.clone())
+                let state = if path.is_empty() { "" } else if !want.is_empty() { want } else { heard.clone() }
+                r.tracks[track].set_fx_state(slot, state)
                 r.dirty = true
-            } else if r.tracks[track].fx_state.is_empty() && !heard.is_empty() {
-                r.tracks[track].fx_state = heard.clone()
+            } else if r.tracks[track].fx_state_at(slot).is_empty() && !heard.is_empty() {
+                r.tracks[track].set_fx_state(slot, heard.clone())
             }
-            r.tracks[track].fx_heard = heard
-            k.fx_moves.push(FxMove { track, plugin })
+            r.tracks[track].set_fx_heard(slot, heard)
+            if r.tracks[track].fx_lat_at(slot) != latency {
+                r.tracks[track].set_fx_lat(slot, latency)
+                r.outbox.push(.FxLatency { track: track.to_u8(), slot, frames: latency })
+            }
+            k.fx_moves.push(FxMove { track, slot, plugin })
         }
-        .FxFailed { track, ticket, path, why } => {
-            if ticket != 0 && ticket != k.seats[track].fx_ticket { return }
-            if ticket != 0 { r.fx_coming.retain() { c => c.track != track } }
+        .FxFailed { track, slot, ticket, path, why } => {
+            let idx = track * 2 + slot.to_u64() % 2
+            if ticket != 0 && ticket != k.fxs[idx].ticket { return }
+            if ticket != 0 { r.fx_coming.retain() { c => !(c.track == track && c.slot == slot) } }
             r.says = "${daw.roll.label(path)}: $why"
             std.sys.Stdio.eprintln("could not load effect $path: $why")
         }
-        .FxState { id, track, state } => {
+        .FxState { id, track, slot, state, latency } => {
+            let idx = track * 2 + slot.to_u64() % 2
             let mine = false
-            if k.seats[track].fx is .Some(p) { mine = p.mem == id }
-            if mine && !r.fx_coming.any({ c => c.track == track }) {
-                if r.tracks[track].hear_fx(state) { r.dirty = true }
+            if k.fxs[idx].plugin is .Some(p) { mine = p.mem == id }
+            if mine && !r.fx_coming.any({ c => c.track == track && c.slot == slot }) {
+                if r.tracks[track].hear_fx_at(slot, state) { r.dirty = true }
+                if r.tracks[track].fx_lat_at(slot) != latency {
+                    r.tracks[track].set_fx_lat(slot, latency)
+                    r.outbox.push(.FxLatency { track: track.to_u8(), slot, frames: latency })
+                }
             }
             if k.waiting > 0 { k.waiting -= 1 }
         }
         .Edited { id } => {
             for i in 0..k.seats.len() {
                 if k.seats[i].plugin is .Some(p) { if p.mem == id { k.seats[i].touched = true } }
-                if k.seats[i].fx is .Some(p) { if p.mem == id { k.seats[i].fx_touched = true } }
+            }
+            for i in 0..k.fxs.len() {
+                if k.fxs[i].plugin is .Some(p) { if p.mem == id { k.fxs[i].touched = true } }
             }
         }
         .NoWindow => r.says = "This plugin has no window to show"
@@ -437,7 +468,7 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
 
 /// Whether a track already has this instrument, and not only its name.
 fn Desk.holds(k: Desk, track: u64, path: str) -> bool { path.is_empty() || k.seats[track].plugin is .Some(_) || k.seats[track].sample.at != 0 }
-fn Desk.holds_fx(k: Desk, track: u64, path: str) -> bool { path.is_empty() || k.seats[track].fx is .Some(_) }
+fn Desk.holds_fx(k: Desk, track: u64, slot: u8, path: str) -> bool { path.is_empty() || k.fxs[track * 2 + slot.to_u64() % 2].plugin is .Some(_) }
 
 /// Starts loading another instrument for a track.
 fn Desk.fetch(mut k: Desk, mut r: daw.roll.Roll, s: daw.roll.Swap, asks: std.sync.Channel<Ask>) {
@@ -452,13 +483,14 @@ fn Desk.fetch(mut k: Desk, mut r: daw.roll.Roll, s: daw.roll.Swap, asks: std.syn
 /// Starts loading another effect for a track.
 fn Desk.fetch_fx(mut k: Desk, mut r: daw.roll.Roll, s: daw.roll.FxSwap, asks: std.sync.Channel<Ask>) {
     // The one that leaves says how it sounds first, in case the user comes back to it.
+    let idx = s.track * 2 + s.slot.to_u64() % 2
     if !s.reload {
-        if k.seats[s.track].fx is .Some(p) { k.ask_fx_state(p.mem, s.track, asks) }
+        if k.fxs[idx].plugin is .Some(p) { k.ask_fx_state(p.mem, s.track, s.slot, asks) }
     }
     let state = if s.reload || !s.state.is_empty() { s.state.clone() }
-        else if s.path == r.tracks[s.track].fx_path { r.tracks[s.track].fx_state.clone() } else { "" }
+        else if s.path == r.tracks[s.track].fx_path_at(s.slot) { r.tracks[s.track].fx_state_at(s.slot) } else { "" }
     if !s.path.is_empty() { r.says = "Loading ${daw.roll.label(s.path)}..." }
-    k.load_fx(s.track, s.path, state, asks)
+    k.load_fx(s.track, s.slot, s.path, state, asks)
 }
 
 /// Runs once per frame and never waits.
@@ -472,10 +504,10 @@ pub fn Desk.step(mut k: Desk, mut r: daw.roll.Roll, link: std.sync.Shared<daw.so
         } else { k.fetch(mut r, s, asks) }
     }
     for s in std.mem.take(mut r.fx_swaps) {
-        if !s.reload && s.path == r.tracks[s.track].fx_path && k.holds_fx(s.track, s.path) {
+        if !s.reload && s.path == r.tracks[s.track].fx_path_at(s.slot) && k.holds_fx(s.track, s.slot, s.path) {
             // Back to what it still plays on: whatever is on its way no longer matters.
             k.tickets += 1
-            k.seats[s.track].fx_ticket = k.tickets
+            k.fxs[s.track * 2 + s.slot.to_u64() % 2].ticket = k.tickets
             if std.text.starts_with(r.says, "Loading") { r.says = "" }
         } else { k.fetch_fx(mut r, s, asks) }
     }
@@ -485,8 +517,12 @@ pub fn Desk.step(mut k: Desk, mut r: daw.roll.Roll, link: std.sync.Shared<daw.so
         else { r.toggle(.Sound) }
     }
     if std.mem.replace(mut r.fx_editor, .None) is .Some(track) {
-        if track < k.seats.len() && k.seats[track].fx is .Some(p) { if !k.hidden { let _ = asks.send(.Toggle { id: p.mem }) } }
+        if track < k.seats.len() && k.fxs[track * 2].plugin is .Some(p) { if !k.hidden { let _ = asks.send(.Toggle { id: p.mem }) } }
         else { r.says = "This track has no effect" }
+    }
+    if std.mem.replace(mut r.fx2_editor, .None) is .Some(track) {
+        if track < k.seats.len() && k.fxs[track * 2 + 1].plugin is .Some(p) { if !k.hidden { let _ = asks.send(.Toggle { id: p.mem }) } }
+        else { r.says = "This track has no second effect" }
     }
     loop {
         match move told.try_recv() {
@@ -524,12 +560,13 @@ pub fn Desk.step(mut k: Desk, mut r: daw.roll.Roll, link: std.sync.Shared<daw.so
         if !k.fx_moves.is_empty() {
             let m = k.fx_moves[0]
             k.fx_moves.drop_front(1)
-            if k.seats[m.track].fx is .Some(p) { k.leaving.push(p.mem) }
-            k.seats[m.track].fx = m.plugin
-            k.seats[m.track].fx_touched = false
+            let idx = m.track * 2 + m.slot.to_u64() % 2
+            if k.fxs[idx].plugin is .Some(p) { k.leaving.push(p.mem) }
+            k.fxs[idx].plugin = m.plugin
+            k.fxs[idx].touched = false
             link.with() { l =>
-                daw.vst3.Plugin.to_words(m.plugin, l.fxhosts, m.track * 5)
-                let _ = l.push(.FxHost { track: m.track.to_u8() })
+                daw.vst3.Plugin.to_words(m.plugin, l.fxhosts, idx * 5)
+                let _ = l.push(.FxHost { track: m.track.to_u8(), slot: m.slot })
             }
         }
     }

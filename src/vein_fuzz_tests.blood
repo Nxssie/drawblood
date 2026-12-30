@@ -48,6 +48,14 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
             text_of(bytes)
         }
         let fx_on = fx_path.is_empty() || fuzz_rnd(mut seed, 2) == 0
+        let fx2_path = if fx_path.is_empty() || fuzz_rnd(mut seed, 2) == 0 { "" } else { FUZZ_PATHS[fuzz_rnd(mut seed, FUZZ_PATHS.len())].clone() }
+        let fx2_state = if fx2_path.is_empty() || fuzz_rnd(mut seed, 2) == 0 { "" } else {
+            let bytes: Vec<u8> = []
+            let n = fuzz_rnd(mut seed, 9)
+            for _ in 0..n { bytes.push(fuzz_rnd(mut seed, 256).to_u8()) }
+            text_of(bytes)
+        }
+        let fx2_on = fx2_path.is_empty() || fuzz_rnd(mut seed, 2) == 0
         let audio_clips: Vec<daw.song.AudioClip> = []
         if audio {
             let at = fuzz_range(mut seed, 0, 5000)
@@ -74,6 +82,9 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
             fx_path
             fx_state
             fx_on
+            fx2_path
+            fx2_state
+            fx2_on
             audio
             audio_clips
         })
@@ -149,6 +160,7 @@ test "random songs survive two writes and a read" {
         for i in 0..r.tracks.len() {
             assert back.tracks[i].comp == r.tracks[i].comp && back.tracks[i].drive == r.tracks[i].drive && back.tracks[i].duck == r.tracks[i].duck
             assert back.tracks[i].fx_path == r.tracks[i].fx_path && back.tracks[i].fx_state == r.tracks[i].fx_state && back.tracks[i].fx_on == r.tracks[i].fx_on
+            assert back.tracks[i].fx2_path == r.tracks[i].fx2_path && back.tracks[i].fx2_state == r.tracks[i].fx2_state && back.tracks[i].fx2_on == r.tracks[i].fx2_on
         }
         assert back.curves.len() == r.curves.len()
         for i in 0..r.curves.len() {

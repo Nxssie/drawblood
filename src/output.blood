@@ -136,9 +136,10 @@ pub fn Voice.rehost(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>, k
     v.song.parts[track].synth.own.sampler.load(sample)
 }
 
-/// Changes the effect a track runs its sound through.
-pub fn Voice.rehost_fx(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>) {
-    v.song.parts[track % daw.song.MAX_TRACKS].fx = plugin
+/// Changes the effect a track runs its sound through in `slot`.
+pub fn Voice.rehost_fx(mut v: Voice, track: u64, slot: u8, plugin: Option<daw.vst3.Plugin>) {
+    let k = track % daw.song.MAX_TRACKS
+    if slot == 0 { v.song.parts[k].fx = plugin } else if slot == 1 { v.song.parts[k].fx2 = plugin }
 }
 
 /// A whole cycle of the song on this thread alone, into `v.mix`. Returns its loudest sample.
@@ -162,9 +163,9 @@ pub fn Voice.obey(mut v: Voice, link: std.sync.Shared<daw.song.Link>) {
                 else { (Option.None<daw.vst3.Plugin>, daw.inst.Kind.from_word(l.hosts[at + 1].load(.Relaxed)), daw.inst.Sample { at: l.hosts[at + 2].load(.Relaxed), frames: l.hosts[at + 3].load(.Relaxed) }) }
             }
             v.rehost(track.to_u64() % daw.song.MAX_TRACKS, plugin, kind, sample)
-        } else if c is .FxHost { track } {
-            let at = track.to_u64() % daw.song.MAX_TRACKS * 5
-            v.rehost_fx(track.to_u64() % daw.song.MAX_TRACKS, link.with() { l => daw.vst3.Plugin.from_words(l.fxhosts, at) })
+        } else if c is .FxHost { track, slot } {
+            let at = (track.to_u64() % daw.song.MAX_TRACKS * 2 + slot.to_u64() % 2) * 5
+            v.rehost_fx(track.to_u64() % daw.song.MAX_TRACKS, slot, link.with() { l => daw.vst3.Plugin.from_words(l.fxhosts, at) })
         } else if c is .Load { v.swap(link.with() { l => l.song.load(.Relaxed) }) }
         else { v.song.apply(c) }
     }
@@ -222,9 +223,9 @@ fn cycle(mut st: RtState) needs { std.Unsafe, daw.pw.Rt, daw.vst3.Sys, daw.crew.
     let delay: u64 = if t.delay > 0 { t.delay.to_u64() } else { 0 }
     let clock = st.voice.song.clock()
     clock.when = if t.now > 0 { t.now.to_u64() } else { start }
-    // The limiter keeps the sound a little longer.
-    clock.delay = delay + daw.mix.LATENCY
     let frames = fill(mut st.voice, mut st.lead, s, t.size)
+    // The limiter keeps the sound a little longer, and so does plugin latency lining up.
+    clock.delay = delay + daw.mix.LATENCY + st.voice.song.pdc
     let peaks: [f32; 17] = [st.voice.peak; 17]
     for i in 0..daw.song.MAX_TRACKS {
         peaks[i] = st.voice.song.parts[i].peak

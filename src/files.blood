@@ -429,6 +429,8 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     for i in 0..song.tracks.len() {
         let fx = song.tracks[i].fx_path.clone()
         if !fx.is_empty() && !song.instruments.contains(fx) { song.instruments.push(fx) }
+        let fx2 = song.tracks[i].fx2_path.clone()
+        if !fx2.is_empty() && !song.instruments.contains(fx2) { song.instruments.push(fx2) }
         if song.tracks[i].audio { continue }
         let path = song.tracks[i].sound.path.clone()
         if !path.is_empty() && !song.instruments.contains(path) { song.instruments.push(path) }

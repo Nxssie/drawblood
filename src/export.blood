@@ -91,7 +91,8 @@ fn prepare(r: daw.roll.Roll, from: u64, asks: std.sync.Channel<daw.host.Ask>, lo
         let _ = asks.send(.Lend { path: path.clone(), state: r.tracks[i].sound.state.clone() })
         let got = loans.recv() catch { std.sync.ChannelClosed { .. } => .Failed { why: "it is closing" } }
         match move got {
-            .Ready { plugin, sample } => {
+            .Ready { plugin, sample, latency } => {
+                let _ = latency
                 if plugin is .Some(p) { lent.push(p.mem) }
                 if sample.at != 0 { lent.push(sample.at) }
                 v.rehost(i, plugin, if r.tracks[i].audio { daw.inst.Kind.Audio } else { daw.inst.Kind.of(path) }, sample)
@@ -101,17 +102,21 @@ fn prepare(r: daw.roll.Roll, from: u64, asks: std.sync.Channel<daw.host.Ask>, lo
         }
     }
     for i in 0..r.tracks.len() {
-        if r.tracks[i].fx_path.is_empty() { continue }
-        let path = r.tracks[i].fx_path.clone()
-        let _ = asks.send(.LendFx { path: path.clone(), state: r.tracks[i].fx_state.clone() })
-        let got = loans.recv() catch { std.sync.ChannelClosed { .. } => .Failed { why: "it is closing" } }
-        match move got {
-            .Ready { plugin, sample } => {
-                let _ = sample
-                if plugin is .Some(p) { lent.push(p.mem) }
-                v.rehost_fx(i, plugin)
+        for k in 0..2u64 {
+            let slot = k.to_u8()
+            let path = r.tracks[i].fx_path_at(slot)
+            if path.is_empty() { continue }
+            let _ = asks.send(.LendFx { path: path.clone(), state: r.tracks[i].fx_state_at(slot) })
+            let got = loans.recv() catch { std.sync.ChannelClosed { .. } => .Failed { why: "it is closing" } }
+            match move got {
+                .Ready { plugin, sample, latency } => {
+                    let _ = sample
+                    if plugin is .Some(p) { lent.push(p.mem) }
+                    v.rehost_fx(i, slot, plugin)
+                    v.song.apply(.FxLatency { track: i.to_u8(), slot, frames: latency })
+                }
+                .Failed { why } => missing = "${daw.roll.label(path)}: $why"
             }
-            .Failed { why } => missing = "${daw.roll.label(path)}: $why"
         }
     }
     v.song.apply(.Seek { tick: from.to_u32() })
@@ -265,8 +270,16 @@ fn fill(mut v: daw.out.Voice, mut lead: daw.crew.Lead, fd: std.os.Fd, body: u64,
     // Where the last sound was.
     let heard: u64 = 0
     v.song.apply(.Play)
-    // The limiter hands everything over a little later: the file starts with the song.
-    v.perform(mut lead, daw.mix.LATENCY)
+    // The limiter hands everything over a little later, and the slowest effect tracks hold the
+    // others back: the file starts with the song.
+    v.song.plan_delay()
+    let skip: u64 = daw.mix.LATENCY + v.song.pdc
+    let gone: u64 = 0
+    while gone < skip {
+        let n = std.num.min(skip - gone, daw.out.MAX_FRAMES)
+        v.perform(mut lead, n)
+        gone += n
+    }
     loop {
         if at == body {
             if !tail { break }

@@ -46,6 +46,36 @@ test "an export is as long as its song and fades away, and twice is the same" {
     } }
 }
 
+/// The first frame whose left sample is louder than a little noise.
+priv fn first_loud(wav: Vec<u8>) -> u64 {
+    let n = frames_in(wav)
+    for i in 0..n {
+        let at = HEADER + i * FRAME
+        let raw = wav[at].to_i64() | wav[at + 1].to_i64() << 8 | wav[at + 2].to_i64() << 16
+        let x = if raw >= 1i64 << 23 { raw - (1i64 << 24) } else { raw }
+        if x.abs() > 500 { return i }
+    }
+    n
+}
+
+test "the export trims the latency of the slowest effect" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.crew.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let u = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move u)
+        let r = daw.roll.Roll {}
+        r.tracks[0].notes.push(daw.song.Note { start: 2400, len: 480, pitch: 60, vel: 127 })
+        let base = made(r.clone(), t.path(), true)?
+        // A fake 100-frame latency, as a plugin that reports one would have.
+        r.tracks[0].fx_latency = 100
+        let late = made(r, u.path(), true)?
+        let a = first_loud(base)
+        let b = first_loud(late)
+        assert a > 6000 && b > 5000 && a - b >= 96 && a - b <= 104
+    } }
+}
+
 test "the loop is exported exactly, from where it starts" {
     provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys, daw.crew.Sys } {
         let t = std.test.TempDir.with_prefix("drawblood")?

@@ -42,6 +42,8 @@ fn Auto.at(c: Auto, tick: u64) -> Option<f32> {
 pub const MAX_NOTES: u64 = 16384
 /// Most notes of a track that can start in one cycle; the synth has 16 voices.
 const MAX_HITS: u64 = 64
+/// Most frames of plugin latency that are lined up: the delay lines hold this many.
+pub const MAX_PDC: u64 = 65536
 const QUEUE: u64 = 4096
 const KEYS: u64 = 256
 /// Frames a preview lasts.
@@ -176,10 +178,12 @@ pub enum Cmd {
     /// Session view: the audio clip `[start, start + len)` of audio track `track`, starting at
     /// `offset` frames in its file, loops over the arrangement from absolute tick `at`. Code 43.
     SessionAudio { track: u8, start: u32, len: u32, offset: u32, at: u32 }
-    /// The track's effect plays on what was left in `Link.fxhosts`. Code 28.
-    FxHost { track: u8 }
-    /// Turns its effect on or off without unloading it. Code 29.
-    FxOn { track: u8, on: bool }
+    /// The track's effect in slot `slot` plays on what was left in `Link.fxhosts`. Code 28.
+    FxHost { track: u8, slot: u8 }
+    /// Turns its effect in `slot` on or off without unloading it. Code 29.
+    FxOn { track: u8, slot: u8, on: bool }
+    /// How many frames late that effect says its sound comes out. Code 44.
+    FxLatency { track: u8, slot: u8, frames: u32 }
 }
 
 /// What a track plays on: one of our instruments, or a plugin. A plugin wants the notes of a whole cycle
@@ -275,9 +279,20 @@ pub struct Part {
     /// for all of them and for kicks.
     beats: [u64; 2] = [0u64; 2]
     at: u64 = 0
-    /// Its insert effect, if it has one, and whether it is on.
+    /// Its insert effects, in order, and whether each is on.
     fx: Option<daw.vst3.Plugin> = .None
+    fx2: Option<daw.vst3.Plugin> = .None
     fx_on: bool = true
+    fx2_on: bool = true
+    /// Frames of latency each effect reports.
+    fx_lat: u32 = 0
+    fx2_lat: u32 = 0
+    /// Frames this track is held back to line it up with the slowest one, and its delay line.
+    delay_frames: u64 = 0
+    delay_now: u64 = 0
+    delay_pos: u64 = 0
+    delay_dirty: bool = false
+    delay_buf: Vec<f32> = []
     /// An audio track plays `sample` where its `clips` say, and has no notes.
     audio: bool = false
     sample: daw.inst.Sample = daw.inst.Sample {}
@@ -454,6 +469,8 @@ pub struct Song {
     /// Frames of count-in left, and frames since it started. While it runs only the metronome sounds.
     countdown: u64 = 0
     countdown_at: u64 = 0
+    /// The largest latency of any track in the last cycle, in frames.
+    pdc: u64 = 0
 }
 
 /// The metronome.
@@ -467,6 +484,7 @@ pub fn Part.new(slots: u64) -> Part {
         hits: Vec.filled(MAX_HITS, Hit { at: 0, slot: 0, note: Note { start: 0, len: 0, pitch: 0 } })
         synth: Synth.new()
         one: Vec.filled(if slots == 0 { 0 } else { daw.out.MAX_FRAMES * 2 }, 0.0)
+        delay_buf: Vec.filled(if slots == 0 { 0 } else { MAX_PDC * 2 }, 0.0)
     }
 }
 
@@ -604,7 +622,14 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             s.parts[k].synth.own.set(i, value)
         }
         .Host { .. } | .FxHost { .. } | .Load => {}
-        .FxOn { track, on } => s.parts[track.to_u64() % MAX_TRACKS].fx_on = on
+        .FxOn { track, slot, on } => {
+            let k = track.to_u64() % MAX_TRACKS
+            if slot == 0 { s.parts[k].fx_on = on } else if slot == 1 { s.parts[k].fx2_on = on }
+        }
+        .FxLatency { track, slot, frames } => {
+            let k = track.to_u64() % MAX_TRACKS
+            if slot == 0 { s.parts[k].fx_lat = frames } else if slot == 1 { s.parts[k].fx2_lat = frames }
+        }
         .Clip { track, slot, start, len, offset } => {
             let k = track.to_u64()
             let i = slot.to_u64()
@@ -766,6 +791,7 @@ pub fn Part.quiet(p: Part, start: Walk, frames: u64) -> bool {
     if p.session.on || p.session.armed { return false }
     // An effect may ring on with its own tail after its track has stopped playing.
     if p.fx is .Some(_) && p.fx_on { return false }
+    if p.fx2 is .Some(_) && p.fx2_on { return false }
     if p.audio { return p.audio_quiet(start, frames) }
     if p.synth.hosted || p.held[0] | p.held[1] != 0 || p.synth.own.active() { return false }
     if !start.playing { return true }
@@ -1031,6 +1057,57 @@ pub fn Part.walk(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe } {
     p.at = 0
 }
 
+/// How many frames late this track's effects make it.
+@budget(max_heap_allocs: 0)
+pub fn Part.latency(p: Part) -> u64 {
+    let l: u64 = 0
+    if p.fx_on { l += p.fx_lat.to_u64() }
+    if p.fx2_on { l += p.fx2_lat.to_u64() }
+    std.num.min(l, MAX_PDC - 1)
+}
+
+/// Lines the tracks up with the slowest one: it is left as it is and the others are held back
+/// by the difference. Latencies over `MAX_PDC` frames are clamped.
+@budget(max_heap_allocs: 0)
+pub fn Song.plan_delay(mut s: Song) {
+    let top: u64 = 0
+    for k in 0..MAX_TRACKS { top = std.num.max(top, s.parts[k].latency()) }
+    s.pdc = top
+    for k in 0..MAX_TRACKS {
+        let own = s.parts[k].latency()
+        s.parts[k].delay_frames = if top > own { top - own } else { 0 }
+    }
+}
+
+/// Holds a track's cycle back by `delay_frames`, after its effects, through a ring of past frames.
+@budget(max_heap_allocs: 0)
+pub fn Part.delay(mut p: Part, frames: u64) {
+    let n = std.num.min(p.delay_frames, MAX_PDC - 1)
+    if n != p.delay_now {
+        if p.delay_dirty && p.delay_buf.len() >= MAX_PDC * 2 {
+            for i in 0..MAX_PDC * 2 { p.delay_buf[i] = 0.0 }
+        }
+        p.delay_now = n
+        p.delay_pos = 0
+        p.delay_dirty = false
+    }
+    if n == 0 || p.delay_buf.len() < MAX_PDC * 2 { return }
+    p.delay_dirty = true
+    let at: u64 = p.delay_pos
+    let cap: u64 = MAX_PDC
+    for i in 0..frames {
+        let w = (at + i) & (cap - 1)
+        let r = (w + cap - n) & (cap - 1)
+        let l = p.delay_buf[r * 2]
+        let rr = p.delay_buf[r * 2 + 1]
+        p.delay_buf[w * 2] = p.one[i * 2]
+        p.delay_buf[w * 2 + 1] = p.one[i * 2 + 1]
+        p.one[i * 2] = l
+        p.one[i * 2 + 1] = rr
+    }
+    p.delay_pos = (at + frames) & (cap - 1)
+}
+
 /// Moves the song on, and sounds the metronome.
 @budget(max_heap_allocs: 0)
 pub fn Song.advance(mut s: Song, start: Walk, mut mix: [f32], frames: u64) {
@@ -1190,7 +1267,8 @@ pub struct Link {
     /// it plays on and its `Sample`. They only change while the queue is empty, and `Cmd.Host`
     /// tells the realtime thread to look.
     hosts: Vec<std.sync.Atomic<u64>>
-    /// Five words for each track's effect, or a 0: `Cmd.FxHost` tells the realtime thread to look.
+    /// Five words for each effect slot of each track, at `(track * 2 + slot) * 5`, or a 0:
+    /// `Cmd.FxHost` tells the realtime thread to look.
     fxhosts: Vec<std.sync.Atomic<u64>>
     /// The `std.hot` box of a `Song`, for `Cmd.Load`.
     song: std.sync.Atomic<u64>
@@ -1221,7 +1299,7 @@ fn zero() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
 
 pub fn Link.new() -> Link {
     Link {
-        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), fxhosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), song: zero(), words: Vec.zeroed_atomic_u64(QUEUE * 3), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
+        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), fxhosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 2 * 5), song: zero(), words: Vec.zeroed_atomic_u64(QUEUE * 3), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
         keys: Vec.zeroed_atomic_u64(KEYS), keys_head: zero(), keys_tail: zero(), peaks: Vec.zeroed_atomic_u64(MAX_TRACKS + 1)
         origin: zero(), played: zero(), when: zero(), delay: zero(), tempo: std.sync.Atomic.new(TEMPO), loop_len: std.sync.Atomic.new(1u64)
     }
@@ -1297,8 +1375,9 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .SessionStop { track, at } => (41 | track.to_u64() << 8 | at.to_u64() << 16, 0, 0)
         .SessionClear => (42, 0, 0)
         .SessionAudio { track, start, len, offset, at } => (43 | track.to_u64() << 8 | at.to_u64() << 16, start.to_u64() | len.to_u64() << 32, offset.to_u64())
-        .FxHost { track } => (28, track.to_u64(), 0)
-        .FxOn { track, on } => (29, track.to_u64(), if on { 1 } else { 0 })
+        .FxHost { track, slot } => (28 | slot.to_u64() << 8, track.to_u64(), 0)
+        .FxOn { track, slot, on } => (29 | slot.to_u64() << 8, track.to_u64(), if on { 1 } else { 0 })
+        .FxLatency { track, slot, frames } => (44, track.to_u64() | slot.to_u64() << 8 | frames.to_u64() << 16, 0)
     }
     let i = tail % QUEUE * 3
     l.words[i].store(a, .Relaxed)
@@ -1352,8 +1431,9 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         41 => .SessionStop { track: (a >> 8 & 0xff).to_u8(), at: ((a >> 16) & 0xffff_ffff).to_u32() }
         42 => .SessionClear
         43 => .SessionAudio { track: (a >> 8 & 0xff).to_u8(), start: (b & 0xffff_ffff).to_u32(), len: (b >> 32).to_u32(), offset: d.to_u32(), at: ((a >> 16) & 0xffff_ffff).to_u32() }
-        28 => .FxHost { track: b.to_u8() }
-        29 => .FxOn { track: b.to_u8(), on: d == 1 }
+        28 => .FxHost { track: b.to_u8(), slot: (a >> 8 & 0xff).to_u8() }
+        29 => .FxOn { track: b.to_u8(), slot: (a >> 8 & 0xff).to_u8(), on: d == 1 }
+        44 => .FxLatency { track: (b & 0xff).to_u8(), slot: (b >> 8 & 0xff).to_u8(), frames: (b >> 16).to_u32() }
         _ => .Host { track: b.to_u8() }
     })
 }
