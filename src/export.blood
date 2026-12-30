@@ -69,6 +69,7 @@ pub fn last_tick(r: daw.roll.Roll) -> u64 {
     for i in 0..r.tracks.len() {
         if r.level_of(i) == 0 { continue }
         for n in r.tracks[i].notes { if n.len > 0 { end = std.num.max(end, n.start.to_u64() + n.len.to_u64()) } }
+        for c in r.tracks[i].audio_clips { if c.len > 0 { end = std.num.max(end, c.start.to_u64() + c.len.to_u64()) } }
     }
     end
 }
@@ -91,7 +92,7 @@ fn prepare(r: daw.roll.Roll, from: u64, asks: std.sync.Channel<daw.host.Ask>, lo
             .Ready { plugin, sample } => {
                 if plugin is .Some(p) { lent.push(p.mem) }
                 if sample.at != 0 { lent.push(sample.at) }
-                v.rehost(i, plugin, daw.inst.Kind.of(path), sample)
+                v.rehost(i, plugin, if r.tracks[i].audio { daw.inst.Kind.Audio } else { daw.inst.Kind.of(path) }, sample)
                 for c in r.params_of(i) { v.song.apply(c) }
             }
             .Failed { why } => missing = "${daw.roll.label(path)}: $why"

@@ -133,6 +133,7 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
         } else if o[0] == "type" {
             for ch in line[5..].chars() { press(mut sh, mut scene, mut r, ch.to_i32(), 0) }
         } else if o[0] == "instrument" && o.len() > 2 { r.tracks[x.to_u64()].sound = daw.vein.Sound { path: o[2].clone() } }
+        else if o[0] == "audio" && o.len() > 2 { r.play_on(x.to_u64(), o[2].clone(), .None) }
         else if o[0] == "meters" {
             for i in 0..17u64 {
                 r.meters[i] = x * (1.0 - i.to_f32() * 0.04)

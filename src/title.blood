@@ -136,6 +136,22 @@ fn clip_paint_strip(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
     let (px, py) = r.pointer(.Title)
     let only = alone_at()
     switch(mut v, "", only, lit_if(r.alone, SOLO), r.free() && only.contains(px, py))
+    if r.tracks[t].audio {
+        title(mut v, r.tracks[t].name, 0.0, 0.0, CHIP_W, h - 1.0, r.color_of(t))
+        let x = only.right() + 10.0
+        if r.tracks[t].audio_clips.is_empty() || r.tracks[t].sound.path.is_empty() {
+            words(mut v, "An audio track: choose a WAV file to lay it on the song.", x, 0.0, end - x, h - 1.0, SMALL, FAINT, .Left)
+            return
+        }
+        let c = r.tracks[t].audio_clips[0]
+        for one in [("Sound", label(r.tracks[t].sound.path), 40.0f32, 160.0f32), ("Start", place_text(c.start.to_f32()), 28.0, 52.0), ("Length", in_bars((c.len.to_f32() / BAR * 100.0).to_u32()), 38.0, 60.0)] {
+            if x + one.2 + one.3 > end { return }
+            words(mut v, one.0, x, 0.0, one.2, h - 1.0, SMALL, FAINT, .Left)
+            words(mut v, one.1, x + one.2, 0.0, one.3, h - 1.0, SMALL, TEXT, .Left)
+            x += one.2 + one.3 + 8.0
+        }
+        return
+    }
     let .Some(i) = r.clip_shown() else {
         title(mut v, r.tracks[t].name, 0.0, 0.0, CHIP_W, h - 1.0, r.color_of(t))
         words(mut v, "No clips yet. Draw a note to make one.", only.right() + 10.0, 0.0, end - only.right() - 10.0, h - 1.0, SMALL, FAINT, .Left)

@@ -62,7 +62,7 @@ priv fn arrive(mut r: daw.roll.Roll) {
     let .Some(s) = std.mem.replace(mut r.swap, .None) else { return }
     provide { std.sys.Stdio.Null } {
         let k = daw.host.Desk.new()
-        k.hear(mut r, .Loaded { track: s.track, ticket: 0, path: s.path, plugin: .None, sample: daw.inst.Sample {}, heard: "" })
+        k.hear(mut r, .Loaded { track: s.track, ticket: 0, path: s.path, plugin: .None, sample: daw.inst.Sample {}, heard: "", audio: false })
     }
 }
 
@@ -149,4 +149,23 @@ test "automation is set, read and taken away, and a curve that is wrong changes 
         assert !ok && !why.is_empty()
     }
     assert r.curves.len() == 3
+}
+
+test "an audio track is seen as audio, and its instrument stays" {
+    let r = song()
+    let _ = good(mut r, "add_track", r#"{"name":"Loop"}"#)
+    r.tracks[1].audio = true
+    r.tracks[1].sound = daw.vein.Sound { path: "/music/drums/loop.wav" }
+    r.tracks[1].audio_clips = [daw.song.AudioClip { start: 0, len: 960, offset: 0 }]
+    let seen = good(mut r, "get_song", "{}")
+    assert seen.contains("\"instrument\":\"Audio loop.wav\"") && seen.contains("\"name\":\"Loop\"") && seen.contains("\"notes\":0") && seen.contains("\"clips\":[[0.0,1.0]]")
+    for (name, args) in [("set_track", r#"{"track":2,"instrument":"Synth"}"#), ("set_track", r#"{"track":2,"preset":"x"}"#), ("write_notes", r#"{"track":2,"notes":[{"start":0,"length":1,"pitch":60}]}"#)] {
+        let (ok, said) = run(mut r, name, args)
+        assert !ok && said.contains("audio track")
+    }
+    // Mixing it and naming it still works, each in its step.
+    let _ = good(mut r, "set_track", r#"{"track":2,"name":"Bed","volume_db":-6,"pan":0.5,"reverb":0.2,"delay":0.1,"drive":0.3,"duck":0.5,"mute":true}"#)
+    assert r.undo.len() == 2 && r.tracks[1].name == "Bed"
+    assert good(mut r, "get_notes", r#"{"track":2}"#) == "[]"
+    assert good(mut r, "erase_notes", r#"{"track":2,"from":0,"to":8}"#).starts_with("0 notes erased")
 }

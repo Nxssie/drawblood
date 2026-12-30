@@ -18,7 +18,11 @@ const HELP: str = """
                                         only what is inside its loop
     drawblood mcp                       lets an AI work on the song that is open, over stdio
 
+    drawblood audio SOUND.wav           starts a song whose first track plays that WAV file
+    drawblood audio SONG.vein SOUND.wav opens a song and lays that WAV file on its first track
+
     --vst PATH.vst3                     puts the first track on that plugin
+    --wav PATH.wav                      puts the first track on that WAV file, as an audio track
     --version                           says which version this is
     --help                              says this
 
@@ -105,7 +109,7 @@ priv fn export(song: str, to: str, whole: bool, hands: u64) -> u8 needs { daw.cr
         plugins.join_ok()
         why
     }
-    if !missing.is_empty() { std.sys.Stdio.eprintln("our synth plays in place of $missing") }
+    if !missing.is_empty() { std.sys.Stdio.eprintln("could not load $missing; that track is silent or plays on our synth") }
     if !why.is_empty() { std.sys.Stdio.eprintln("could not export: $why") }
     if why.is_empty() { 0 } else { 1 }
 }
@@ -115,8 +119,26 @@ priv fn plug(mut r: daw.roll.Roll, vst: str) -> str needs { std.sys.Fs } fails {
     if !std.sys.Fs.exists(daw.vst3.library(vst))? { return "there is no plugin in $vst" }
     // The song may be opened from another folder.
     let path = try { std.sys.Fs.resolve(vst)? } catch { std.sys.IoError { .. } => vst.clone() }
+    if r.tracks[0].audio { r.tracks[0].audio = false; r.tracks[0].audio_for = ""; r.tracks[0].audio_clips = [] }
     if path != r.tracks[0].sound.path {
         r.dirty = r.tracks[0].notes.len() > 0
+        r.tracks[0].sound = daw.vein.Sound { path }
+    }
+    ""
+}
+
+/// Puts the first track on the WAV file at `wav`, as an audio track. Returns what is wrong, if anything.
+priv fn plug_audio(mut r: daw.roll.Roll, wav: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.text.ends_with(wav, ".wav") && !std.text.ends_with(wav, ".WAV") { return "$wav is not a WAV file" }
+    if !std.sys.Fs.exists(wav)? { return "there is no file $wav" }
+    // The song may be opened from another folder.
+    let path = try { std.sys.Fs.resolve(wav)? } catch { std.sys.IoError { .. } => wav.clone() }
+    let was = r.tracks[0].audio && r.tracks[0].sound.path == path
+    if !was {
+        r.dirty = true
+        r.tracks[0].audio = true
+        r.tracks[0].audio_for = ""
+        r.tracks[0].audio_clips = []
         r.tracks[0].sound = daw.vein.Sound { path }
     }
     ""
@@ -135,7 +157,32 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
             break
         }
     }
+    // `--wav PATH`, anywhere: the first track plays that WAV file as an audio track.
+    let wav = ""
+    for i in 0..args.len() {
+        if args[i] == "--wav" && i + 1 < args.len() {
+            wav = args[i + 1].clone()
+            let rest: Vec<str> = []
+            for k in 0..args.len() { if k != i && k != i + 1 { rest.push(args[k].clone()) } }
+            args = rest
+            break
+        }
+    }
     let what = if args.len() > 0 { args[0].clone() } else { "" }
+    // `drawblood audio [SONG] SOUND.wav`.
+    let audio = wav.clone()
+    if what == "audio" {
+        if args.len() == 2 {
+            audio = args[1].clone()
+            what = ""
+        } else if args.len() == 3 {
+            audio = args[2].clone()
+            what = args[1].clone()
+        } else {
+            std.sys.Stdio.eprintln(HELP)
+            return 2
+        }
+    }
     if what == "--version" || what == "-V" {
         std.sys.Stdio.write_out("drawblood $VERSION\n")?
         return 0
@@ -231,7 +278,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
     f.adopt(mut r, move song)
     r.ask = move question
     if ours && what.is_empty() && r.ask is .None && f.settings.recent.is_empty() && !f.demo.is_empty() { r.says = "New here? Open the demo song, under File, or press F1 for the keys" }
-    if !vst.is_empty() {
+    if !audio.is_empty() {
+        let why = plug_audio(mut r, audio)?
+        if !why.is_empty() {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        }
+    } else if !vst.is_empty() {
         let why = plug(mut r, vst)?
         if !why.is_empty() {
             std.sys.Stdio.eprintln(why)

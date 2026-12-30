@@ -62,7 +62,7 @@ fn Ladder.nearest(l: Ladder, pitch: i64) -> u64 {
 
 /// The scale notes have to be on, if there is one. The pads of a drum kit are not notes.
 fn Roll.ladder(r: Roll) -> Option<Ladder> {
-    if r.tune.kind == 0 || r.tracks[r.cur].sound.path == daw.inst.DRUMS { .None } else { .Some(r.tune.ladder()) }
+    if r.tune.kind == 0 || r.tracks[r.cur].audio || r.tracks[r.cur].sound.path == daw.inst.DRUMS { .None } else { .Some(r.tune.ladder()) }
 }
 
 pub fn Roll.set_tune(mut r: Roll, t: Tune) {
@@ -78,7 +78,7 @@ fn Roll.chord_at(r: Roll, pitch: u8, exact: bool) -> Vec<u8> {
     let base = pitch.to_i64()
     if scale is .Some(l) { base = l.nearest(base).to_i64() }
     let out: Vec<u8> = [base.to_u8()]
-    if r.tracks[r.cur].sound.path == daw.inst.DRUMS { return out }
+    if r.tracks[r.cur].audio || r.tracks[r.cur].sound.path == daw.inst.DRUMS { return out }
     let major = digits(SCALES[1].1)
     for d in digits(CHORDS[r.chord].1) {
         let p = base + (d / 7 * 12 + major[d % 7]).to_i64()
@@ -189,6 +189,8 @@ const FIRST: [Aid; 4] = [.Scale, .Chord, .Swing, .Humanise]
 
 /// Where each one is in the strip. In a narrow window the last ones of `FIRST` are left out.
 fn Roll.aids(r: Roll) -> Vec<(Aid, ui.Rect)> {
+    // An audio track has no notes: no key, no chords, no swing it plays.
+    if r.tracks[r.cur].audio { return [] }
     let x = r.place(.Title).w - 4.0 - if r.layout == .Split { OTHERS_W + APART } else { 0.0 }
     let room = x - alone_at().right() - 8.0
     let shown: Vec<Aid> = []

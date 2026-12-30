@@ -41,7 +41,7 @@ priv fn why(text: str) -> str {
 test "broken files say what is wrong and where" {
     assert why("") == "1: the file is empty"
     assert why("hello\n") == "1: this is not a .vein file"
-    assert why("vein 6\n") == "1: a newer drawblood wrote this file"
+    assert why("vein 7\n") == "1: a newer drawblood wrote this file"
     assert why("vein 1\nbpm 9\n") == "2: the tempo must be between 20 and 999"
     assert why("vein 1\nbpm nan\n") != "read" && why("vein 2\nbpm 90.5\n") == "read"
     assert why("vein 1\n\nnote 0 240 128 100\n") == "3: 128 is not between 0 and 127"
@@ -112,4 +112,40 @@ test "clips are saved with their names, and those that cover each other refused"
     assert write(back) == text
     assert why("vein 3\nclip 0 960\nclip 480 960 B\n") == "3: this clip covers another one"
     assert why("vein 3\nclip 0 0\n") == "2: 0 is not between 1 and 1000000001"
+}
+
+test "an audio track keeps its file, its clips and its place in the song" {
+    let r = daw.roll.Roll {}
+    r.add_track()
+    r.tracks[1].audio = true
+    r.tracks[1].sound = Sound { path: "/songs/loops/kick.wav" }
+    r.tracks[1].audio_clips = [daw.song.AudioClip { start: 0, len: 960, offset: 0 }, daw.song.AudioClip { start: 3840, len: 1920, offset: 480 }]
+    // A path in the song's folder goes by its name there; one outside stays whole.
+    let text = write_in(r, "/songs")
+    assert text.starts_with("vein 6\n") && text.contains("\naudio loops/kick.wav\n") && text.contains("\naudio_clip 0 960 0\n") && text.contains("\naudio_clip 3840 1920 480\n")
+    let back = read_in(text, "/songs")?
+    assert back.tracks[1].audio && back.tracks[1].sound.path == "/songs/loops/kick.wav" && back.tracks[1].audio_for == "/songs/loops/kick.wav"
+    assert back.tracks[1].audio_clips == r.tracks[1].audio_clips && !back.tracks[1].notes.any({ n => n.len > 0 })
+    assert write_in(back, "/songs") == text
+    r.tracks[1].sound = Sound { path: "/elsewhere/kick.wav" }
+    let other = write_in(r, "/songs")
+    assert other.contains("\naudio /elsewhere/kick.wav\n") && read_in(other, "/songs")?.tracks[1].sound.path == "/elsewhere/kick.wav"
+    // Songs without audio are still written as they were.
+    assert write(daw.roll.Roll {}).starts_with("vein 3\n")
+    let fx = daw.roll.Roll {}
+    fx.tracks[0].drive = 100
+    assert write(fx).starts_with("vein 5\n")
+}
+
+test "audio lines that do not make sense are refused" {
+    assert why("vein 6\naudio\n") == "2: \"audio\" is not understood"
+    assert why("vein 6\naudio_clip 0 960 0\naudio a.wav\n") == "2: an audio clip needs an audio track before it"
+    assert why("vein 6\naudio a.wav\naudio_clip 0 960 0\naudio_clip 480 960 0\n") == "4: this audio clip covers another one"
+    assert why("vein 6\naudio a.wav\naudio_clip 0 960 1000000001\n") == "3: 1000000001 is not between 0 and 1000000000"
+    let many = "vein 6\naudio a.wav\n"
+    for i in 0..64u64 { many.push("audio_clip ${i * 10} 5 0\n") }
+    assert read(many)?.tracks[0].audio_clips.len() == 64
+    many.push("audio_clip 700 5 0\n")
+    assert why(many) == "67: more than 64 audio clips in a track"
+    assert why("vein 7\n") == "1: a newer drawblood wrote this file"
 }

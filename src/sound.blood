@@ -66,14 +66,14 @@ fn columns(all: Vec<Group>, rows: u64) -> u64 {
     n
 }
 
-fn Roll.kind(r: Roll) -> daw.inst.Kind { daw.inst.Kind.of(r.tracks[r.cur].sound.path) }
+fn Roll.kind(r: Roll) -> daw.inst.Kind { if r.tracks[r.cur].audio { .Audio } else { daw.inst.Kind.of(r.tracks[r.cur].sound.path) } }
 
-/// The controls of the current track, unless it plays on a plugin.
-fn Roll.controls(r: Roll) -> Vec<daw.inst.Param> { if daw.inst.is_plugin(r.tracks[r.cur].sound.path) { [] } else { daw.inst.params(r.kind()) } }
+/// The controls of the current track, unless it plays on a plugin or is an audio track.
+fn Roll.controls(r: Roll) -> Vec<daw.inst.Param> { if r.tracks[r.cur].audio || daw.inst.is_plugin(r.tracks[r.cur].sound.path) { [] } else { daw.inst.params(r.kind()) } }
 
 fn presets_of(r: Roll, track: u64) -> Vec<daw.inst.Preset> {
     let path = r.tracks[track].sound.path.clone()
-    if daw.inst.is_plugin(path) { [] } else { daw.inst.presets(daw.inst.Kind.of(path)) }
+    if r.tracks[track].audio || daw.inst.is_plugin(path) { [] } else { daw.inst.presets(daw.inst.Kind.of(path)) }
 }
 
 /// The preset a track is on, and whether it still sounds like it.

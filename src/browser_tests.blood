@@ -76,7 +76,7 @@ test "a preset waits for its instrument, and what is chosen later wins" {
         tap(mut r, 80.0, "909", 2)
         assert r.swap is .None
         r.outbox = []
-        k.hear(mut r, .Loaded { track: 0, ticket: 0, path: daw.inst.DRUMS.clone(), plugin: .None, sample: daw.inst.Sample {}, heard: "" })
+        k.hear(mut r, .Loaded { track: 0, ticket: 0, path: daw.inst.DRUMS.clone(), plugin: .None, sample: daw.inst.Sample {}, heard: "", audio: false })
         assert r.tracks[0].sound.path == daw.inst.DRUMS && r.preset_of(0) == .Some((2, true)) && r.tracks[0].preset == "909"
         // The old instrument is still playing: it must not get these.
         assert r.coming.is_empty() && !r.outbox.any({ c => c is .Param { .. } })
@@ -245,6 +245,8 @@ test "folders are read when they open, one at a time, and again the next time" {
         assert lines_of(r).slice(10, 14) == ["kits", "A", "b", "c"]
         tap(mut r, 80.0, "c", 2)
         assert swapped(r) == "0 /me/Samples/c.wav"
+        // A WAV file goes to the track as an audio track, not as a sampler.
+        assert r.swap is .Some(p) && p.audio && !r.tracks[0].audio
         // An answer for a browser that is no longer there.
         r.browser_hear(99_999, "/me", Listing {})
         r.browser_hear(0, "/me", Listing {})
@@ -315,4 +317,31 @@ test "clips and notes are where the pointer is, to the right of the browser" {
     hey(mut r, .Press { x: 1280.0 - HEAD_W + 30.0, y: BAR_H + SONG_TOP + SOUND_CELL.y + 6.0, mods: PLAIN })
     hey(mut r, .Release)
     assert r.menu is .Some(m) && m.x == 1280.0 - HEAD_W + 1.0
+}
+
+test "a WAV file laid on a track is an audio track with one clip of the whole file" {
+    provide { std.sys.Stdio.Null } {
+        let r = desk()
+        let k = daw.host.Desk.new()
+        r.play_on(0, "/me/Samples/c.wav", .None)
+        assert r.swap is .Some(p) && p.audio && !r.tracks[0].audio && r.tracks[0].audio_clips.is_empty()
+        k.hear(mut r, .Loaded { track: 0, ticket: 0, path: "/me/Samples/c.wav", plugin: .None, sample: daw.inst.Sample { at: 0, frames: 12345 }, heard: "", audio: true })
+        assert r.tracks[0].audio && r.tracks[0].audio_for == "/me/Samples/c.wav" && r.dirty
+        // 12345 frames at 120 bpm: 493.8 ticks, rounded up so that none of it is lost.
+        assert r.tracks[0].audio_clips == [daw.song.AudioClip { start: 0, len: 494, offset: 0 }]
+        assert r.outbox.len() == daw.song.MAX_CLIPS && r.outbox[0] == .Clip { track: 0, slot: 0, start: 0, len: 494, offset: 0 } && r.outbox[1] == .Clip { track: 0, slot: 1, start: 0, len: 0, offset: 0 }
+        let s = daw.song.Song.new(12000, 30720)
+        r.give(mut s)
+        assert s.parts[0].clips[0] == daw.song.AudioClip { start: 0, len: 494, offset: 0 } && s.parts[0].clips[1].len == 0
+        // The same file again is not another load, and keeps it as it is.
+        r.swap = .None
+        r.play_on(0, "/me/Samples/c.wav", .None)
+        assert r.swap is .None
+        // Back to a synth leaves no audio clips behind.
+        r.swap = .None
+        r.play_on(0, "", .None)
+        assert r.swap is .Some(p) && !p.audio
+        k.hear(mut r, .Loaded { track: 0, ticket: 0, path: "", plugin: .None, sample: daw.inst.Sample {}, heard: "", audio: false })
+        assert !r.tracks[0].audio && r.tracks[0].audio_clips.is_empty() && r.tracks[0].audio_for == ""
+    }
 }

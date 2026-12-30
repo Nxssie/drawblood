@@ -20,9 +20,11 @@
 ///     mute
 ///     solo
 ///     plugin /PATH/TO/NAME.vst3
+///     audio PATH/INSIDE/THE/SONG/FOLDER.wav
 ///     state BASE64
 ///     params 500 1000 0
 ///     clip START LEN NAME
+///     audio_clip START LEN OFFSET
 ///     note START LEN PITCH VEL
 ///
 /// What follows a `track` line, up to the next one, is of that track. `level` is its volume in
@@ -39,9 +41,15 @@
 /// `key` plays.
 /// What is at its usual value is left out. Version 1 had one track and no `track` line. A song that
 /// uses nothing newer is written as version 3, which drawblood 0.1 opens.
+/// An `audio` line makes the track an audio track: it plays that WAV file, laid on the song by its
+/// `audio_clip` lines, which are in ticks and the offset in frames of the file. The path is relative
+/// to the folder of the song when it is inside it. Version 6 is the one with audio tracks (5 is
+/// automation); without them the file is written as 3 or 4.
 namespace daw.vein
 
 const VERSION: u64 = 5
+/// The version that has audio tracks.
+const AUDIO: u64 = 6
 /// No note ends after this tick, more than a day at 120 bpm. It keeps every sum in 32 bits.
 pub const MAX_TICK: u32 = 1_000_000_000
 
@@ -53,11 +61,35 @@ pub struct Bad { line: u64, why: str }
 @derive(Eq)
 pub struct Sound { path: str = "", state: str = "", params: Vec<u32> = [] }
 
-pub fn write(r: daw.roll.Roll) -> str {
+/// `path` as it is told in the file: relative to `dir` when it is inside.
+fn relative(path: str, dir: str) -> str {
+    if dir.is_empty() || path.is_empty() || !std.text.starts_with(path, "/") { return path.clone() }
+    let base = if std.text.ends_with(dir, "/") { dir.clone() } else { "$dir/" }
+    if std.text.starts_with(path, base) && path.len() > base.len() { return path[base.len()..path.len()].clone() }
+    path.clone()
+}
+
+/// The path `path` names in a file in `dir`.
+fn absolute(path: str, dir: str) -> str {
+    if path.is_empty() || dir.is_empty() || std.text.starts_with(path, "/") { return path.clone() }
+    let base = if std.text.ends_with(dir, "/") { dir.clone() } else { "$dir/" }
+    "$base$path"
+}
+
+/// Writes the song to a `.vein` file that lives in `dir`: an audio file inside it goes by its name there.
+pub fn write(r: daw.roll.Roll) -> str { write_in(r, "") }
+
+pub fn write_in(r: daw.roll.Roll, dir: str) -> str {
     let newer = r.tune.kind != 0 || r.swing.part != 50
-    for i in 0..r.tracks.len() { if r.is_alive(i) && (r.tracks[i].drive > 0 || r.tracks[i].duck > 0 || r.key == .Some(i)) { newer = true } }
+    let audio = false
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) { continue }
+        if r.tracks[i].drive > 0 || r.tracks[i].duck > 0 || r.key == .Some(i) { newer = true }
+        if r.tracks[i].audio || !r.tracks[i].audio_clips.is_empty() { audio = true }
+    }
     for c in r.curves { if !c.points.is_empty() { newer = true } }
-    let lines: Vec<str> = ["vein ${if newer { VERSION } else { 3 }}", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
+    let version = if audio { AUDIO } else if newer { VERSION } else { 3 }
+    let lines: Vec<str> = ["vein $version", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
     if r.loop_from > 0.0 { lines.push("from ${r.loop_from.to_u32()}") }
     lines.push("master ${r.master}")
     if r.effects != daw.mix.usual() {
@@ -85,16 +117,19 @@ pub fn write(r: daw.roll.Roll) -> str {
         if r.key == .Some(i) { lines.push("key") }
         if r.tracks[i].mute { lines.push("mute") }
         if r.tracks[i].solo { lines.push("solo") }
-        if !r.tracks[i].sound.path.is_empty() {
+        if r.tracks[i].audio {
+            lines.push("audio ${relative(r.tracks[i].sound.path, dir)}")
+        } else if !r.tracks[i].sound.path.is_empty() {
             lines.push("plugin ${r.tracks[i].sound.path}")
-            if !r.tracks[i].sound.state.is_empty() { lines.push("state ${r.tracks[i].sound.state}") }
         }
+        if !r.tracks[i].sound.state.is_empty() { lines.push("state ${r.tracks[i].sound.state}") }
         if !r.tracks[i].sound.params.is_empty() {
             let l = "params"
             for p in r.tracks[i].sound.params { l.push(" $p") }
             lines.push(l)
         }
         for c in r.tracks[i].clips { lines.push(std.text.trim("clip ${c.start} ${c.len} ${c.name}")) }
+        for c in r.tracks[i].audio_clips { lines.push("audio_clip ${c.start} ${c.len} ${c.offset}") }
         for n in r.tracks[i].notes {
             // Erased notes leave empty slots behind.
             if n.len > 0 { lines.push("note ${n.start} ${n.len} ${n.pitch} ${n.vel}") }
@@ -111,7 +146,10 @@ priv fn number(s: str, low: u32, high: u32, line: u64) -> u32 fails { Bad } {
     n
 }
 
-pub fn read(text: str) -> daw.roll.Roll fails { Bad } {
+/// Reads a `.vein` file. Paths inside it that are relative are in `dir`, its folder.
+pub fn read(text: str) -> daw.roll.Roll fails { Bad } { read_in(text, "")? }
+
+pub fn read_in(text: str, dir: str) -> daw.roll.Roll fails { Bad } {
     let r = daw.roll.Roll {}
     // The track being read, and whether the file named it.
     let t: u64 = 0
@@ -125,7 +163,7 @@ pub fn read(text: str) -> daw.roll.Roll fails { Bad } {
         let w = std.text.split(l, " ")
         if !headed {
             if w.len() != 2 || w[0] != "vein" { fail Bad { line, why: "this is not a .vein file" } }
-            if number(w[1], 1, 1_000_000, line)?.to_u64() > VERSION { fail Bad { line, why: "a newer drawblood wrote this file" } }
+            if number(w[1], 1, 1_000_000, line)?.to_u64() > AUDIO { fail Bad { line, why: "a newer drawblood wrote this file" } }
             headed = true
         } else if w[0] == "bpm" && w.len() == 2 {
             let bpm = try { std.num.parse_f64(w[1])? } catch { _ => fail Bad { line, why: "\"${w[1]}\" is not a number" } }
@@ -193,6 +231,20 @@ pub fn read(text: str) -> daw.roll.Roll fails { Bad } {
         else if w[0] == "plugin" && w.len() >= 2 {
             // The rest of the line: folders have spaces.
             r.tracks[t].sound.path = l[7..l.len()].clone()
+        } else if w[0] == "audio" && w.len() >= 2 {
+            // The rest of the line: folders have spaces.
+            let path = absolute(l[6..l.len()].clone(), dir)
+            r.tracks[t].audio = true
+            r.tracks[t].sound.path = path.clone()
+            r.tracks[t].audio_for = path
+        } else if w[0] == "audio_clip" && w.len() == 4 {
+            if !r.tracks[t].audio { fail Bad { line, why: "an audio clip needs an audio track before it" } }
+            if r.tracks[t].audio_clips.len() == daw.song.MAX_CLIPS { fail Bad { line, why: "more than ${daw.song.MAX_CLIPS} audio clips in a track" } }
+            let start = number(w[1], 0, MAX_TICK, line)?
+            let len = number(w[2], 1, MAX_TICK - start + 1, line)?
+            let offset = number(w[3], 0, MAX_TICK, line)?
+            for c in r.tracks[t].audio_clips { if start < c.start + c.len && c.start < start + len { fail Bad { line, why: "this audio clip covers another one" } } }
+            r.tracks[t].audio_clips.push(daw.song.AudioClip { start, len, offset })
         } else if w[0] == "state" && w.len() == 2 {
             let _ = try { bytes_of(w[1])? } catch { _ => fail Bad { line, why: "the plugin's state is damaged" } }
             r.tracks[t].sound.state = w[1].clone()

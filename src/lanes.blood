@@ -150,6 +150,23 @@ fn dashes_paint(r: Roll, mut v: ui.View<Msg>, track: u64, i: u64, a: f32, b: f32
     }
 }
 
+/// A stretch of an audio track's file. It has the shape of a clip, without notes inside.
+fn audio_paint(r: Roll, mut v: ui.View<Msg>, track: u64, x0: f32, x1: f32, y: f32, lane: f32, inks: Inks, sw: f32) {
+    let (a, b) = (std.num.max(x0, -6.0), std.num.min(x1, sw + 6.0))
+    if b <= a { return }
+    let h = lane - 1.0
+    let strip = title_h(lane)
+    fill(mut v, a, y, b - a, strip, inks.title)
+    fill(mut v, a, y + strip, b - a, h - strip, inks.body)
+    if b - a > 2.0 { fill(mut v, b - 1.0, y, 1.0, h, inks.edge) }
+    let left = std.num.max(a, 0.0) + 4.0
+    let room = std.num.min(b, sw) - left - 3.0
+    if room > 14.0 {
+        let size = if strip < 14.0 { TINY } else { SMALL }
+        words(mut v, label(r.tracks[track].sound.path), left, y, room, strip, size, DARK, .Left)
+    }
+}
+
 fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
     let c = r.song
     let lanes = r.lanes()
@@ -184,7 +201,7 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
     }
     let any = false
     for t in lanes {
-        any = any || !r.tracks[t].clips.is_empty()
+        any = any || r.tracks[t].audio || !r.tracks[t].clips.is_empty()
         let y = r.lane_y(t) - SONG_TOP
         if y > h || y + r.tracks[t].lane < 0.0 { continue }
         let (plain, picked) = (r.inks(t, .Plain), r.inks(t, .Picked))
@@ -207,6 +224,18 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
             clip_paint(r, mut v, t, i, x0, x1, x0, y, r.tracks[t].lane, inks, sw, false)
             if at is .Clip { edge, .. } && hot && edge != .None {
                 fill(mut v, if edge == .Left { x0 } else { x1 - 2.0 }, y, 2.0, r.tracks[t].lane - 1.0, rgb(STRONG))
+            }
+        }
+        if r.tracks[t].audio {
+            let inks = r.inks(t, .Plain)
+            for i in 0..r.tracks[t].audio_clips.len() {
+                let clip = r.tracks[t].audio_clips[i]
+                if clip.len == 0 { continue }
+                let x0 = c.x_of(clip.start.to_f32())
+                let x1 = c.x_of((clip.start + clip.len).to_f32())
+                if x1 < 0.0 { continue }
+                if x0 > sw { break }
+                audio_paint(r, mut v, t, x0, x1, y, r.tracks[t].lane, inks, sw)
             }
         }
     }

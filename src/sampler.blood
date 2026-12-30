@@ -18,6 +18,16 @@ const COPIES: u64 = 6
 const PLACES: u64 = 128
 const CUTS: u64 = 5
 const TABLE: u64 = 20640
+/// Where the frames of the file itself start, in bytes from the block. The copies are after them.
+pub const FIRST: u64 = (TABLE + PAD * 2) * 4
+
+/// The address of the frames of `s`, as they were decoded: interleaved stereo, 48 kHz. 0 when it
+/// is not open. Audio tracks read them straight from here.
+@budget(max_heap_allocs: 0)
+pub fn data(s: daw.inst.Sample) -> u64 needs { std.Unsafe } {
+    if s.at == 0 { return 0 }
+    std.ffi.Ptr.from_raw<u64>(s.at).read() + FIRST
+}
 
 /// Loops shorter than this are a wave, and their seam is part of the tone.
 const WAVE: f64 = 960.0

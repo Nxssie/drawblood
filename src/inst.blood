@@ -1,5 +1,6 @@
-/// The instruments drawblood brings: a synth, a drum kit and a sampler. All of them take the same
-/// calls, so a track does not care which one it plays on. Nothing here allocates once it is made.
+/// The instruments drawblood brings: a synth, a drum kit, a sampler and an audio track, which is
+/// one WAV file laid on the track. All of them take the same calls, so a track does not care which
+/// one it plays on. Nothing here allocates once it is made.
 namespace daw.inst
 
 /// How many controls an instrument can have. Each goes from 0 to 1000.
@@ -7,7 +8,7 @@ pub const PARAMS: u64 = 24
 
 /// What a track plays on when it is not a plugin.
 @derive(Copy, Eq, Show)
-pub enum Kind { Synth, Drums, Sampler }
+pub enum Kind { Synth, Drums, Sampler, Audio }
 
 /// How each one is named where a plugin would have its path. A sampler's path is its WAV file's.
 pub const DRUMS: str = "builtin:drums"
@@ -20,9 +21,9 @@ pub fn Kind.of(path: str) -> Kind {
 pub fn is_plugin(path: str) -> bool { std.text.ends_with(path, ".vst3") }
 
 @budget(max_heap_allocs: 0)
-pub fn Kind.word(k: Kind) -> u64 { match k { .Synth => 0, .Drums => 1, .Sampler => 2 } }
+pub fn Kind.word(k: Kind) -> u64 { match k { .Synth => 0, .Drums => 1, .Sampler => 2, .Audio => 3 } }
 @budget(max_heap_allocs: 0)
-pub fn Kind.from_word(w: u64) -> Kind { if w == 1 { .Drums } else if w == 2 { .Sampler } else { .Synth } }
+pub fn Kind.from_word(w: u64) -> Kind { if w == 1 { .Drums } else if w == 2 { .Sampler } else if w == 3 { .Audio } else { .Synth } }
 
 /// A control, as its panel shows it.
 /// Those in a row with the same `group` go together under that title.
@@ -34,6 +35,7 @@ pub fn params(k: Kind) -> Vec<Param> {
         .Synth => daw.synth.params()
         .Drums => daw.drums.params()
         .Sampler => daw.sampler.params()
+        .Audio => []
     }
 }
 
@@ -43,13 +45,14 @@ pub fn text_of(k: Kind, i: u64, value: u32) -> str {
         .Synth => daw.synth.text_of(i, value)
         .Drums => daw.drums.text_of(i, value)
         .Sampler => daw.sampler.text_of(i, value)
+        .Audio => ""
     }
 }
 
 /// A sound to start from: a value for each control.
 pub struct Preset { name: str, params: Vec<u32> }
 
-pub fn presets(k: Kind) -> Vec<Preset> { match k { .Synth => daw.synth.presets(), .Drums => daw.drums.presets(), .Sampler => [] } }
+pub fn presets(k: Kind) -> Vec<Preset> { match k { .Synth => daw.synth.presets(), .Drums => daw.drums.presets(), .Sampler | .Audio => [] } }
 
 /// A sound in memory for the sampler: `frames` interleaved stereo frames at 48 kHz. The plugins'
 /// thread owns the memory and frees it once the realtime thread has let go.
@@ -71,6 +74,7 @@ pub fn Inst.set(mut s: Inst, i: u64, value: u32) {
         .Synth => s.synth.set(i, value)
         .Drums => s.drums.set(i, value)
         .Sampler => s.sampler.set(i, value)
+        .Audio => {}
     }
 }
 
@@ -80,13 +84,14 @@ pub fn Inst.note(mut s: Inst, pitch: u8, vel: f32, on: bool) {
         .Synth => s.synth.note(pitch, vel, on)
         .Drums => s.drums.note(pitch, vel, on)
         .Sampler => s.sampler.note(pitch, vel, on)
+        .Audio => {}
     }
 }
 
 /// Whether it would add anything but silence.
 @budget(max_heap_allocs: 0)
 pub fn Inst.active(s: Inst) -> bool {
-    match s.kind { .Synth => s.synth.active(), .Drums => s.drums.active(), .Sampler => s.sampler.active() }
+    match s.kind { .Synth => s.synth.active(), .Drums => s.drums.active(), .Sampler => s.sampler.active(), .Audio => false }
 }
 
 /// Adds `frames` interleaved stereo frames to `mix`.
@@ -96,6 +101,6 @@ pub fn Inst.render(mut s: Inst, mut mix: [f32], frames: u64) {
         .Synth => s.synth.render(mut mix, frames)
         .Drums => s.drums.render(mut mix, frames)
         // Its sound is in memory that only `daw.out.Voice.host` may read, so it goes with the plugins.
-        .Sampler => {}
+        .Sampler | .Audio => {}
     }
 }

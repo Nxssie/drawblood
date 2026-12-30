@@ -52,10 +52,24 @@ const HELD: u64 = 1 << 40
 @derive(Copy, Eq, Show)
 pub struct Note { start: u32, len: u32, pitch: u8, vel: u8 = 100 }
 
+/// A stretch of an audio track's file, in ticks. `offset` is where in the file it starts, in
+/// frames at 48 kHz. A `len` of 0 marks an empty slot.
+@derive(Copy, Eq, Show)
+pub struct AudioClip { start: u32, len: u32, offset: u32 }
+/// How many stretches of the file an audio track can have.
+pub const MAX_CLIPS: u64 = 64
+
 @budget(max_heap_allocs: 0)
 pub fn frames_of(tick: u64, tempo: u64) -> u64 { tick * SCALE / tempo }
 
 pub fn ticks_of(frame: f64, tempo: u64) -> f64 { frame * tempo.to_f64() / SCALE.to_f64() }
+
+/// The ticks a clip of `frames` frames lasts at `tempo`, rounded up so that no frame of it is left out.
+pub fn ticks_for(frames: u64, tempo: u64) -> u32 {
+    let t = frames.to_f64() * tempo.to_f64() / SCALE.to_f64()
+    let whole = std.f64.floor(t)
+    std.num.min(if t > whole { whole + 1.0 } else { whole }, 1_000_000_000.0).to_u32()
+}
 
 /// The first tick that starts at `frame` or later.
 @budget(max_heap_allocs: 0)
@@ -138,6 +152,8 @@ pub enum Cmd {
     Curve { target: u16, slot: u8, tick: u32, value: u16 }
     /// Empties a curve.
     ClearCurve { target: u16 }
+    /// Puts an audio clip in `slot`, replacing what was there. Code 25 in the queue.
+    Clip { track: u8, slot: u8, start: u32, len: u32, offset: u32 }
 }
 
 /// What a track plays on: one of our instruments, or a plugin. A plugin wants the notes of a whole cycle
@@ -208,6 +224,10 @@ pub struct Part {
     /// for all of them and for kicks.
     beats: [u64; 2] = [0u64; 2]
     at: u64 = 0
+    /// An audio track plays `sample` where its `clips` say, and has no notes.
+    audio: bool = false
+    sample: daw.inst.Sample = daw.inst.Sample {}
+    clips: Vec<AudioClip> = Vec.filled(MAX_CLIPS, AudioClip { start: 0, len: 0, offset: 0 })
     /// Its loudest sample since the window last looked.
     peak: f32 = 0.0
 }
@@ -239,6 +259,7 @@ fn Part.silence(mut p: Part) { for i in 0..128u64 { p.release(i) } }
 /// Sounds a note for `frames`, cutting the one that held the same pitch.
 @budget(max_heap_allocs: 0)
 fn Part.start(mut p: Part, pitch: u8, vel: u8, frames: u64) {
+    if p.audio { return }
     let i = pitch.to_u64() % 128
     p.release(i)
     p.synth.note(i, vel.to_f32() / 127.0, true)
@@ -486,6 +507,12 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
         .Master { level } => s.bus.level = level.to_f32() / 1000.0
         .Param { track, index, value } => s.parts[track.to_u64() % MAX_TRACKS].synth.own.set(index.to_u64(), value)
         .Host { .. } | .Load => {}
+        .Clip { track, slot, start, len, offset } => {
+            let k = track.to_u64()
+            let i = slot.to_u64()
+            if k >= MAX_TRACKS || i >= MAX_CLIPS { return }
+            s.parts[k].clips[i] = AudioClip { start, len, offset }
+        }
         .Effect { index, value } => s.bus.set(index.to_u64(), value)
         .Curve { target, slot, tick, value } => {
             if target.to_u64() >= CURVE_SLOTS || slot.to_u64() >= daw.curve.MAX_POINTS { return }
@@ -525,7 +552,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
 /// Leaves in every track's `one` the next `frames` frames, and in `mix` only the metronome. Tracks
 /// on a plugin only write down their notes. Then the plugins go, and `Song.mix` puts it together.
 @budget(max_heap_allocs: 0)
-pub fn Song.render(mut s: Song, mut mix: [f32], frames: u64) {
+pub fn Song.render(mut s: Song, mut mix: [f32], frames: u64) needs { std.Unsafe } {
     let at = s.here()
     // Every track walks the same frames from the same place, and none looks at another.
     for k in 0..MAX_TRACKS { s.parts[k].walk(at, frames) }
@@ -558,6 +585,7 @@ fn Walk.span(w: Walk, frames: u64) -> (u64, u64, u64, u64) {
 /// Whether nothing sounds in the `frames` from `start`. A plugin always has to be asked.
 @budget(max_heap_allocs: 0)
 pub fn Part.quiet(p: Part, start: Walk, frames: u64) -> bool {
+    if p.audio { return p.audio_quiet(start, frames) }
     if p.synth.hosted || p.held[0] | p.held[1] != 0 || p.synth.own.active() { return false }
     if !start.playing { return true }
     let w = start
@@ -572,6 +600,68 @@ pub fn Part.quiet(p: Part, start: Walk, frames: u64) -> bool {
     true
 }
 
+/// Whether no clip of an audio track sounds in the `frames` from `start`.
+@budget(max_heap_allocs: 0)
+fn Part.audio_quiet(p: Part, start: Walk, frames: u64) -> bool {
+    if !start.playing || p.sample.frames == 0 { return true }
+    let w = start
+    let done: u64 = 0
+    while done < frames {
+        let (from, span, _hi, next) = w.span(frames - done)
+        for c in p.clips {
+            if c.len == 0 { continue }
+            let begin = frames_of(c.start.to_u64(), w.tempo)
+            let end = frames_of(c.start.to_u64() + c.len.to_u64(), w.tempo)
+            if begin < from + span && end > from && c.offset.to_u64() < p.sample.frames { return false }
+        }
+        w.next = next
+        w.from = from + span
+        done += span
+    }
+    true
+}
+
+/// Adds the frames of the audio clips that fall in `from` to `from + span` to `one`.
+@budget(max_heap_allocs: 0)
+fn Part.audio_span(mut p: Part, from: u64, span: u64, tempo: u64, done: u64) needs { std.Unsafe } {
+    let base = daw.sampler.data(p.sample)
+    if base == 0 { return }
+    let out = std.ffi.Ptr.from_raw<f32>(base)
+    let end_of = from + span
+    for c in p.clips {
+        if c.len == 0 { continue }
+        let begin = frames_of(c.start.to_u64(), tempo)
+        let end = frames_of(c.start.to_u64() + c.len.to_u64(), tempo)
+        if begin >= end_of || end <= from { continue }
+        let a = std.num.max(begin, from)
+        let b = std.num.min(end, end_of)
+        let at = a - begin + c.offset.to_u64()
+        let n = std.num.min(b - a, p.sample.frames - std.num.min(at, p.sample.frames))
+        for j in 0..n {
+            let i = (done + (a - from) + j) * 2
+            let s = (at + j) * 2
+            p.one[i] += out.read_at(s)
+            p.one[i + 1] += out.read_at(s + 1)
+            p.silent = 0
+        }
+    }
+}
+
+/// Plays the audio clips of a whole cycle.
+@budget(max_heap_allocs: 0)
+fn Part.walk_audio(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe } {
+    if !start.playing || p.sample.frames == 0 { return }
+    let w = start
+    let done: u64 = 0
+    while done < frames {
+        let (from, span, _hi, next) = w.span(frames - done)
+        p.audio_span(from, span, w.tempo, done)
+        w.next = next
+        w.from = from + span
+        done += span
+    }
+}
+
 /// Leaves `one` silent.
 @budget(max_heap_allocs: 0)
 pub fn Part.rest(mut p: Part, frames: u64) {
@@ -581,8 +671,13 @@ pub fn Part.rest(mut p: Part, frames: u64) {
 }
 
 @budget(max_heap_allocs: 0)
-pub fn Part.walk(mut p: Part, start: Walk, frames: u64) {
+pub fn Part.walk(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe } {
     p.rest(frames)
+    if p.audio {
+        p.walk_audio(start, frames)
+        p.at = 0
+        return
+    }
     if p.quiet(start, frames) { return }
     p.silent = 0
     let w = start
@@ -815,6 +910,7 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .Curve { target, slot, tick, value } => (23 | target.to_u64() << 8 | slot.to_u64() << 24 | tick.to_u64() << 32, 0, value.to_u64())
         .ClearCurve { target } => (24 | target.to_u64() << 8, 0, 0)
         .Swing { swing } => (19, swing.part.to_u64() << 1 | if swing.eighths { 1 } else { 0 }, 0)
+        .Clip { track, slot, start, len, offset } => (25 | track.to_u64() << 8 | slot.to_u64() << 12 | start.to_u64() << 20, len.to_u64() | offset.to_u64() << 32, 0)
     }
     let i = tail % QUEUE * 3
     l.words[i].store(a, .Relaxed)
@@ -861,6 +957,7 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         23 => .Curve { target: ((a >> 8) & 0xffff).to_u16(), slot: ((a >> 24) & 0xff).to_u8(), tick: (a >> 32).to_u32(), value: (d & 0xffff).to_u16() }
         24 => .ClearCurve { target: ((a >> 8) & 0xffff).to_u16() }
         19 => .Swing { swing: Swing { part: (b >> 1).to_u32(), eighths: b & 1 == 1 } }
+        25 => .Clip { track: (a >> 8 & 0xf).to_u8(), slot: (a >> 12 & 0x3f).to_u8(), start: (a >> 20).to_u32(), len: (b & 0xffff_ffff).to_u32(), offset: (b >> 32).to_u32() }
         _ => .Host { track: b.to_u8() }
     })
 }
