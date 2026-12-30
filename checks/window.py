@@ -36,8 +36,9 @@ key('Next'); r=rec('next',3); r.wait(); l=levels('next'); ok('and goes along wit
 # Automation through the AI, heard in the sound: the pad's level at zero by beat 2 then back up.
 m.call('set_track',track=3,volume_db=0)
 err,txt=m.call('set_automation',target='track 3 level',points=[[0,1],[2,0],[4,1]]); ok('AI draws automation',not err,txt)
-s2=song(); ok('and it is in the song',s2['automation'][0]['target']=='track 3 level' and len(s2['automation'][0]['points'])==3)
-m.call('undo'); ok('undo takes the curve away',song()['automation']==[])
+s2=song(); mine=[c for c in s2['automation'] if c['target']=='track 3 level']; ok('and it is in the song',len(mine)==1 and len(mine[0]['points'])==3)
+n0c=len([c for c in s2['automation'] if c['target']!='track 3 level'])
+m.call('undo'); s3=song(); ok('undo takes the curve away',len(s3['automation'])==n0c)
 # the AI waits for the mouse
 S.run('import -window root /out/a.png',shell=True)
 sh('xdotool mousemove 700 650 mousedown 1'); sh('xdotool mousemove_relative 30 0'); time.sleep(.3)
