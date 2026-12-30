@@ -22,6 +22,8 @@ pub enum Menus {
     Auto
     /// The effect of a track.
     Fx { track: u64 }
+    /// The input source audio is captured from.
+    Input
 }
 
 /// An open list and the point of the window it grows from: down, or up if there is no room.
@@ -33,14 +35,17 @@ pub const ITEM_H: f32 = 20.0
 
 /// The name of the line in "File" that turns the count-in on or off.
 const COUNT_IN: str = "Count-in before recording"
+/// The lines in "File" for the input source and its monitoring.
+const AUDIO_INPUT: str = "Audio input..."
+const MONITOR_INPUT: str = "Monitor input"
 
 /// The list under "File".
-const FILES: [(str, Msg); 15] = [
+const FILES: [(str, Msg); 17] = [
     ("New song   Ctrl+N", .Do { wish: .New }), ("Open...   Ctrl+O", .Do { wish: .Open }), ("Save   Ctrl+S", .Save), ("Save as...", .Do { wish: .SaveAs })
     ("Export song...   Ctrl+R", .Do { wish: .Export }), ("Export loop...", .Do { wish: .ExportLoop }), ("Export stems...", .Do { wish: .ExportStems })
     ("Import MIDI...", .Do { wish: .ImportMidi }), ("Export MIDI...", .Do { wish: .ExportMidi })
-    ("Open the demo song", .Do { wish: .Demo }), (COUNT_IN, .CountIn), ("Change layout   Ctrl+L", .Relayout), ("Audio buffer...", .Buffers)
-    ("Keyboard shortcuts   F1", .Help), ("Quit   Ctrl+Q", .Quit)
+    ("Open the demo song", .Do { wish: .Demo }), (COUNT_IN, .CountIn), (MONITOR_INPUT, .Monitor), (AUDIO_INPUT, .Inputs)
+    ("Change layout   Ctrl+L", .Relayout), ("Audio buffer...", .Buffers), ("Keyboard shortcuts   F1", .Help), ("Quit   Ctrl+Q", .Quit)
 ]
 
 /// The buffers there are to choose from: the smaller, the sooner a key is heard; the larger, the
@@ -56,6 +61,7 @@ pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
         .Files => {
             for f in FILES {
                 if f.0 == COUNT_IN { out.push(("$COUNT_IN   ${if r.count_in { "on" } else { "off" }}", r.count_in)) }
+                else if f.0 == MONITOR_INPUT { out.push(("$MONITOR_INPUT   ${if r.monitor { "on" } else { "off" }}", r.monitor)) }
                 else { out.push((f.0.clone(), false)) }
             }
             for path in r.recent { out.push((song_label(path), false)) }
@@ -93,6 +99,13 @@ pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
             out.push(("None", now.is_empty()))
             for path in r.fx_choices() { out.push((label(path), path == now)) }
             out.push(("Bypass   ${if r.tracks[track].fx_on { "off" } else { "on" }}", !r.tracks[track].fx_on))
+        }
+        .Input => {
+            out.push(("Default source", r.input.is_empty()))
+            for s in r.input_sources {
+                let text = if s.1.is_empty() { s.0.clone() } else { s.1.clone() }
+                out.push((text, s.0 == r.input))
+            }
         }
     }
     out
@@ -173,6 +186,10 @@ fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
             if i == 0 { r.set_fx(track, "") }
             else if i <= all.len() { r.set_fx(track, all[i - 1].clone()) }
             else if i == all.len() + 1 { r.set_fx_on(track, !r.tracks[track].fx_on) }
+        }
+        .Input => {
+            if i == 0 { r.set_input("") }
+            else if i - 1 < r.input_sources.len() { let name = r.input_sources[i - 1].0.clone(); r.set_input(name) }
         }
     }
     .None

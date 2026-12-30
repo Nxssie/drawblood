@@ -40,7 +40,8 @@ pub struct RecAudio {
 @derive(Copy, Eq, Show)
 pub enum RecStep {
     Begin
-    Go { start: u32 }
+    Go { start: u32, delay: u64 }
+    Monitor { on: bool }
     Stop
     Cancel
 }
@@ -76,6 +77,53 @@ fn Roll.cancel_armed_audio(mut r: Roll) {
     }
 }
 
+/// Gives up an audio take that is armed or recording: the capture thread drops it, no clip is
+/// made and there is no step to undo. Returns whether there was a take to cancel.
+fn Roll.cancel_audio(mut r: Roll) -> bool {
+    if r.counting() {
+        r.cancel_count_in()
+        return true
+    }
+    let .Some(a) = r.rec_audio else { return false }
+    if a.stopping { return false }
+    let was = a.was_playing
+    r.rec_audio = .None
+    r.rec_audio_steps.push(.Cancel)
+    if !was && r.playing { play(mut r) }
+    r.says = "Take cancelled"
+    true
+}
+
+/// What the chosen input is called in notices: its description if one was found, or its node name.
+pub fn Roll.input_label(r: Roll) -> str {
+    if r.input.is_empty() { return "default" }
+    for s in r.input_sources { if s.0 == r.input && !s.1.is_empty() { return s.1.clone() } }
+    r.input.clone()
+}
+
+/// Chooses the input node to capture. Empty is PipeWire's default source. A take being armed or
+/// recorded is cancelled and started again on the new input.
+pub fn Roll.set_input(mut r: Roll, name: str) {
+    if r.input == name { return }
+    r.input = name.clone()
+    let label = r.input_label()
+    if r.rec_audio is .Some(a) {
+        if a.stopping {
+            r.says = "Audio input: $label"
+            return
+        }
+        let track = a.track
+        let started = a.started
+        if r.counting() { r.cancel_count_in() } else { let _ = r.cancel_audio() }
+        if track == r.cur && track < r.tracks.len() && r.is_alive(track) && r.tracks[track].audio {
+            // A take that was already recording starts again at once; an armed one counts in again.
+            if started && !r.playing { play(mut r) }
+            r.start_audio()
+        }
+    }
+    r.says = "Audio input: $label"
+}
+
 /// Asks the capture thread to finish the take being recorded.
 fn Roll.stop_audio(mut r: Roll) {
     if r.rec_audio is .Some(a) {
@@ -104,8 +152,9 @@ pub fn Roll.audio_go(mut r: Roll) {
             let path = a.path.clone()
             let was = a.was_playing
             let start = std.num.max(r.head, 0.0)
+            let delay = std.num.min(r.rec_delay, daw.out.MAX_FRAMES * 4)
             r.rec_audio = .Some(RecAudio { track, start_tick: start, started: true, path, stopping: false, was_playing: was })
-            r.rec_audio_steps.push(.Go { start: std.num.max(round_to(start, 1.0), 0.0).to_u32() })
+            r.rec_audio_steps.push(.Go { start: std.num.max(round_to(start, 1.0), 0.0).to_u32(), delay })
             r.says = "Recording audio..."
         }
     }

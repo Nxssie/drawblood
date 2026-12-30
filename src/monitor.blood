@@ -1,0 +1,108 @@
+/// The input monitor: a lock-free ring the capture callback writes when monitoring is on and the
+/// output callback mixes into what it plays, before the limiter. It never allocates or locks in
+/// either callback. `on` says whether monitoring is wanted; when it is off the ring is emptied.
+namespace daw.monitor
+
+/// The ring holds 2^12 frames, about 85 ms at 48 kHz. It must be a power of two.
+pub const FRAMES: u64 = 1 << 12
+
+/// A single-producer, single-consumer ring of interleaved stereo f32 frames, with a gate.
+pub struct Ring {
+    base: u64
+    frames: u64
+    head: std.sync.Atomic<u64>
+    tail: std.sync.Atomic<u64>
+    on: std.sync.Atomic<u64>
+}
+
+/// Allocates a monitor ring of `frames` frames; it must be a power of two.
+pub fn ring_new(frames: u64) -> std.sync.Shared<Ring> needs { daw.vst3.Sys, std.Unsafe } {
+    let cap = if frames == 0 { FRAMES } else { frames }
+    let base = daw.vst3.Sys.calloc(cap * 2, 4)
+    std.sync.Shared.new(Ring { base, frames: cap, head: std.sync.Atomic.new(0u64), tail: std.sync.Atomic.new(0u64), on: std.sync.Atomic.new(0u64) })
+}
+
+/// Frees the memory of a ring that nobody else holds any more.
+pub fn ring_close(move r: std.sync.Shared<Ring>) needs { daw.vst3.Sys, std.Unsafe } {
+    match std.sync.Shared.try_unwrap(move r) {
+        .Ok(ring) => if ring.base != 0 { daw.vst3.Sys.free(ring.base) }
+        .Err(left) => std.sync.Shared.release(move left)
+    }
+}
+
+/// Turns monitoring on or off. Off also empties what was waiting.
+pub fn Ring.set_on(r: Ring, on: bool) {
+    r.on.store(if on { 1u64 } else { 0u64 }, .Release)
+    if !on { let _ = r.clear() }
+}
+
+/// Whether monitoring is on.
+pub fn Ring.on(r: Ring) -> bool { r.on.load(.Acquire) != 0 }
+
+/// How many frames are waiting to be mixed.
+pub fn Ring.ready(r: Ring) -> u64 {
+    let head = r.head.load(.Acquire)
+    let tail = r.tail.load(.Acquire)
+    if head > tail { head - tail } else { 0 }
+}
+
+/// Empties what is waiting. Returns how many frames were there.
+pub fn Ring.clear(r: Ring) -> u64 {
+    let tail = r.tail.load(.Acquire)
+    let head = r.head.load(.Acquire)
+    if head <= tail { return 0 }
+    r.tail.store(head, .Release)
+    head - tail
+}
+
+/// Copies `frames` interleaved stereo f32 frames from `src` (each `stride` bytes apart) into the
+/// ring, if monitoring is on. When it is full it keeps what fits and counts the rest as dropped.
+/// Returns the frames kept.
+@budget(max_heap_allocs: 0)
+pub fn Ring.push(r: Ring, src: u64, frames: u64, stride: u64) -> u64 needs { std.Unsafe } {
+    if r.base == 0 || frames == 0 || r.on.load(.Acquire) == 0 { return 0 }
+    let step = if stride >= 8 { stride } else { 8 }
+    let head = r.head.load(.Relaxed)
+    let tail = r.tail.load(.Acquire)
+    let used = if head >= tail { head - tail } else { 0 }
+    let free = if used >= r.frames { 0 } else { r.frames - used }
+    let take = std.num.min(frames, free)
+    for i in 0..take {
+        let at = ((head + i) & (r.frames - 1)) * 2
+        let from = src + i * step
+        let l = std.ffi.Ptr.from_raw<f32>(from).read()
+        let rr = std.ffi.Ptr.from_raw<f32>(from + 4).read()
+        std.ffi.MutPtr.from_raw<f32>(r.base + at * 4).write(l)
+        std.ffi.MutPtr.from_raw<f32>(r.base + at * 4 + 4).write(rr)
+    }
+    if take > 0 { r.head.store(head + take, .Release) }
+    take
+}
+
+/// Adds what has been captured into `mix`, up to `frames` stereo frames. When monitoring is off or
+/// nothing is waiting, `mix` is left as it was and the ring is emptied. If more than one cycle is
+/// waiting, the oldest is dropped so the monitor stays close to what is played.
+@budget(max_heap_allocs: 0)
+pub fn Ring.mix(r: Ring, mut mix: [f32], frames: u64) needs { std.Unsafe } {
+    if r.base == 0 || frames == 0 { return }
+    if r.on.load(.Acquire) == 0 {
+        let _ = r.clear()
+        return
+    }
+    if r.ready() == 0 { return }
+    let head = r.head.load(.Acquire)
+    let tail = r.tail.load(.Acquire)
+    if head - tail > frames {
+        tail = head - frames
+        r.tail.store(tail, .Release)
+    }
+    let n = std.num.min(frames, head - tail)
+    for i in 0..n {
+        let at = ((tail + i) & (r.frames - 1)) * 2
+        let l = std.ffi.Ptr.from_raw<f32>(r.base + at * 4).read()
+        let rr = std.ffi.Ptr.from_raw<f32>(r.base + at * 4 + 4).read()
+        mix[i * 2] += l
+        mix[i * 2 + 1] += rr
+    }
+    if n > 0 { r.tail.store(tail + n, .Release) }
+}

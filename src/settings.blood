@@ -7,6 +7,8 @@
 ///     buffer 128
 ///     browser 220 on off
 ///     count_in on
+///     monitor off
+///     input NAME
 ///     folder /PATH/TO/SAMPLES
 ///     recent /PATH/TO/SONG.vein
 ///
@@ -14,14 +16,16 @@
 /// many frames the sound card asks for at a time.
 /// `browser` is how wide that is and whether it shows in the split layout and in the full one, and
 /// each `folder` is one the user added to it. Songs go from the last one opened to the first.
-/// `count_in` says whether recording from stopped starts with a bar of clicks.
+/// `count_in` says whether recording from stopped starts with a bar of clicks. `monitor` says
+/// whether the input is heard while a take is armed or recording, and `input` names the PipeWire
+/// node to capture (none is the default source).
 namespace daw.settings
 
 /// How many songs are remembered.
 const RECENT: u64 = 8
 
 @derive(Eq)
-pub struct Settings { layout: daw.roll.Layout = .Split, w: f32 = 1280.0, h: f32 = 800.0, detail_h: f32 = 340.0, buffer: u32 = 128, recent: Vec<str> = [], browser_w: f32 = 220.0, browser: bool = true, browser_full: bool = false, folders: Vec<str> = [], count_in: bool = true }
+pub struct Settings { layout: daw.roll.Layout = .Split, w: f32 = 1280.0, h: f32 = 800.0, detail_h: f32 = 340.0, buffer: u32 = 128, recent: Vec<str> = [], browser_w: f32 = 220.0, browser: bool = true, browser_full: bool = false, folders: Vec<str> = [], count_in: bool = true, input: str = "", monitor: bool = false }
 
 /// The number in word `i`, if it is there and makes sense.
 priv fn number(w: Vec<str>, i: u64, low: u32, high: u32) -> Option<u32> {
@@ -52,6 +56,9 @@ pub fn read(text: str) -> Settings {
         } }
         else if l == "count_in off" { s.count_in = false }
         else if l == "count_in on" { s.count_in = true }
+        else if l == "monitor off" { s.monitor = false }
+        else if l == "monitor on" { s.monitor = true }
+        else if w[0] == "input" && l.len() > 6 { s.input = std.text.trim(l[6..l.len()]).clone() }
         else if w[0] == "folder" && l.len() > 7 { s.folders.push(l[7..l.len()].clone()) }
         else if w[0] == "recent" && l.len() > 7 && s.recent.len() < RECENT { s.recent.push(l[7..l.len()].clone()) }
     }
@@ -59,7 +66,8 @@ pub fn read(text: str) -> Settings {
 }
 
 pub fn write(s: Settings) -> str {
-    let out = "layout ${if s.layout == .Full { "full" } else { "split" }}\nwindow ${s.w.to_u32()} ${s.h.to_u32()}\ndetail ${s.detail_h.to_u32()}\nbuffer ${s.buffer}\nbrowser ${s.browser_w.to_u32()} ${if s.browser { "on" } else { "off" }} ${if s.browser_full { "on" } else { "off" }}\ncount_in ${if s.count_in { "on" } else { "off" }}\n"
+    let out = "layout ${if s.layout == .Full { "full" } else { "split" }}\nwindow ${s.w.to_u32()} ${s.h.to_u32()}\ndetail ${s.detail_h.to_u32()}\nbuffer ${s.buffer}\nbrowser ${s.browser_w.to_u32()} ${if s.browser { "on" } else { "off" }} ${if s.browser_full { "on" } else { "off" }}\ncount_in ${if s.count_in { "on" } else { "off" }}\nmonitor ${if s.monitor { "on" } else { "off" }}\n"
+    if !s.input.is_empty() { out.push("input ${s.input}\n") }
     for p in s.folders { out.push("folder $p\n") }
     for p in s.recent { out.push("recent $p\n") }
     out

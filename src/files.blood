@@ -35,6 +35,8 @@ pub enum Job {
     Settings { path: str, text: str }
     /// Lists a folder for line `node` of the browser.
     Folder { node: u64, path: str }
+    /// Lists the PipeWire audio inputs.
+    Inputs
     Quit
 }
 
@@ -53,6 +55,8 @@ pub enum News {
     /// An audio take from the input: `start` is the tick it began at and `frames` its length.
     /// `why` is empty when the file was written.
     Recorded { track: u64, start: u32, path: str, frames: u64, why: str }
+    /// The audio inputs PipeWire offers, as (node.name, node.description).
+    Inputs { sources: Vec<(str, str)> }
 }
 
 /// What there was in a song's place.
@@ -199,7 +203,7 @@ fn read_midi(path: str) -> Found needs { std.sys.Fs } {
 }
 
 /// The thread that reads and writes, one thing after another, until it is asked to quit.
-pub fn run(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn run(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => .Quit }
         match move job {
@@ -218,6 +222,10 @@ pub fn run(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { st
             .Folder { node, path } => {
                 let listing = daw.roll.read_folder(path)
                 let _ = news.send(.Folder { node, path, listing })
+            }
+            .Inputs => {
+                let sources = daw.capture.sources()
+                let _ = news.send(.Inputs { sources })
             }
             .Quit => break
         }
@@ -399,6 +407,8 @@ pub fn Files.adopt(mut f: Files, mut r: daw.roll.Roll, move song: daw.roll.Roll)
     carry(mut r, move song)
     r.recent = f.settings.recent.clone()
     r.buffer = f.settings.buffer
+    r.input = f.settings.input.clone()
+    r.monitor = f.settings.monitor
     r.browse_song(daw.vein.folder(f.doc.path))
 }
 
@@ -416,6 +426,9 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     song.velocity = r.velocity
     song.click = r.click
     song.count_in = r.count_in
+    song.input = r.input.clone()
+    song.monitor = r.monitor
+    song.rec_delay = r.rec_delay
     song.help = r.help
     song.buffer = r.buffer
     song.chord = r.chord
@@ -472,6 +485,7 @@ pub fn Files.hurried(f: Files) -> bool { f.coming is .Some(_) || f.box != 0 }
 /// time to close the window.
 pub fn step(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: Wires) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     f.capture(mut r, w)
+    f.inputs(mut r, w)
     loop {
         match move w.news.try_recv() {
             .Ok(n) => {
@@ -522,13 +536,25 @@ fn Files.capture(mut f: Files, mut r: daw.roll.Roll, w: Wires) needs { std.sys.F
                         daw.capture.take_path(f.doc.path, f.home, stamp)
                     } else { a.path.clone() }
                     r.rec_audio = .Some(daw.roll.RecAudio { track, path: path.clone(), start_tick: a.start_tick, started: a.started, stopping: a.stopping, was_playing: a.was_playing })
-                    let _ = w.rec_orders.send(.Begin { track, path })
+                    let _ = w.rec_orders.send(.Begin { track, path, input: r.input.clone(), monitor: r.monitor })
                 }
             }
-            .Go { start } => { let _ = w.rec_orders.send(.Go { start }) }
+            .Go { start, delay } => { let _ = w.rec_orders.send(.Go { start, delay }) }
+            .Monitor { on } => { let _ = w.rec_orders.send(.Monitor { on }) }
             .Stop => { let _ = w.rec_orders.send(.Stop) }
             .Cancel => { let _ = w.rec_orders.send(.Cancel) }
         }
+    }
+}
+
+/// Asks for the audio inputs when the window wants them, and keeps the chosen input and monitor
+/// in the settings.
+fn Files.inputs(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
+    if std.mem.replace(mut r.input_ask, false) { let _ = w.jobs.send(.Inputs) }
+    if r.input != f.settings.input || r.monitor != f.settings.monitor {
+        f.settings.input = r.input.clone()
+        f.settings.monitor = r.monitor
+        f.keep(w)
     }
 }
 
@@ -818,6 +844,8 @@ pub fn Files.close(mut f: Files, r: daw.roll.Roll, w: Wires) {
     f.settings.w = r.w
     f.settings.h = r.h
     f.settings.count_in = r.count_in
+    f.settings.input = r.input.clone()
+    f.settings.monitor = r.monitor
     f.take_browser(r)
     f.keep(w)
 }
@@ -903,6 +931,7 @@ fn Files.hear(mut f: Files, mut r: daw.roll.Roll, move n: News, w: Wires) {
                 else { "Exported $count stems in $where" }
         }
         .Recorded { track, start, path, frames, why } => f.recorded(mut r, track, start, path, frames, why)
+        .Inputs { sources } => r.input_sources = sources
     }
 }
 
