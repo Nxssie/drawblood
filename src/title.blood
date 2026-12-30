@@ -70,7 +70,7 @@ fn Roll.find_notes(mut r: Roll) -> bool {
 const FRAMED: u32 = 30_720
 
 /// The clip from side to side, or its first bars if it is long, and its notes from top to bottom.
-fn Roll.frame_notes(mut r: Roll) {
+pub fn Roll.frame_notes(mut r: Roll) {
     let p = r.place(.Notes)
     let h = r.grid_h()
     let (from, to) = (0u32, std.u32.MAX)

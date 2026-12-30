@@ -1,0 +1,41 @@
+/// Zoom-to-fit. In the piano roll it frames the clip that is shown, as it is first opened; in the
+/// arrangement it frames every clip of the song from side to side. `Z`.
+namespace daw.roll
+
+/// Whether the keys go to the piano roll now: it is the main view, or it was the last one clicked.
+fn Roll.on_roll(r: Roll) -> bool {
+    if r.layout == .Full { return r.view == .Notes }
+    if r.place(.Notes).h > 0.0 && !r.on_song { return true }
+    r.view == .Notes
+}
+
+/// Frames what is in view, as far as a whole frame allows and no further than the edges.
+pub fn Roll.fit_view(mut r: Roll) {
+    if r.busy() { return }
+    if r.on_roll() { r.frame_notes() } else if r.view != .Mixer { r.fit_song() }
+}
+
+/// Fits the whole song in the arrangement: from its first start to its last end, with a little air
+/// at both sides, or the loop when there are no clips.
+pub fn Roll.fit_song(mut r: Roll) {
+    let lo: f32 = 1.0e12
+    let hi: f32 = -1.0e12
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) { continue }
+        for c in r.tracks[i].clips {
+            if c.end() <= c.start { continue }
+            lo = std.num.min(lo, c.start.to_f32())
+            hi = std.num.max(hi, c.end().to_f32())
+        }
+    }
+    if hi <= lo {
+        lo = r.loop_from
+        hi = r.loop_from + std.num.max(r.loop_ticks, 1.0)
+    }
+    let span = std.num.max(hi - lo, 1.0)
+    let room = std.num.max(r.song_w() - SONG_L * 2.0, 1.0)
+    r.song.per_tick = std.num.clamp(room / (span * 1.04), 0.0001, 0.5)
+    r.song.x = std.num.max(lo - span * 0.02, 0.0)
+    r.song.y = 0.0
+    r.song_fit()
+}

@@ -428,6 +428,8 @@ pub enum Msg {
     /// Turns the computer keyboard into a piano, or back.
     Piano
     Do { wish: Wish }
+    /// Frames what is in view: the clip of the notes, or the whole song.
+    Fit
     Help
     /// The list of buffers, where that of "File" was.
     Buffers
@@ -613,6 +615,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Humanise => r.humanise()
         .Piano => r.toggle_piano()
         .Do { wish } => r.wish = .Some(wish)
+        .Fit => r.fit_view()
         .Help => r.show_help()
         .Buffers => {
             let p = r.place(.Bar)

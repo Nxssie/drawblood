@@ -442,6 +442,8 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     if !r.piano.on {
         v.key(ui.KeyIn.Char { ch: 'e' }, none, .Editor)
         v.key(ui.KeyIn.Char { ch: 'k' }, none, .Piano)
+        v.key(ui.KeyIn.Char { ch: 'z' }, none, .Fit)
+        v.key(ui.KeyIn.Char { ch: 'Z' }, shift, .Fit)
     }
     v.key(ui.KeyIn.Char { ch: 'k' }, ctrl, .Piano)
     v.key(ui.KeyIn.Char { ch: 'r' }, none, .Record)
