@@ -418,6 +418,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
     let shift = ui.Mods { shift: true }
     v.key(ui.KeyIn.Escape, none, .Escape)
+    v.key(ui.KeyIn.Escape, shift, .SessionStop)
     v.key(ui.KeyIn.Enter, none, .Enter)
     v.key(ui.KeyIn.Delete, none, .Delete)
     v.key(ui.KeyIn.Backspace, none, .Delete)
@@ -475,7 +476,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Space, none, .PlayStop)
     v.key(ui.KeyIn.Space, shift, .PlayAlone)
     v.key(ui.KeyIn.Home, none, .Rewind)
-    v.key(ui.KeyIn.Tab, none, .Show { view: if r.layout == .Split { if r.view == .Mixer { .Song } else { .Mixer } } else if r.view == .Notes { .Song } else { .Notes } })
+    v.key(ui.KeyIn.Tab, none, .Show { view: if r.layout == .Split { if r.view == .Mixer { .Session } else if r.view == .Session { .Song } else { .Mixer } } else if r.view == .Notes { .Song } else if r.view == .Song { .Mixer } else if r.view == .Mixer { .Session } else { .Notes } })
     v.key(ui.KeyIn.Tab, shift, .Open { detail: if r.detail == .Notes || r.layout == .Full { .Sound } else { .Notes } })
     v.key(ui.KeyIn.Char { ch: 'l' }, ctrl, .Relayout)
     v.key(ui.KeyIn.Char { ch: 'q' }, ctrl, .Quit)

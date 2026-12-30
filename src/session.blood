@@ -1,0 +1,344 @@
+/// The session view: a grid of scenes (columns) and tracks (rows), where each cell is one of the
+/// track's clips, launched live and looped over the arrangement. The clips are the ones already in
+/// the arrangement; nothing here is saved to the song. The realtime thread plays them by
+/// `Cmd.Session`, `Cmd.SessionStop` and `Cmd.SessionClear` (codes 40..42), and a scene column, a
+/// cell, a track head or "Stop all" only sends those. Launching or stopping while the song plays
+/// waits for the next bar; launching while stopped starts the transport from tick 0 at once.
+namespace daw.roll
+
+pub const SESSION_HEAD_W: f32 = 148.0
+pub const SESSION_ROW_H: f32 = 40.0
+/// The row of scene numbers, and "Stop all" at its left.
+pub const SESSION_TOP: f32 = 28.0
+/// The session always shows at least this many scene columns.
+const LEAST_COLUMNS: u64 = 8
+
+/// What a track does in the session view.
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    /// Playing the arrangement.
+    Idle
+    /// A clip launched and waiting for its bar (`at`).
+    Pending { clip: u32, at: u32 }
+    /// This clip is looping over the arrangement.
+    Playing { clip: u32 }
+    /// Waiting for its bar (`at`) to return to the arrangement.
+    Stopping { clip: u32, at: u32 }
+}
+
+/// Only the window knows it: which cell of each track is on or about to be, and the head last
+/// seen so that a tick past the end of the loop can be told from one before it.
+pub struct Session {
+    lanes: Vec<Stage> = []
+    head: f32 = 0.0
+}
+
+/// What is under a point of the session grid.
+@derive(Copy, Eq, Show)
+pub enum SessionHit { StopAll, Scene { col: u64 }, Head { track: u64 }, Cell { track: u64, col: u64 }, None }
+
+pub fn Roll.session_lane(r: Roll, track: u64) -> Stage {
+    if track < r.session.lanes.len() { r.session.lanes[track] } else { .Idle }
+}
+
+fn Roll.set_session_lane(mut r: Roll, track: u64, s: Stage) {
+    let need = track + 1
+    if r.session.lanes.len() < need {
+        r.session.lanes.reserve(need - r.session.lanes.len())
+        while r.session.lanes.len() < need { r.session.lanes.push(.Idle) }
+    }
+    r.session.lanes[track] = s
+}
+
+/// Forgets what the session view showed, with nothing sent to the realtime thread.
+pub fn Roll.drop_session(mut r: Roll) { r.session = Session {} }
+
+/// Back to the arrangement on every track, if anything was on.
+fn Roll.clear_session(mut r: Roll) {
+    let live = r.session.lanes.any({ s => s != .Idle })
+    r.session = Session {}
+    if live { r.outbox.push(.SessionClear) }
+}
+
+/// The tracks of the grid, alive ones only, from the top.
+pub fn Roll.session_tracks(r: Roll) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..r.tracks.len() { if r.is_alive(i) { out.push(i) } }
+    out
+}
+
+/// How many scene columns: at least eight, or the most clips a track has.
+pub fn Roll.session_columns(r: Roll) -> u64 {
+    let n = LEAST_COLUMNS
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) || r.tracks[i].audio { continue }
+        if r.tracks[i].clips.len() > n { n = r.tracks[i].clips.len() }
+    }
+    n
+}
+
+fn Roll.session_any(r: Roll) -> bool {
+    for i in 0..r.tracks.len() {
+        if r.is_alive(i) && !r.tracks[i].audio && !r.tracks[i].clips.is_empty() { return true }
+    }
+    false
+}
+
+fn Roll.session_cw(r: Roll) -> f32 {
+    let w = r.place(.Song).w
+    std.num.max((w - SESSION_HEAD_W) / r.session_columns().to_f32(), 16.0)
+}
+
+/// A track's head, from the corner of the session part.
+pub fn Roll.session_head(r: Roll, track: u64) -> ui.Rect {
+    let y = SESSION_TOP
+    for t in r.session_tracks() {
+        if t == track { break }
+        y += SESSION_ROW_H
+    }
+    ui.Rect.new(0.0, y, SESSION_HEAD_W, SESSION_ROW_H)
+}
+
+/// The scene number over a column.
+pub fn Roll.session_scene(r: Roll, col: u64) -> ui.Rect {
+    ui.Rect.new(SESSION_HEAD_W + col.to_f32() * r.session_cw(), 0.0, r.session_cw(), SESSION_TOP)
+}
+
+/// One cell of a track's clips.
+pub fn Roll.session_cell(r: Roll, track: u64, col: u64) -> ui.Rect {
+    let h = r.session_head(track)
+    ui.Rect.new(SESSION_HEAD_W + col.to_f32() * r.session_cw(), h.y, r.session_cw(), SESSION_ROW_H)
+}
+
+pub fn Roll.session_stop_rect(r: Roll) -> ui.Rect { ui.Rect.new(0.0, 0.0, SESSION_HEAD_W, SESSION_TOP) }
+
+/// What is at a point, from the corner of the session part.
+pub fn Roll.session_at(r: Roll, x: f32, y: f32) -> SessionHit {
+    let area = r.place(.Song)
+    if x < 0.0 || y < 0.0 || x >= area.w || y >= area.h { return .None }
+    let cw = r.session_cw()
+    if y < SESSION_TOP {
+        if x < SESSION_HEAD_W { return .StopAll }
+        let col = ((x - SESSION_HEAD_W) / cw).to_u64()
+        return if col < r.session_columns() { .Scene { col } } else { .None }
+    }
+    let row = ((y - SESSION_TOP) / SESSION_ROW_H).to_u64()
+    let tracks = r.session_tracks()
+    if row >= tracks.len() { return .None }
+    if x < SESSION_HEAD_W { return .Head { track: tracks[row] } }
+    let col = ((x - SESSION_HEAD_W) / cw).to_u64()
+    if col >= r.session_columns() { return .None }
+    .Cell { track: tracks[row], col }
+}
+
+/// The tick at which what is launched or stopped now takes effect: 0 when stopped, otherwise the
+/// next bar after the playhead, or the end of the loop so that it waits for the wrap.
+fn Roll.session_at_tick(r: Roll) -> u32 {
+    if !r.playing { return 0 }
+    let end = r.loop_from + r.loop_ticks
+    let bar = std.f32.floor(r.head / BAR) * BAR + BAR
+    if bar >= end { end.to_u32() } else { bar.to_u32() }
+}
+
+fn Roll.session_launch(mut r: Roll, track: u64, clip: u64, at: u32) {
+    let c = r.tracks[track].clips[clip]
+    let lane: Stage = if at == 0 { .Playing { clip: clip.to_u32() } } else { .Pending { clip: clip.to_u32(), at } }
+    r.set_session_lane(track, lane)
+    r.outbox.push(.Session { track: track.to_u8(), start: c.start, len: c.len, at })
+}
+
+/// Stops a track's session clip. Does nothing on a track that has none on.
+fn Roll.session_stop(mut r: Roll, track: u64, at: u32) {
+    let lane = r.session_lane(track)
+    let clip: Option<u32> = match lane {
+        .Playing { clip } => .Some(clip)
+        .Pending { clip, .. } => .Some(clip)
+        .Stopping { clip, .. } => .Some(clip)
+        .Idle => .None
+    }
+    let .Some(c) = clip else { return }
+    if at == 0 {
+        r.set_session_lane(track, .Idle)
+    } else {
+        r.set_session_lane(track, .Stopping { clip: c, at })
+    }
+    r.outbox.push(.SessionStop { track: track.to_u8(), at })
+}
+
+/// The song needs to be playing for a clip to launch: from stopped, it starts at tick 0 at once.
+fn Roll.session_play(mut r: Roll) {
+    if r.playing { return }
+    r.seek(0.0)
+    play(mut r)
+}
+
+/// One cell clicked: the clip playing or queued there stops the track, any other launches.
+fn Roll.session_pick(mut r: Roll, track: u64, col: u64) {
+    if track >= r.tracks.len() || !r.is_alive(track) || r.tracks[track].audio { return }
+    if col >= r.tracks[track].clips.len() { return }
+    let idx = col.to_u32()
+    let lane = r.session_lane(track)
+    let here = match lane {
+        .Playing { clip } => clip == idx
+        .Pending { clip, .. } => clip == idx
+        _ => false
+    }
+    if here {
+        let at = r.session_at_tick()
+        r.session_stop(track, at)
+        return
+    }
+    let at = r.session_at_tick()
+    r.session_play()
+    r.session_launch(track, col, if r.playing && at == 0 { 0 } else { at })
+}
+
+/// A scene number clicked: every track launches its clip of that column, or stops if it has none
+/// there. All of them change on the same bar.
+fn Roll.session_scene_pick(mut r: Roll, col: u64) {
+    let at = r.session_at_tick()
+    let starts = false
+    for i in 0..r.tracks.len() {
+        if r.is_alive(i) && !r.tracks[i].audio && col < r.tracks[i].clips.len() { starts = true }
+    }
+    if starts { r.session_play() }
+    let when = if r.playing && at == 0 { 0 } else { at }
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) || r.tracks[i].audio { continue }
+        if col < r.tracks[i].clips.len() {
+            r.session_launch(i, col, when)
+        } else {
+            let lane = r.session_lane(i)
+            match lane {
+                .Playing { .. } | .Pending { .. } => r.session_stop(i, when)
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Stops every session clip, back to the arrangement, on the next bar if playing.
+pub fn Roll.session_stop_all(mut r: Roll) {
+    if !r.playing {
+        r.clear_session()
+        return
+    }
+    let at = r.session_at_tick()
+    for i in 0..r.tracks.len() {
+        let lane = r.session_lane(i)
+        match lane {
+            .Playing { .. } | .Pending { .. } => r.session_stop(i, at)
+            _ => {}
+        }
+    }
+}
+
+/// Whether a cell is the one playing, queued or stopping on its track.
+fn stage_of(lane: Stage, col: u64) -> (bool, bool, bool) {
+    let c = col.to_u32()
+    match lane {
+        .Playing { clip } => (clip == c, false, false)
+        .Pending { clip, .. } => (false, clip == c, false)
+        .Stopping { clip, .. } => (false, false, clip == c)
+        .Idle => (false, false, false)
+    }
+}
+
+fn Roll.session_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
+    if right { return }
+    match r.session_at(x, y) {
+        .StopAll => r.session_stop_all()
+        .Scene { col } => r.session_scene_pick(col)
+        .Head { track } => {
+            r.focus(track)
+            let lane = r.session_lane(track)
+            match lane {
+                .Playing { .. } | .Pending { .. } => {
+                    let at = r.session_at_tick()
+                    r.session_stop(track, at)
+                }
+                _ => {}
+            }
+        }
+        .Cell { track, col } => r.session_pick(track, col)
+        .None => {}
+    }
+}
+
+/// Promotes what was queued once the playhead has reached its bar: called once a frame.
+pub fn Roll.tick_session(mut r: Roll) {
+    let wrapped = r.head < r.session.head
+    for i in 0..r.session.lanes.len() {
+        let lane = r.session.lanes[i]
+        let next: Stage = match lane {
+            .Pending { clip, at } => if r.head >= at.to_f32() || wrapped { .Playing { clip } } else { lane }
+            .Stopping { at, .. } => if r.head >= at.to_f32() || wrapped { .Idle } else { lane }
+            _ => lane
+        }
+        r.session.lanes[i] = next
+    }
+    r.session.head = r.head
+}
+
+/// The pointer over the grid: a hand over anything that can be clicked.
+pub fn Roll.session_cursor(r: Roll, x: f32, y: f32) -> ui.PointerCursor {
+    if r.busy() || r.session_at(x, y) == .None { .Default } else { .Pointer }
+}
+
+fn session_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
+    fill(mut v, 0.0, 0.0, w, h, rgb(SURFACE))
+    if !r.session_any() {
+        words(mut v, "No clips yet. Draw notes in the arrangement to make clips, and launch them here.", 24.0, h * 0.5 - 12.0, std.num.max(w - 48.0, 40.0), 24.0, BIG, FAINT, .Center)
+        return
+    }
+    let cols = r.session_columns()
+    let tracks = r.session_tracks()
+    let area = r.place(.Song)
+    let (px, py) = (r.px - area.x, r.py - area.y)
+    let under: SessionHit = if r.free() { r.session_at(px, py) } else { .None }
+    fill(mut v, 0.0, 0.0, w, SESSION_TOP, rgb(PANEL))
+    fill(mut v, 0.0, SESSION_TOP - 1.0, w, 1.0, rgb(LINE))
+    // Stop all, over the track heads.
+    let stop = r.session_stop_rect()
+    let hot = under == .StopAll
+    round(mut v, stop.x + 4.0, stop.y + 4.0, stop.w - 8.0, stop.h - 8.0, if hot { HOT } else { BUTTON })
+    words(mut v, "Stop all", stop.x + 4.0, stop.y + 4.0, stop.w - 8.0, stop.h - 8.0, SMALL, TEXT, .Center)
+    for c in 0..cols {
+        let at = r.session_scene(c)
+        let hot = under == .Scene { col: c }
+        round(mut v, at.x + 1.0, at.y + 4.0, at.w - 2.0, at.h - 8.0, if hot { HOT } else { RAISED })
+        words(mut v, "${c + 1}", at.x, at.y + 4.0, at.w, at.h - 8.0, SMALL, if hot { STRONG } else { TEXT }, .Center)
+    }
+    for row in 0..tracks.len() {
+        let t = tracks[row]
+        let y = SESSION_TOP + row.to_f32() * SESSION_ROW_H
+        let color = COLORS[t % 8]
+        let hot = under == .Head { track: t }
+        fill(mut v, 0.0, y, SESSION_HEAD_W, SESSION_ROW_H - 1.0, rgb(if hot { HOT } else { PANEL }))
+        fill(mut v, 0.0, y, 4.0, SESSION_ROW_H - 1.0, rgb(color))
+        words(mut v, r.tracks[t].name, 10.0, y, SESSION_HEAD_W - 14.0, SESSION_ROW_H - 1.0, BIG, TEXT, .Left)
+        let lane = r.session_lane(t)
+        for c in 0..cols {
+            let at = r.session_cell(t, c)
+            let cell = ui.Rect.new(at.x + 1.0, y + 1.0, std.num.max(at.w - 2.0, 1.0), SESSION_ROW_H - 3.0)
+            let hot = under == .Cell { track: t, col: c }
+            if r.tracks[t].audio {
+                fill(mut v, cell.x, cell.y, cell.w, cell.h, rgb(WELL))
+                if c == 0 { words(mut v, "audio", cell.x + 5.0, cell.y, cell.w - 8.0, cell.h, SMALL, FAINT, .Left) }
+                continue
+            }
+            if c >= r.tracks[t].clips.len() {
+                fill(mut v, cell.x, cell.y, cell.w, cell.h, rgb(if hot { HOT } else { WELL }))
+                continue
+            }
+            let clip = r.tracks[t].clips[c]
+            let name = if clip.name.is_empty() { r.tracks[t].name } else { clip.name }
+            let (on, queued, stopping) = stage_of(lane, c)
+            let inside = if on { rgb(color) } else { over(SURFACE, color, if queued || stopping { 0.45 } else if hot { 0.62 } else { 0.38 }) }
+            let edge = if on || queued || stopping { rgb(ACCENT) } else if hot { rgb(HOT) } else { rgb(LINE) }
+            let _ = v.paint_rect(ui.PaintRect { at: cell, fill: inside, border_w: if on || queued || stopping { 2.0 } else { 1.0 }, border_color: edge })
+            words(mut v, name, cell.x + 5.0, cell.y, cell.w - 16.0, cell.h, SMALL, if on { DARK } else { STRONG }, .Left)
+            if queued || stopping { fill(mut v, cell.x + cell.w - 10.0, cell.y + 5.0, 6.0, 6.0, rgb(ACCENT)) }
+        }
+    }
+}

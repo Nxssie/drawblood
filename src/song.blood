@@ -166,6 +166,13 @@ pub enum Cmd {
     /// Counts in for `frames`: the metronome alone, one click a beat, and nothing else sounds.
     /// Code 27 in the queue (26 is for comp).
     Countdown { frames: u32 }
+    /// Session view: the clip `[start, start + len)` of `track` loops over the arrangement, from
+    /// absolute song tick `at` (0 or past is now). Code 40 in the queue.
+    Session { track: u8, start: u32, len: u32, at: u32 }
+    /// Session view: `track` returns to the arrangement at absolute song tick `at`. Code 41.
+    SessionStop { track: u8, at: u32 }
+    /// Session view: every track returns to the arrangement. Code 42.
+    SessionClear
 }
 
 /// What a track plays on: one of our instruments, or a plugin. A plugin wants the notes of a whole cycle
@@ -210,6 +217,22 @@ pub fn Synth.handed(mut y: Synth) {
 @derive(Copy)
 struct Hit { at: u64, slot: u64, note: Note }
 
+/// A session clip looping over the arrangement, or a launch or stop waiting for its tick.
+/// `wait` counts frames down to the frame of `at`; `phase` counts frames into the clip, apart
+/// from the song loop so that wrapping never breaks it.
+@derive(Copy)
+pub struct SessionPlay {
+    on: bool = false,
+    start: u64 = 0,
+    len: u64 = 0,
+    phase: u64 = 0,
+    armed: bool = false,
+    arm_on: bool = false,
+    arm_start: u64 = 0,
+    arm_len: u64 = 0,
+    wait: u64 = 0,
+}
+
 /// One track, as it is played.
 pub struct Part {
     notes: Vec<Note>
@@ -246,6 +269,8 @@ pub struct Part {
     clips: Vec<AudioClip> = Vec.filled(MAX_CLIPS, AudioClip { start: 0, len: 0, offset: 0 })
     /// Its loudest sample since the window last looked.
     peak: f32 = 0.0
+    /// The session view clip looping over the arrangement, if any: `src/session.blood`.
+    session: SessionPlay = SessionPlay {}
 }
 
 @budget(max_heap_allocs: 0)
@@ -464,7 +489,10 @@ fn Song.move_to(mut s: Song, to: u64) {
 
 @budget(max_heap_allocs: 0)
 fn Song.jump(mut s: Song, to: u64, playing: bool) {
-    for i in 0..MAX_TRACKS { s.parts[i].silence() }
+    for i in 0..MAX_TRACKS {
+        s.parts[i].silence()
+        s.parts[i].session = SessionPlay {}
+    }
     s.move_to(to)
     s.next = tick_from(s.origin, s.tempo)
     s.playing = playing
@@ -577,6 +605,25 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             // Nothing else sounds while it counts.
             for i in 0..MAX_TRACKS { s.parts[i].silence() }
         }
+        .Session { track, start, len, at } => {
+            let k = track.to_u64()
+            if k >= MAX_TRACKS || len == 0 || s.parts[k].audio { return }
+            let wait = s.session_wait(at)
+            s.parts[k].session.armed = true
+            s.parts[k].session.arm_on = true
+            s.parts[k].session.arm_start = start.to_u64()
+            s.parts[k].session.arm_len = len.to_u64()
+            s.parts[k].session.wait = wait
+        }
+        .SessionStop { track, at } => {
+            let k = track.to_u64()
+            if k >= MAX_TRACKS { return }
+            let wait = s.session_wait(at)
+            s.parts[k].session.armed = true
+            s.parts[k].session.arm_on = false
+            s.parts[k].session.wait = wait
+        }
+        .SessionClear => for i in 0..MAX_TRACKS { s.parts[i].session = SessionPlay {} }
         .Effect { index, value } => {
             let i = index.to_u64()
             if i < daw.mix.EFFECTS { s.effects_at[i] = std.num.min(value, daw.mix.most(i)) }
@@ -637,6 +684,18 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
     }
 }
 
+/// Frames from the next cycle to the frame of song tick `at`: 0 means now. At the end of the
+/// loop (`at` at or past its end) is the loop boundary, so the wait goes to the wrap.
+@budget(max_heap_allocs: 0)
+fn Song.session_wait(s: Song, at: u32) -> u64 {
+    if at == 0 { return 0 }
+    let pos = s.pos()
+    let end = s.loop_at + s.loop_len
+    if at.to_u64() >= s.loop_from + s.loop_ticks { return if end > pos { end - pos } else { 0 } }
+    let target = frames_of(at.to_u64(), s.tempo)
+    if target > pos { target - pos } else { 0 }
+}
+
 /// Leaves in every track's `one` the next `frames` frames, and in `mix` only the metronome. Tracks
 /// on a plugin only write down their notes. Then the plugins go, and `Song.mix` puts it together.
 @budget(max_heap_allocs: 0)
@@ -674,6 +733,7 @@ fn Walk.span(w: Walk, frames: u64) -> (u64, u64, u64, u64) {
 @budget(max_heap_allocs: 0)
 pub fn Part.quiet(p: Part, start: Walk, frames: u64) -> bool {
     if start.counting { return true }
+    if p.session.on || p.session.armed { return false }
     if p.audio { return p.audio_quiet(start, frames) }
     if p.synth.hosted || p.held[0] | p.held[1] != 0 || p.synth.own.active() { return false }
     if !start.playing { return true }
@@ -759,8 +819,106 @@ pub fn Part.rest(mut p: Part, frames: u64) {
     p.silent = frames
 }
 
+/// Whether `frame` is inside the loop, turning it as many times as it takes.
+@budget(max_heap_allocs: 0)
+fn Walk.turned(w: Walk, frame: u64) -> u64 {
+    let end = w.loop_at + w.loop_len
+    if frame < end { frame } else { w.loop_at + (frame - w.loop_at) % w.loop_len }
+}
+
+/// Sounds a stretch of `span` frames of the session clip, `done` frames into this cycle. The
+/// clip's notes are read as if the clip started at frame `frames_of(start)`, so the same
+/// `collect` and `play` as the arrangement do the work, with the swing included.
+@budget(max_heap_allocs: 0)
+fn Part.session_sound(mut p: Part, start: Walk, done: u64, span: u64, mut mix: [f32]) {
+    let from = frames_of(p.session.start, start.tempo) + p.session.phase
+    let cs = p.session.start
+    let ce = cs + p.session.len
+    let count: u64 = if start.playing {
+        let lo = std.num.max(tick_from(from, start.tempo), cs)
+        let hi = std.num.min(tick_from(from + span, start.tempo), ce)
+        if hi > lo { p.collect(lo, hi, from, start.tempo, start.swing) } else { 0 }
+    } else { 0 }
+    p.play(count, from, span, start.tempo, start.swing, done, mut mix)
+}
+
+/// Sounds a stretch of `span` frames of the arrangement, `done` frames into this cycle, from
+/// `start` of it. Splits at the end of the song loop as `Walk.span` does.
+@budget(max_heap_allocs: 0)
+fn Part.arrange_sound(mut p: Part, start: Walk, done: u64, span: u64, mut out: [f32]) {
+    let w = start
+    w.from = start.from + done
+    w.next = tick_from(w.turned(w.from), w.tempo)
+    let moved: u64 = 0
+    while moved < span {
+        let (from, n, hi, next) = w.span(span - moved)
+        let count: u64 = if w.playing { p.collect(w.next, hi, from, w.tempo, w.swing) } else { 0 }
+        p.play(count, from, n, w.tempo, w.swing, done + moved, mut out[moved * 2..(moved + n) * 2])
+        w.next = next
+        w.from = from + n
+        moved += n
+    }
+}
+
+/// A cycle of a track with a session clip on it, or one waiting to start or stop: the track
+/// plays its clip loop while it has one, and the arrangement otherwise. Both switch on the exact
+/// frame of their tick, and the phase of the clip does not care where the song loop turns.
+@budget(max_heap_allocs: 0)
+fn Part.walk_session(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe } {
+    p.rest(frames)
+    p.silent = 0
+    let done: u64 = 0
+    while done < frames {
+        if p.session.armed && p.session.wait == 0 {
+            p.session.armed = false
+            p.session.on = p.session.arm_on
+            if p.session.arm_on {
+                p.session.start = p.session.arm_start
+                p.session.len = p.session.arm_len
+                p.session.phase = 0
+            }
+        }
+        let span = frames - done
+        let len = span
+        if p.session.armed { len = std.num.min(len, p.session.wait) }
+        if p.session.on {
+            let cf = frames_of(p.session.len, start.tempo)
+            if cf == 0 {
+                p.session.on = false
+            } else if p.session.phase >= cf {
+                p.session.phase = 0
+            }
+        }
+        if p.session.on {
+            let cf = frames_of(p.session.len, start.tempo)
+            len = std.num.min(len, cf - p.session.phase)
+        }
+        if len == 0 {
+            // Only a session clip of no length can get here, and it was turned off above.
+            p.session.on = false
+            continue
+        }
+        let one = std.mem.take(mut p.one)
+        if p.session.on {
+            p.session_sound(start, done, len, mut one[done * 2..(done + len) * 2])
+            p.session.phase += len
+            if p.session.phase >= frames_of(p.session.len, start.tempo) { p.session.phase = 0 }
+        } else {
+            p.arrange_sound(start, done, len, mut one[done * 2..(done + len) * 2])
+        }
+        p.one = move one
+        if p.session.armed { p.session.wait -= len }
+        done += len
+    }
+    p.at = 0
+}
+
 @budget(max_heap_allocs: 0)
 pub fn Part.walk(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe } {
+    if p.session.on || p.session.armed {
+        p.walk_session(start, frames)
+        return
+    }
     p.rest(frames)
     if p.audio {
         p.walk_audio(start, frames)
@@ -1046,6 +1204,9 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .Swing { swing } => (19, swing.part.to_u64() << 1 | if swing.eighths { 1 } else { 0 }, 0)
         .Clip { track, slot, start, len, offset } => (25 | track.to_u64() << 8 | slot.to_u64() << 12 | start.to_u64() << 20, len.to_u64() | offset.to_u64() << 32, 0)
         .Countdown { frames } => (27, frames.to_u64(), 0)
+        .Session { track, start, len, at } => (40 | track.to_u64() << 8 | at.to_u64() << 16, start.to_u64() | len.to_u64() << 32, 0)
+        .SessionStop { track, at } => (41 | track.to_u64() << 8 | at.to_u64() << 16, 0, 0)
+        .SessionClear => (42, 0, 0)
     }
     let i = tail % QUEUE * 3
     l.words[i].store(a, .Relaxed)
@@ -1095,6 +1256,9 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         19 => .Swing { swing: Swing { part: (b >> 1).to_u32(), eighths: b & 1 == 1 } }
         25 => .Clip { track: (a >> 8 & 0xf).to_u8(), slot: (a >> 12 & 0x3f).to_u8(), start: (a >> 20).to_u32(), len: (b & 0xffff_ffff).to_u32(), offset: (b >> 32).to_u32() }
         27 => .Countdown { frames: b.to_u32() }
+        40 => .Session { track: (a >> 8 & 0xff).to_u8(), start: (b & 0xffff_ffff).to_u32(), len: (b >> 32).to_u32(), at: ((a >> 16) & 0xffff_ffff).to_u32() }
+        41 => .SessionStop { track: (a >> 8 & 0xff).to_u8(), at: ((a >> 16) & 0xffff_ffff).to_u32() }
+        42 => .SessionClear
         _ => .Host { track: b.to_u8() }
     })
 }

@@ -12,7 +12,7 @@ fn Roll.on_roll(r: Roll) -> bool {
 /// Frames what is in view, as far as a whole frame allows and no further than the edges.
 pub fn Roll.fit_view(mut r: Roll) {
     if r.busy() { return }
-    if r.on_roll() { r.frame_notes() } else if r.view != .Mixer { r.fit_song() }
+    if r.on_roll() { r.frame_notes() } else if r.view != .Mixer && r.view != .Session { r.fit_song() }
 }
 
 /// Fits the whole song in the arrangement: from its first start to its last end, with a little air

@@ -1,0 +1,374 @@
+/// The session view: clips launched over the arrangement in the realtime thread, and the grid that
+/// launches them.
+namespace daw.roll
+
+/// The frames where `track` starts a note, in cycles of `block`, playing from the start.
+priv fn sess_onsets(s: daw.song.Song, frames: u64, block: u64, track: u64) -> Vec<u64> needs { std.Unsafe } {
+    let own = s.clone()
+    let mix: Vec<f32> = Vec.filled(block * 2, 0.0)
+    let out: Vec<u64> = []
+    own.apply(.Play)
+    for c in 0..frames / block {
+        own.render(mut mix, block)
+        for i in 0..64u64 { if own.parts[track].beats[0] >> i & 1 == 1 { out.push(c * block + i * 64) } }
+        let _ = own.mix(mut mix, block)
+    }
+    out
+}
+
+/// Onsets are known to `daw.duck.STEP` frames (64), rounded down.
+priv fn sess_same(got: Vec<u64>, want: Vec<u64>) {
+    assert got.len() == want.len()
+    for i in 0..got.len() {
+        assert got[i] <= want[i] && want[i] - got[i] < 64
+    }
+}
+
+priv fn sess_note(mut s: daw.song.Song, track: u8, slot: u32, start: u32, len: u32, pitch: u8) {
+    s.apply(.Set { track, slot, note: daw.song.Note { start, len, pitch } })
+}
+
+/// Renders `s` for `frames` more, in cycles of `block`, and adds the onsets of `track` to `out`,
+/// counted from `base`.
+priv fn sess_run(mut s: daw.song.Song, frames: u64, block: u64, track: u64, base: u64, mut out: Vec<u64>) needs { std.Unsafe } {
+    let mix: Vec<f32> = Vec.filled(block * 2, 0.0)
+    for c in 0..frames / block {
+        s.render(mut mix, block)
+        for i in 0..64u64 { if s.parts[track].beats[0] >> i & 1 == 1 { out.push(base + c * block + i * 64) } }
+        let _ = s.mix(mut mix, block)
+    }
+}
+
+test "a session clip waits for its bar and then loops over the arrangement" {
+    provide { std.Unsafe } {
+    let s = daw.song.Song.new(daw.song.TEMPO, 15360)
+    // Arrangement: ticks 0 and 960, and tick 3840, the launch bar, which the clip replaces.
+    sess_note(mut s, 0, 0, 0, 120, 60)
+    sess_note(mut s, 0, 1, 960, 120, 62)
+    sess_note(mut s, 0, 2, 3840, 120, 64)
+    // Clip on bar 3: a note at its start and half a bar in.
+    sess_note(mut s, 0, 10, 7680, 120, 67)
+    sess_note(mut s, 0, 11, 9600, 120, 69)
+    s.apply(.Play)
+    s.apply(.Session { track: 0, start: 7680, len: 3840, at: 3840 })
+    // At 120 bpm a bar is 96,000 frames.
+    let got = sess_onsets(s, 384000, 128, 0)
+    let want: Vec<u64> = [0, 24000, 96000, 144000, 192000, 240000, 288000, 336000]
+    sess_same(got, want)
+    }
+}
+
+test "another clip launched later switches on its exact bar" {
+    provide { std.Unsafe } {
+    let s = daw.song.Song.new(daw.song.TEMPO, 15360)
+    // Clip A on bars 3 and half of 4: notes at its start and half a bar in.
+    sess_note(mut s, 0, 0, 7680, 120, 67)
+    sess_note(mut s, 0, 1, 9600, 120, 69)
+    // Clip B from tick 0, three quarters of a bar long: one note at its start.
+    sess_note(mut s, 0, 2, 0, 120, 72)
+    s.apply(.Play)
+    s.apply(.Session { track: 0, start: 7680, len: 3840, at: 0 })
+    let got: Vec<u64> = []
+    // Just before bar 2 (89,984 frames in), B is launched for tick 3840.
+    sess_run(mut s, 89984, 128, 0, 0, mut got)
+    s.apply(.Session { track: 0, start: 0, len: 2880, at: 3840 })
+    sess_run(mut s, 294016, 128, 0, 89984, mut got)
+    // A: 0 and 48,000; B from 96,000 every 72,000.
+    let want: Vec<u64> = [0, 48000, 96000, 168000, 240000, 312000]
+    sess_same(got, want)
+    }
+}
+
+test "stopping a session track returns it to the arrangement on that bar" {
+    provide { std.Unsafe } {
+    let s = daw.song.Song.new(daw.song.TEMPO, 15360)
+    sess_note(mut s, 0, 0, 0, 120, 60)
+    sess_note(mut s, 0, 1, 960, 120, 62)
+    sess_note(mut s, 0, 2, 3840, 120, 64)
+    sess_note(mut s, 0, 3, 4800, 120, 65)
+    sess_note(mut s, 0, 10, 7680, 120, 67)
+    sess_note(mut s, 0, 11, 9600, 120, 69)
+    s.apply(.Play)
+    s.apply(.Session { track: 0, start: 7680, len: 3840, at: 0 })
+    let got: Vec<u64> = []
+    sess_run(mut s, 89984, 128, 0, 0, mut got)
+    s.apply(.SessionStop { track: 0, at: 3840 })
+    sess_run(mut s, 102016, 128, 0, 89984, mut got)
+    // Clip at 0 and 48,000; arrangement at 96,000 (tick 3840) and 120,000 (tick 4800).
+    let want: Vec<u64> = [0, 48000, 96000, 120000]
+    sess_same(got, want)
+    }
+}
+
+test "two tracks loop clips of different lengths, and one without a clip plays the arrangement" {
+    provide { std.Unsafe } {
+    let s = daw.song.Song.new(daw.song.TEMPO, 15360)
+    // Track 0: a clip half a bar long, from tick 0.
+    sess_note(mut s, 0, 0, 0, 120, 60)
+    // Track 1: its own clip, a bar long, from tick 3840.
+    sess_note(mut s, 1, 0, 3840, 120, 67)
+    sess_note(mut s, 1, 1, 4800, 120, 69)
+    // Track 2: no session clip, just arrangement.
+    sess_note(mut s, 2, 0, 960, 120, 50)
+    sess_note(mut s, 2, 1, 3840, 120, 52)
+    s.apply(.Play)
+    s.apply(.Session { track: 0, start: 0, len: 1920, at: 0 })
+    s.apply(.Session { track: 1, start: 3840, len: 3840, at: 0 })
+    sess_same(sess_onsets(s, 192000, 128, 0), [0, 48000, 96000, 144000])
+    sess_same(sess_onsets(s, 192000, 128, 1), [0, 24000, 96000, 120000])
+    sess_same(sess_onsets(s, 192000, 128, 2), [24000, 96000])
+    }
+}
+
+test "the clip keeps its phase across the song loop" {
+    provide { std.Unsafe } {
+    let s = daw.song.Song.new(daw.song.TEMPO, 3840)
+    // A clip of 5,760 ticks (144,000 frames), longer than the one-bar song loop.
+    sess_note(mut s, 0, 0, 0, 120, 60)
+    sess_note(mut s, 0, 1, 2400, 120, 62)
+    s.apply(.Play)
+    s.apply(.Session { track: 0, start: 0, len: 5760, at: 0 })
+    let got = sess_onsets(s, 360000, 128, 0)
+    let want: Vec<u64> = [0, 60000, 144000, 204000, 288000, 348000]
+    sess_same(got, want)
+    }
+}
+
+test "a track with a session clip or one on its way is never quiet" {
+    let s = daw.song.Song.new(daw.song.TEMPO, 15360)
+    s.apply(.Play)
+    assert s.parts[0].quiet(s.here(), 128)
+    s.apply(.Session { track: 0, start: 0, len: 1920, at: 3840 })
+    assert !s.parts[0].quiet(s.here(), 128)
+    assert s.parts[1].quiet(s.here(), 128)
+    s.apply(.SessionStop { track: 0, at: 3840 })
+    assert !s.parts[0].quiet(s.here(), 128)
+    s.apply(.SessionClear)
+    assert s.parts[0].quiet(s.here(), 128)
+}
+
+test "stopping or seeking the transport clears every session clip" {
+    let s = daw.song.Song.new(daw.song.TEMPO, 15360)
+    sess_note(mut s, 0, 0, 0, 120, 60)
+    s.apply(.Play)
+    s.apply(.Session { track: 0, start: 0, len: 1920, at: 0 })
+    s.apply(.SessionStop { track: 1, at: 3840 })
+    s.apply(.Stop)
+    assert !s.parts[0].session.on && !s.parts[0].session.armed
+    assert !s.parts[1].session.on && !s.parts[1].session.armed
+    s.apply(.Play)
+    s.apply(.Session { track: 0, start: 0, len: 1920, at: 0 })
+    s.apply(.Seek { tick: 960 })
+    assert !s.parts[0].session.on && !s.parts[0].session.armed
+}
+
+test "the session commands go through the queue and come back the same" {
+    let l = daw.song.Link.new()
+    assert l.push(.Session { track: 3, start: 7680, len: 3840, at: 11520 })
+    assert l.push(.SessionStop { track: 2, at: 96000 })
+    assert l.push(.SessionClear)
+    assert l.pop() == .Some(.Session { track: 3, start: 7680, len: 3840, at: 11520 })
+    assert l.pop() == .Some(.SessionStop { track: 2, at: 96000 })
+    assert l.pop() == .Some(.SessionClear)
+    assert l.pop() is .None
+}
+
+/// Two tracks with clips to launch: track 0 has two clips, track 1 has one.
+priv fn sess_stage() -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Session, detail: .Closed }
+    r.tracks.push(Track { name: "Two" })
+    r.alive = 3
+    r.tracks[0].clips = [Clip { start: 0, len: 3840, name: "First" }, Clip { start: 7680, len: 3840, name: "" }]
+    r.tracks[1].clips = [Clip { start: 3840, len: 3840, name: "Only" }]
+    r
+}
+
+priv fn sess_tell(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+/// A click at a point of the session part, from its own corner.
+priv fn sess_click(mut r: Roll, x: f32, y: f32) {
+    let p = r.place(.Song)
+    sess_tell(mut r, .Press { x: p.x + x, y: p.y + y, mods: ui.Mods {} })
+    sess_tell(mut r, .Release)
+}
+
+test "the session grid has a row per alive track and at least eight scenes" {
+    let r = sess_stage()
+    assert r.session_columns() == 8
+    assert r.session_tracks() == [0u64, 1u64]
+    let c = r.session_cell(0, 1)
+    assert c.x > r.session_cell(0, 0).x && c.y == r.session_cell(0, 0).y
+    assert r.session_cell(1, 0).y == r.session_cell(0, 0).y + SESSION_ROW_H
+    assert r.session_head(1).y == SESSION_TOP + SESSION_ROW_H
+    assert r.session_at(c.x + 2.0, c.y + 2.0) == .Cell { track: 0, col: 1 }
+    assert r.session_at(2.0, SESSION_TOP + SESSION_ROW_H + 2.0) == .Head { track: 1 }
+    let header = r.session_scene(3)
+    assert r.session_at(header.x + 2.0, 2.0) == .Scene { col: 3 }
+    assert r.session_at(2.0, 2.0) == .StopAll
+    assert r.session_at(r.place(.Song).w + 10.0, 10.0) == .None
+    // More than eight clips make more columns.
+    r.tracks[0].clips = [Clip { start: 0, len: 3840 }, Clip { start: 3840, len: 3840 }, Clip { start: 7680, len: 3840 }, Clip { start: 11520, len: 3840 }, Clip { start: 15360, len: 3840 }, Clip { start: 19200, len: 3840 }, Clip { start: 23040, len: 3840 }, Clip { start: 26880, len: 3840 }, Clip { start: 30720, len: 3840 }, Clip { start: 34560, len: 3840 }]
+    assert r.session_columns() == 10
+    // The session part is the whole main part, as the song is.
+    let song = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Closed }
+    assert r.place(.Song) == song.place(.Song)
+}
+
+test "a click on a cell starts the transport and launches; while playing it waits for the bar" {
+    let r = sess_stage()
+    let cell = r.session_cell(0, 0)
+    sess_click(mut r, cell.x + 2.0, cell.y + 2.0)
+    assert r.playing && r.head == 0.0
+    assert r.session_lane(0) == .Playing { clip: 0 }
+    assert r.outbox.len() == 3
+    assert r.outbox[0] == .Seek { tick: 0 } && r.outbox[1] == .Play
+    assert r.outbox[2] == .Session { track: 0, start: 0, len: 3840, at: 0 }
+    // Playing at tick 5000, the next bar is 7680; the second clip launches there.
+    r.outbox.clear()
+    r.head = 5000.0
+    let second = r.session_cell(0, 1)
+    sess_click(mut r, second.x + 2.0, second.y + 2.0)
+    assert r.outbox.len() == 1
+    assert r.outbox[0] == .Session { track: 0, start: 7680, len: 3840, at: 7680 }
+    assert r.session_lane(0) == .Pending { clip: 1, at: 7680 }
+    // The queued cell clicked again stops the track on that bar.
+    r.outbox.clear()
+    sess_click(mut r, second.x + 2.0, second.y + 2.0)
+    assert r.outbox.len() == 1 && r.outbox[0] == .SessionStop { track: 0, at: 7680 }
+    assert r.session_lane(0) == .Stopping { clip: 1, at: 7680 }
+    // Once the head has reached the bar, the stop has happened.
+    r.head = 7680.0
+    r.tick_session()
+    assert r.session_lane(0) == .Idle
+    // Launching again queues the next bar, and once there it is playing.
+    r.outbox.clear()
+    sess_click(mut r, second.x + 2.0, second.y + 2.0)
+    assert r.session_lane(0) == .Pending { clip: 1, at: 11520 }
+    r.head = 11520.0
+    r.tick_session()
+    assert r.session_lane(0) == .Playing { clip: 1 }
+    // The playing cell stops its track on the bar after.
+    r.outbox.clear()
+    sess_click(mut r, second.x + 2.0, second.y + 2.0)
+    assert r.outbox[0] == .SessionStop { track: 0, at: 15360 }
+    assert r.session_lane(0) == .Stopping { clip: 1, at: 15360 }
+}
+
+test "a scene launches every track's clip in its column and stops those without one" {
+    let r = sess_stage()
+    r.playing = true
+    r.head = 100.0
+    // Track 1 has only column 0; start it there.
+    let one = r.session_cell(1, 0)
+    sess_click(mut r, one.x + 2.0, one.y + 2.0)
+    assert r.session_lane(1) == .Pending { clip: 0, at: 3840 }
+    // Column 1: track 0 has a clip, track 1 has none.
+    r.outbox.clear()
+    let header = r.session_scene(1)
+    sess_click(mut r, header.x + 2.0, 4.0)
+    assert r.outbox.len() == 2
+    assert r.outbox[0] == .Session { track: 0, start: 7680, len: 3840, at: 3840 }
+    assert r.outbox[1] == .SessionStop { track: 1, at: 3840 }
+    assert r.session_lane(0) == .Pending { clip: 1, at: 3840 }
+    assert r.session_lane(1) == .Stopping { clip: 0, at: 3840 }
+    // "Stop all" stops what is still active or queued, on the next bar.
+    r.outbox.clear()
+    r.head = 4000.0
+    let stop = r.session_stop_rect()
+    sess_click(mut r, stop.x + 4.0, stop.y + 4.0)
+    assert r.outbox.len() == 1 && r.outbox[0] == .SessionStop { track: 0, at: 7680 }
+    assert r.session_lane(0) == .Stopping { clip: 1, at: 7680 }
+    assert r.session_lane(1) == .Stopping { clip: 0, at: 3840 }
+}
+
+test "a scene while stopped starts the transport and every clip with it" {
+    let r = sess_stage()
+    let header = r.session_scene(0)
+    sess_click(mut r, header.x + 2.0, 4.0)
+    assert r.playing && r.head == 0.0
+    assert r.outbox.len() == 4
+    assert r.outbox[0] == .Seek { tick: 0 } && r.outbox[1] == .Play
+    assert r.outbox[2] == .Session { track: 0, start: 0, len: 3840, at: 0 }
+    assert r.outbox[3] == .Session { track: 1, start: 3840, len: 3840, at: 0 }
+    assert r.session_lane(0) == .Playing { clip: 0 } && r.session_lane(1) == .Playing { clip: 0 }
+    // Stopping the transport clears the session view and tells the engine.
+    r.outbox.clear()
+    play(mut r)
+    assert !r.playing
+    assert r.session_lane(0) == .Idle && r.session_lane(1) == .Idle
+    assert r.outbox.len() == 2 && r.outbox[0] == .SessionClear && r.outbox[1] == .Stop
+}
+
+test "a track head focuses its track and stops its session clip" {
+    let r = sess_stage()
+    r.playing = true
+    r.head = 100.0
+    let one = r.session_cell(1, 0)
+    sess_click(mut r, one.x + 2.0, one.y + 2.0)
+    r.outbox.clear()
+    let head = r.session_head(1)
+    sess_click(mut r, 4.0, head.y + 4.0)
+    assert r.cur == 1
+    assert r.outbox.len() == 1 && r.outbox[0] == .SessionStop { track: 1, at: 3840 }
+    assert r.session_lane(1) == .Stopping { clip: 0, at: 3840 }
+}
+
+test "audio tracks are empty in the session, and an empty cell does nothing" {
+    let r = sess_stage()
+    r.tracks.push(Track { name: "Wav", audio: true })
+    r.alive = 7
+    r.outbox.clear()
+    let audio = r.session_cell(2, 0)
+    sess_click(mut r, audio.x + 2.0, audio.y + 2.0)
+    // Empty cell of track 1, column 3.
+    let empty = r.session_cell(1, 3)
+    sess_click(mut r, empty.x + 2.0, empty.y + 2.0)
+    assert r.outbox.is_empty() && !r.playing
+    assert r.session_lane(2) == .Idle
+}
+
+test "a new song and a snapshot do not carry the session view" {
+    let r = sess_stage()
+    r.playing = true
+    r.head = 100.0
+    let cell = r.session_cell(0, 0)
+    sess_click(mut r, cell.x + 2.0, cell.y + 2.0)
+    assert r.session_lane(0) == .Pending { clip: 0, at: 3840 }
+    let song = daw.song.Song.new(daw.song.TEMPO, 30720)
+    r.outbox.clear()
+    r.give(mut song)
+    assert !song.parts[0].session.on && !song.parts[0].session.armed
+    assert r.outbox.is_empty()
+    let copy = daw.files.snapshot(mut r)
+    assert copy.session_lane(0) == .Idle && r.session_lane(0) == .Pending { clip: 0, at: 3840 }
+}
+
+test "the Session tab is among the bar's tabs and shows the view" {
+    let r = sess_stage()
+    let tabs = r.tabs()
+    let found = false
+    let lit = false
+    for t in tabs {
+        match t.1 {
+            .Show { view } => if view == .Session { found = true; if t.2 { lit = true } }
+            _ => {}
+        }
+    }
+    assert found && lit
+    r.view = .Song
+    sess_tell(mut r, .Show { view: .Session })
+    assert r.view == .Session
+    let tabs2 = r.tabs()
+    for t in tabs2 {
+        if t.1 is .Show { .. } {
+            let was = t.2
+            match t.1 {
+                .Show { view } => if view == .Session { assert was }
+                _ => {}
+            }
+        }
+    }
+}

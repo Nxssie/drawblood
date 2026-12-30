@@ -90,6 +90,7 @@ pub fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, 
     let now = std.perf.now_ns()
     let heard = link.with() { l => l.heard(now) }
     if r.playing && heard is .Some(tick) { r.follow(tick, w) }
+    r.tick_session()
     r.roll_tape(heard ?? r.head)
     let loud: [f32; 17] = [0.0f32; 17]
     link.with() { l => for i in 0..=daw.song.MAX_TRACKS { loud[i] = l.read_meter(i) } }

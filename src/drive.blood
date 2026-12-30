@@ -185,8 +185,12 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
                 if p.plugin is .Some(_) { plugins += 1 }
             }
             let sounding: u64 = 0
-            for p in voice.song.parts { if p.synth.own.active() { sounding += 1 } }
-            std.sys.Stdio.eprintln("engine notes=$n plugins=$plugins sounding=$sounding playing=${voice.song.playing} tempo=${voice.song.tempo} title='${f.title(k)}' slowest_us=${slowest / 1000}")
+            let session: u64 = 0
+            for p in voice.song.parts {
+                if p.synth.own.active() { sounding += 1 }
+                if p.session.on { session += 1 }
+            }
+            std.sys.Stdio.eprintln("engine notes=$n plugins=$plugins sounding=$sounding session=$session playing=${voice.song.playing} tempo=${voice.song.tempo} title='${f.title(k)}' slowest_us=${slowest / 1000}")
             slowest = 0
         } else if o[0] == "time" {
             let _ = r.song_ready(1)

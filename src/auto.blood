@@ -107,7 +107,7 @@ pub fn Roll.show_auto(mut r: Roll, target: u32) {
         if k < r.tracks.len() && r.is_alive(k) { r.focus(k) }
     }
     // If the mixer had the room, the song does now.
-    if r.view == .Mixer { r.view = .Song }
+    if r.view == .Mixer || r.view == .Session { r.view = .Song }
     r.song.y = std.f32.INFINITY
     r.song_fit()
 }

@@ -440,8 +440,9 @@ pub fn snapshot(mut r: daw.roll.Roll) -> daw.roll.Roll {
     r.browser = move browser
     r.undo = move undo
     r.redo = move redo
-    // Listening to one track is not how the song is.
+    // Listening to one track is not how the song is, and neither is the session view.
     song.alone = false
+    song.drop_session()
     song
 }
 

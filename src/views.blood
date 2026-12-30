@@ -14,7 +14,7 @@ pub enum Layout {
 
 /// What the main part shows. In the split layout `Notes` counts as `Song`.
 @derive(Copy, Eq, Show)
-pub enum View { Notes, Song, Mixer }
+pub enum View { Notes, Song, Mixer, Session }
 
 /// What is open under it.
 @derive(Copy, Eq, Show)
@@ -155,13 +155,15 @@ pub fn Roll.toggle(mut r: Roll, d: Detail) {
 pub fn Roll.tabs(r: Roll) -> Vec<(str, Msg, bool)> {
     let out: Vec<(str, Msg, bool)> = []
     if r.layout == .Split {
-        out.push(("Song", .Show { view: .Song }, r.view != .Mixer))
+        out.push(("Song", .Show { view: .Song }, r.view != .Mixer && r.view != .Session))
         out.push(("Mixer", .Show { view: .Mixer }, r.view == .Mixer))
+        out.push(("Session", .Show { view: .Session }, r.view == .Session))
         out.push(("Notes", .Open { detail: .Notes }, r.detail == .Notes))
     } else {
         out.push(("Notes", .Show { view: .Notes }, r.view == .Notes))
         out.push(("Song", .Show { view: .Song }, r.view == .Song))
         out.push(("Mixer", .Show { view: .Mixer }, r.view == .Mixer))
+        out.push(("Session", .Show { view: .Session }, r.view == .Session))
     }
     out.push(("Sound", .Open { detail: .Sound }, r.detail == .Sound && (r.layout == .Split || r.view == .Notes)))
     out.push(("Browser", .Browse, r.browser_w() > 0.0))
@@ -173,7 +175,7 @@ fn Roll.area_down(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods, right: bo
     match a {
         .Bar => if !right { r.bar_down(x, y) }
         .Browser => r.browser_down(x, y, mods, right)
-        .Song => r.song_down(x, y, mods, right)
+        .Song => if r.view == .Session { r.session_down(x, y, mods, right) } else { r.song_down(x, y, mods, right) }
         .Mixer => r.mixer_down(x, y, mods, right)
         .Split => {}
         .Title => if !right { r.title_down(x, y) }
@@ -188,7 +190,7 @@ fn Roll.area_move(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods) {
     match a {
         .Bar | .Rack => r.turn(x, y, mods.opt)
         .Browser => r.browser_move(x, y, mods)
-        .Song => r.song_move(x, y, mods)
+        .Song => if r.view != .Session { r.song_move(x, y, mods) }
         .Mixer => r.mixer_move(x, y, mods)
         .Split => {
             let tall = std.num.clamp(r.h - r.py - SPLIT_H * 0.5, LEAST, std.num.max(r.h - BAR_H - LEAST, LEAST))
@@ -207,7 +209,7 @@ fn Roll.area_move(mut r: Roll, a: Area, x: f32, y: f32, mods: ui.Mods) {
 fn Roll.area_up(mut r: Roll, a: Area) {
     match a {
         .Browser => r.browser_up()
-        .Song => r.song_up()
+        .Song => if r.view != .Session { r.song_up() }
         .Mixer => r.mixer_up()
         .Velocity => r.velocity_up()
         .Sound => r.sound_up()
@@ -226,7 +228,7 @@ fn Roll.area_wheel(mut r: Roll, a: Area, x: f32, y: f32, dx: f32, dy: f32, mods:
         .Bar => r.spin(x, y, dy, mods.opt)
         .Browser => r.browser_wheel(x, y, dx, dy, mods)
         .Rack => r.rack_spin(x, y, dy)
-        .Song => r.song_wheel(x, y, dx, dy, mods)
+        .Song => if r.view != .Session { r.song_wheel(x, y, dx, dy, mods) }
         .Mixer => r.mixer_wheel(x, y, dx, dy, mods)
         .Split | .Title => {}
         .Notes => r.notes_wheel(x, y, dx, dy, mods)
@@ -240,7 +242,7 @@ fn area_paint(r: Roll, mut v: ui.View<Msg>, a: Area, w: f32, h: f32) {
     match a {
         .Bar => bar_paint(r, mut v, w, h)
         .Browser => browser_paint(r, mut v, w, h)
-        .Song => song_paint(r, mut v, w, h)
+        .Song => if r.view == .Session { session_paint(r, mut v, w, h) } else { song_paint(r, mut v, w, h) }
         .Mixer => mixer_paint(r, mut v, w, h)
         .Split => fill(mut v, 0.0, 0.0, w, h, rgb(if r.held == .Some(.Split) { ACCENT } else if r.free() && r.area_at(r.px, r.py) == .Split { HOT } else { LINE }))
         .Title => title_paint(r, mut v, w, h)
