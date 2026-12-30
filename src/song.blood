@@ -173,6 +173,10 @@ pub enum Cmd {
     SessionStop { track: u8, at: u32 }
     /// Session view: every track returns to the arrangement. Code 42.
     SessionClear
+    /// The track's effect plays on what was left in `Link.fxhosts`. Code 28.
+    FxHost { track: u8 }
+    /// Turns its effect on or off without unloading it. Code 29.
+    FxOn { track: u8, on: bool }
 }
 
 /// What a track plays on: one of our instruments, or a plugin. A plugin wants the notes of a whole cycle
@@ -263,6 +267,9 @@ pub struct Part {
     /// for all of them and for kicks.
     beats: [u64; 2] = [0u64; 2]
     at: u64 = 0
+    /// Its insert effect, if it has one, and whether it is on.
+    fx: Option<daw.vst3.Plugin> = .None
+    fx_on: bool = true
     /// An audio track plays `sample` where its `clips` say, and has no notes.
     audio: bool = false
     sample: daw.inst.Sample = daw.inst.Sample {}
@@ -588,7 +595,8 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             if i < daw.inst.PARAMS { s.params_at[k * daw.inst.PARAMS + i] = value }
             s.parts[k].synth.own.set(i, value)
         }
-        .Host { .. } | .Load => {}
+        .Host { .. } | .FxHost { .. } | .Load => {}
+        .FxOn { track, on } => s.parts[track.to_u64() % MAX_TRACKS].fx_on = on
         .Clip { track, slot, start, len, offset } => {
             let k = track.to_u64()
             let i = slot.to_u64()
@@ -734,6 +742,8 @@ fn Walk.span(w: Walk, frames: u64) -> (u64, u64, u64, u64) {
 pub fn Part.quiet(p: Part, start: Walk, frames: u64) -> bool {
     if start.counting { return true }
     if p.session.on || p.session.armed { return false }
+    // An effect may ring on with its own tail after its track has stopped playing.
+    if p.fx is .Some(_) && p.fx_on { return false }
     if p.audio { return p.audio_quiet(start, frames) }
     if p.synth.hosted || p.held[0] | p.held[1] != 0 || p.synth.own.active() { return false }
     if !start.playing { return true }
@@ -1103,6 +1113,8 @@ pub struct Link {
     /// it plays on and its `Sample`. They only change while the queue is empty, and `Cmd.Host`
     /// tells the realtime thread to look.
     hosts: Vec<std.sync.Atomic<u64>>
+    /// Five words for each track's effect, or a 0: `Cmd.FxHost` tells the realtime thread to look.
+    fxhosts: Vec<std.sync.Atomic<u64>>
     /// The `std.hot` box of a `Song`, for `Cmd.Load`.
     song: std.sync.Atomic<u64>
     /// Two words per command. Only the window moves `tail` and only the realtime thread `head`.
@@ -1132,7 +1144,7 @@ fn zero() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
 
 pub fn Link.new() -> Link {
     Link {
-        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), song: zero(), words: Vec.zeroed_atomic_u64(QUEUE * 3), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
+        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), fxhosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), song: zero(), words: Vec.zeroed_atomic_u64(QUEUE * 3), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
         keys: Vec.zeroed_atomic_u64(KEYS), keys_head: zero(), keys_tail: zero(), peaks: Vec.zeroed_atomic_u64(MAX_TRACKS + 1)
         origin: zero(), played: zero(), when: zero(), delay: zero(), tempo: std.sync.Atomic.new(TEMPO), loop_len: std.sync.Atomic.new(1u64)
     }
@@ -1207,6 +1219,8 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .Session { track, start, len, at } => (40 | track.to_u64() << 8 | at.to_u64() << 16, start.to_u64() | len.to_u64() << 32, 0)
         .SessionStop { track, at } => (41 | track.to_u64() << 8 | at.to_u64() << 16, 0, 0)
         .SessionClear => (42, 0, 0)
+        .FxHost { track } => (28, track.to_u64(), 0)
+        .FxOn { track, on } => (29, track.to_u64(), if on { 1 } else { 0 })
     }
     let i = tail % QUEUE * 3
     l.words[i].store(a, .Relaxed)
@@ -1259,6 +1273,8 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         40 => .Session { track: (a >> 8 & 0xff).to_u8(), start: (b & 0xffff_ffff).to_u32(), len: (b >> 32).to_u32(), at: ((a >> 16) & 0xffff_ffff).to_u32() }
         41 => .SessionStop { track: (a >> 8 & 0xff).to_u8(), at: ((a >> 16) & 0xffff_ffff).to_u32() }
         42 => .SessionClear
+        28 => .FxHost { track: b.to_u8() }
+        29 => .FxOn { track: b.to_u8(), on: d == 1 }
         _ => .Host { track: b.to_u8() }
     })
 }

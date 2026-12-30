@@ -13,17 +13,21 @@ const EFFECTS: [str; 6] = ["Size", "Damp", "Level", "Time", "Repeat", "Level"]
 
 /// Where everything is in a strip. What does not fit has no height.
 @derive(Copy)
-struct Strip { card: ui.Rect, title: ui.Rect, sound: ui.Rect, reverb: ui.Rect, delay: ui.Rect, drive: ui.Rect, comp: ui.Rect, duck: ui.Rect, pan: ui.Rect, size: f32, fader: ui.Rect, says: ui.Rect, mute: ui.Rect, solo: ui.Rect }
+struct Strip { card: ui.Rect, title: ui.Rect, sound: ui.Rect, fx: ui.Rect, reverb: ui.Rect, delay: ui.Rect, drive: ui.Rect, comp: ui.Rect, duck: ui.Rect, pan: ui.Rect, size: f32, fader: ui.Rect, says: ui.Rect, mute: ui.Rect, solo: ui.Rect }
 
 /// A strip from `x`, in a mixer `h` tall. Its last point is the line before the next one.
 fn Strip.at(x: f32, w: f32, h: f32) -> Strip {
     let card = ui.Rect.new(x, 0.0, w - 1.0, h - SLIDER_H)
     let none = ui.Rect.new(x, 0.0, 0.0, 0.0)
-    let s = Strip { card, title: ui.Rect.new(x, 0.0, w - 1.0, TITLE_H), sound: none, reverb: none, delay: none, drive: none, comp: none, duck: none, pan: none, size: 26.0, fader: none, says: none, mute: none, solo: none }
+    let s = Strip { card, title: ui.Rect.new(x, 0.0, w - 1.0, TITLE_H), sound: none, fx: none, reverb: none, delay: none, drive: none, comp: none, duck: none, pan: none, size: 26.0, fader: none, says: none, mute: none, solo: none }
     let y = TITLE_H + 2.0
     if card.h >= 200.0 {
         s.sound = ui.Rect.new(card.x, TITLE_H, card.w, 17.0)
         y += 18.0
+        if card.h >= 250.0 {
+            s.fx = ui.Rect.new(card.x, y, card.w, 15.0)
+            y += 16.0
+        }
     }
     if card.h >= 380.0 {
         let half = card.w * 0.5
@@ -97,7 +101,7 @@ fn effect_card(k: u64, x: f32, h: f32) -> ui.Rect {
 
 /// What is at a point of the mixer.
 @derive(Copy, Eq, Show)
-pub enum Mix { Nothing, Strip { track: u64 }, Instrument { track: u64 }, Mute { track: u64 }, Solo { track: u64 }, Turn { aim: Aim }, More, Slider }
+pub enum Mix { Nothing, Strip { track: u64 }, Instrument { track: u64 }, Fx { track: u64 }, Mute { track: u64 }, Solo { track: u64 }, Turn { aim: Aim }, More, Slider }
 
 pub fn Roll.mixer_at(r: Roll, x: f32, y: f32) -> Mix {
     let h = r.place(.Mixer).h
@@ -115,6 +119,7 @@ pub fn Roll.mixer_at(r: Roll, x: f32, y: f32) -> Mix {
         if x < left || x >= left + STRIP_W { continue }
         let s = Strip.at(left, STRIP_W, h)
         if s.sound.contains(x, y) { return .Instrument { track: i } }
+        if s.fx.contains(x, y) { return .Fx { track: i } }
         if s.reverb.contains(x, y) { return .Turn { aim: .Reverb { track: i } } }
         if s.delay.contains(x, y) { return .Turn { aim: .Delay { track: i } } }
         if s.drive.contains(x, y) { return .Turn { aim: .Drive { track: i } } }
@@ -135,14 +140,21 @@ fn Aim.track(a: Aim) -> Option<u64> { match a { .Level { track } | .Pan { track 
 /// A button went down here. `right` is the right one.
 fn Roll.mixer_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
     if right {
-        if r.mixer_at(x, y) is .Turn { aim } {
-            if aim is .Duck { .. } {
-                if aim.track() is .Some(t) { r.focus(t) }
-                r.open_menu(.Key, r.place(.Mixer).x + x, r.place(.Mixer).y + y)
-            } else {
-                r.show_auto(aim_target(aim))
-                r.says = "Automation of ${r.auto_name(aim_target(aim))}. Click in the band under the lanes"
+        match r.mixer_at(x, y) {
+            .Fx { track } => {
+                r.focus(track)
+                r.open_menu(.Fx { track }, r.place(.Mixer).x + x, r.place(.Mixer).y + y)
             }
+            .Turn { aim } => {
+                if aim is .Duck { .. } {
+                    if aim.track() is .Some(t) { r.focus(t) }
+                    r.open_menu(.Key, r.place(.Mixer).x + x, r.place(.Mixer).y + y)
+                } else {
+                    r.show_auto(aim_target(aim))
+                    r.says = "Automation of ${r.auto_name(aim_target(aim))}. Click in the band under the lanes"
+                }
+            }
+            _ => {}
         }
         return
     }
@@ -155,6 +167,11 @@ fn Roll.mixer_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
         .Instrument { track } => {
             r.focus(track)
             r.open_menu(.Instrument { track }, r.place(.Mixer).x + r.strip_x(track), r.place(.Mixer).y + Strip.at(0.0, STRIP_W, r.place(.Mixer).h).sound.bottom())
+        }
+        .Fx { track } => {
+            r.focus(track)
+            if !r.tracks[track].fx_path.is_empty() { r.fx_editor = .Some(track) }
+            else { r.open_menu(.Fx { track }, r.place(.Mixer).x + x, r.place(.Mixer).y + y) }
         }
         .Mute { track } => {
             r.focus(track)
@@ -222,6 +239,12 @@ fn strip_paint(r: Roll, mut v: ui.View<Msg>, mut out: Vec<Dial>, i: u64, h: f32,
         let hot = free && s.sound.contains(px, py)
         if hot { fill(mut v, s.sound.x, s.sound.y, s.sound.w, s.sound.h, rgb(HOT)) }
         words(mut v, label(r.tracks[i].sound.path), c.x + 5.0, s.sound.y, c.w - 8.0, s.sound.h, SMALL, if hot || mine { TEXT } else { FAINT }, .Left)
+    }
+    if s.fx.h > 0.0 {
+        let hot = free && s.fx.contains(px, py)
+        if hot { fill(mut v, s.fx.x, s.fx.y, s.fx.w, s.fx.h, rgb(HOT)) }
+        let on = !r.tracks[i].fx_path.is_empty() || r.fx_coming.any({ c => c.track == i })
+        words(mut v, r.fx_text(i), c.x + 5.0, s.fx.y, c.w - 8.0, s.fx.h, TINY, if hot { STRONG } else if on && r.tracks[i].fx_on { TEXT } else { FAINT }, .Left)
     }
     if s.pan.h > 0.0 {
         let (rev, del, pan): (Aim, Aim, Aim) = (.Reverb { track: i }, .Delay { track: i }, .Pan { track: i })

@@ -100,6 +100,20 @@ fn prepare(r: daw.roll.Roll, from: u64, asks: std.sync.Channel<daw.host.Ask>, lo
             .Failed { why } => missing = "${daw.roll.label(path)}: $why"
         }
     }
+    for i in 0..r.tracks.len() {
+        if r.tracks[i].fx_path.is_empty() { continue }
+        let path = r.tracks[i].fx_path.clone()
+        let _ = asks.send(.LendFx { path: path.clone(), state: r.tracks[i].fx_state.clone() })
+        let got = loans.recv() catch { std.sync.ChannelClosed { .. } => .Failed { why: "it is closing" } }
+        match move got {
+            .Ready { plugin, sample } => {
+                let _ = sample
+                if plugin is .Some(p) { lent.push(p.mem) }
+                v.rehost_fx(i, plugin)
+            }
+            .Failed { why } => missing = "${daw.roll.label(path)}: $why"
+        }
+    }
     v.song.apply(.Seek { tick: from.to_u32() })
     v
 }

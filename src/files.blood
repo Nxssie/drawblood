@@ -422,6 +422,8 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     song.instruments = std.mem.take(mut r.instruments)
     song.browser = std.mem.replace(mut r.browser, daw.roll.Browser {})
     for i in 0..song.tracks.len() {
+        let fx = song.tracks[i].fx_path.clone()
+        if !fx.is_empty() && !song.instruments.contains(fx) { song.instruments.push(fx) }
         if song.tracks[i].audio { continue }
         let path = song.tracks[i].sound.path.clone()
         if !path.is_empty() && !song.instruments.contains(path) { song.instruments.push(path) }
@@ -488,7 +490,7 @@ pub fn step(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, link: std.
 /// Does one of the things another program asks for, if there is any. While the user has the mouse on
 /// something, is typing, or another song is coming, it waits.
 fn Files.attend_calls(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
-    if f.coming is .Some(_) || f.box != 0 || r.swap is .Some(_) || !r.at_rest() { return }
+    if f.coming is .Some(_) || f.box != 0 || r.swap is .Some(_) || !r.fx_swaps.is_empty() || !r.at_rest() { return }
     match move w.calls.try_recv() {
         .Ok(call) => {
             // Whoever asked was already told that it was not done.

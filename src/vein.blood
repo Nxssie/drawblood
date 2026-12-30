@@ -49,6 +49,8 @@
 /// `audio_clip` lines, which are in ticks and the offset in frames of the file. The path is relative
 /// to the folder of the song when it is inside it. Version 6 is the one with audio tracks (5 is
 /// automation); without them the file is written as 3 or 4. Version 7 is the one with compressors and 8 the one with markers.
+/// An `fx` line puts a VST3 effect on the track: its path, then `fx_state` in base64 and `fx_off` when bypassed.
+/// Version 9 is the one with effects; without them the older versions are used.
 namespace daw.vein
 
 const VERSION: u64 = 5
@@ -58,6 +60,8 @@ const AUDIO: u64 = 6
 const COMPRESSED: u64 = 7
 /// The version that has markers.
 const MARKED: u64 = 8
+/// The version that has track effects.
+const EFFECTS_V: u64 = 9
 /// No note ends after this tick, more than a day at 120 bpm. It keeps every sum in 32 bits.
 pub const MAX_TICK: u32 = 1_000_000_000
 
@@ -117,8 +121,10 @@ pub fn write_in(r: daw.roll.Roll, dir: str) -> str {
     let newer = r.tune.kind != 0 || r.swing.part != 50
     let audio = false
     let compressed = false
+    let effects = false
     for i in 0..r.tracks.len() {
         if !r.is_alive(i) { continue }
+        if !r.tracks[i].fx_path.is_empty() { effects = true }
         if r.tracks[i].drive > 0 || r.tracks[i].duck > 0 || r.key == .Some(i) { newer = true }
         if r.tracks[i].comp > 0 { compressed = true }
         if r.tracks[i].audio || !r.tracks[i].audio_clips.is_empty() { audio = true }
@@ -129,7 +135,7 @@ pub fn write_in(r: daw.roll.Roll, dir: str) -> str {
         if c.target >= 487 { compressed = true }
     }
     let marked = !r.markers.is_empty()
-    let version = if marked { MARKED } else if compressed { COMPRESSED } else if audio { AUDIO } else if newer { VERSION } else { 3 }
+    let version = if effects { EFFECTS_V } else if marked { MARKED } else if compressed { COMPRESSED } else if audio { AUDIO } else if newer { VERSION } else { 3 }
     let lines: Vec<str> = ["vein $version", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
     if r.loop_from > 0.0 { lines.push("from ${r.loop_from.to_u32()}") }
     lines.push("master ${r.master}")
@@ -167,6 +173,11 @@ pub fn write_in(r: daw.roll.Roll, dir: str) -> str {
             lines.push("plugin ${r.tracks[i].sound.path}")
         }
         if !r.tracks[i].sound.state.is_empty() { lines.push("state ${r.tracks[i].sound.state}") }
+        if !r.tracks[i].fx_path.is_empty() {
+            lines.push("fx ${relative(r.tracks[i].fx_path, dir)}")
+            if !r.tracks[i].fx_state.is_empty() { lines.push("fx_state ${r.tracks[i].fx_state}") }
+            if !r.tracks[i].fx_on { lines.push("fx_off") }
+        }
         if !r.tracks[i].sound.params.is_empty() {
             let l = "params"
             for p in r.tracks[i].sound.params { l.push(" $p") }
@@ -207,7 +218,7 @@ pub fn read_in(text: str, dir: str) -> daw.roll.Roll fails { Bad } {
         let w = std.text.split(l, " ")
         if !headed {
             if w.len() != 2 || w[0] != "vein" { fail Bad { line, why: "this is not a .vein file" } }
-            if number(w[1], 1, 1_000_000, line)?.to_u64() > MARKED { fail Bad { line, why: "a newer drawblood wrote this file" } }
+            if number(w[1], 1, 1_000_000, line)?.to_u64() > EFFECTS_V { fail Bad { line, why: "a newer drawblood wrote this file" } }
             headed = true
         } else if w[0] == "bpm" && w.len() == 2 {
             let bpm = try { std.num.parse_f64(w[1])? } catch { _ => fail Bad { line, why: "\"${w[1]}\" is not a number" } }
@@ -302,6 +313,14 @@ pub fn read_in(text: str, dir: str) -> daw.roll.Roll fails { Bad } {
         } else if w[0] == "state" && w.len() == 2 {
             let _ = try { bytes_of(w[1])? } catch { _ => fail Bad { line, why: "the plugin's state is damaged" } }
             r.tracks[t].sound.state = w[1].clone()
+        } else if w[0] == "fx" && w.len() >= 2 {
+            // The rest of the line: folders have spaces.
+            r.tracks[t].fx_path = absolute(l[3..l.len()].clone(), dir)
+        } else if w[0] == "fx_state" && w.len() == 2 {
+            let _ = try { bytes_of(w[1])? } catch { _ => fail Bad { line, why: "the effect's state is damaged" } }
+            r.tracks[t].fx_state = w[1].clone()
+        } else if w[0] == "fx_off" && w.len() == 1 {
+            r.tracks[t].fx_on = false
         } else if w[0] == "clip" && w.len() >= 3 {
             let start = number(w[1], 0, MAX_TICK, line)?
             let len = number(w[2], 1, MAX_TICK - start + 1, line)?

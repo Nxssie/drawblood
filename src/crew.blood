@@ -101,6 +101,7 @@ pub fn daw.song.Part.perform(mut p: daw.song.Part, at: daw.song.Walk, clock: daw
         v.render(p.synth.notes, p.synth.count, clock, mut p.one, frames)
         p.synth.handed()
     }
+    if p.fx is .Some(f) && p.fx_on { f.process(mut p.one, frames) }
     p.grit.render(mut p.one, frames)
     p.comp.render(mut p.one, frames)
     let spent = std.perf.now_ns() - start
