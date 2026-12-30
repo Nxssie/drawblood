@@ -90,6 +90,8 @@ fn State.work(s: State) needs { std.Unsafe, daw.vst3.Sys } {
 pub fn daw.song.Part.perform(mut p: daw.song.Part, at: daw.song.Walk, clock: daw.song.Clock, frames: u64) needs { std.Unsafe, daw.vst3.Sys } {
     let start = std.perf.now_ns()
     p.walk(at, frames)
+    // The count-in is the metronome alone: no track, plugin included, sounds.
+    if at.counting { return }
     if p.audio {
         // Its sound is already in `one`: `walk` laid the clips there.
     } else if p.synth.own.kind == .Sampler {
@@ -201,7 +203,7 @@ pub fn Crew.open(hands: u64) -> Crew needs { Sys } {
     let most = if blocks == 0 { 0 } else { std.num.min(hands, MOST) }
     let jobs = Vec.new_linear<std.sync.Mutex<Job>>()
     if most > 0 {
-        let at = daw.song.Walk { from: 0, next: 0, tempo: daw.song.TEMPO, loop_at: 0, loop_len: 1, loop_from: 0, playing: false }
+        let at = daw.song.Walk { from: 0, next: 0, tempo: daw.song.TEMPO, loop_at: 0, loop_len: 1, loop_from: 0, playing: false, counting: false }
         for _ in 0..daw.song.MAX_TRACKS { jobs.push_linear(std.sync.Mutex.new(Job { part: daw.song.Part.new(0), at, clock: daw.song.Clock {}, frames: 0 })) }
     }
     let state = std.sync.Shared.new(State { jobs, turn: std.sync.Atomic.new(0u64), done: std.sync.Atomic.new(0u64), hands: std.sync.Atomic.new(0u64), quit: std.sync.Atomic.new(0u64) })

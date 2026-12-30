@@ -48,6 +48,8 @@ const PREVIEW: u64 = 9600
 const SCALE: u64 = 300_000
 /// Frames left for a key that is still down: weeks.
 const HELD: u64 = 1 << 40
+/// The longest count-in the engine takes, in frames: a minute.
+const MAX_COUNTDOWN: u64 = 60 * 48_000
 
 /// A note, in ticks. `pitch` is a MIDI number. A `len` of 0 marks an empty slot.
 @derive(Copy, Eq, Show)
@@ -155,6 +157,9 @@ pub enum Cmd {
     ClearCurve { target: u16 }
     /// Puts an audio clip in `slot`, replacing what was there. Code 25 in the queue.
     Clip { track: u8, slot: u8, start: u32, len: u32, offset: u32 }
+    /// Counts in for `frames`: the metronome alone, one click a beat, and nothing else sounds.
+    /// Code 27 in the queue (26 is for comp).
+    Countdown { frames: u32 }
 }
 
 /// What a track plays on: one of our instruments, or a plugin. A plugin wants the notes of a whole cycle
@@ -397,6 +402,9 @@ pub struct Song {
     key: u64 = 255
     kick: bool = false
     duck: daw.duck.Duck
+    /// Frames of count-in left, and frames since it started. While it runs only the metronome sounds.
+    countdown: u64 = 0
+    countdown_at: u64 = 0
 }
 
 /// The metronome.
@@ -451,6 +459,8 @@ fn Song.jump(mut s: Song, to: u64, playing: bool) {
     s.move_to(to)
     s.next = tick_from(s.origin, s.tempo)
     s.playing = playing
+    s.countdown = 0
+    s.countdown_at = 0
 }
 
 @budget(max_heap_allocs: 0)
@@ -480,10 +490,14 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             }
             s.parts[k].put(i, note)
         }
-        .Play => s.playing = true
+        .Play => {
+            s.playing = true
+            s.countdown = 0
+            s.countdown_at = 0
+        }
         .Stop => s.jump(s.pos(), false)
         .Seek { tick } => s.jump(s.wrap(frames_of(tick.to_u64(), s.tempo)), s.playing)
-        .Preview { track, pitch, vel } => if track.to_u64() < MAX_TRACKS { s.parts[track.to_u64()].start(pitch, vel, PREVIEW) }
+        .Preview { track, pitch, vel } => if s.countdown == 0 && track.to_u64() < MAX_TRACKS { s.parts[track.to_u64()].start(pitch, vel, PREVIEW) }
         .Tempo { tempo } => {
             let new = std.num.clamp(tempo.to_u64(), MIN_TEMPO, MAX_TEMPO)
             let old = s.tempo
@@ -539,6 +553,16 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             if k >= MAX_TRACKS || i >= MAX_CLIPS { return }
             s.parts[k].clips[i] = AudioClip { start, len, offset }
         }
+        .Countdown { frames } => {
+            if s.playing { return }
+            s.countdown = std.num.clamp(frames.to_u64(), 1, MAX_COUNTDOWN)
+            s.countdown_at = 0
+            s.click.left = 0
+            s.click.turn = 0.0
+            s.click.step = 0.0
+            // Nothing else sounds while it counts.
+            for i in 0..MAX_TRACKS { s.parts[i].silence() }
+        }
         .Effect { index, value } => {
             let i = index.to_u64()
             if i < daw.mix.EFFECTS { s.effects_at[i] = std.num.min(value, daw.mix.most(i)) }
@@ -588,6 +612,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             s.armed = track.to_u64() % MAX_TRACKS
         }
         .Key { pitch, vel, on } => {
+            if s.countdown > 0 { return }
             if on { s.parts[s.armed].start(pitch, vel, HELD) } else {
                 for i in 0..MAX_TRACKS { if s.parts[i].keyed(pitch.to_u64() % 128) { s.parts[i].release(pitch.to_u64() % 128) } }
             }
@@ -608,12 +633,12 @@ pub fn Song.render(mut s: Song, mut mix: [f32], frames: u64) needs { std.Unsafe 
 /// Where the next cycle starts.
 @budget(max_heap_allocs: 0)
 pub fn Song.here(s: Song) -> Walk {
-    Walk { from: s.origin + s.played, next: s.next, tempo: s.tempo, loop_at: s.loop_at, loop_len: s.loop_len, loop_from: s.loop_from, playing: s.playing, swing: s.swing }
+    Walk { from: s.origin + s.played, next: s.next, tempo: s.tempo, loop_at: s.loop_at, loop_len: s.loop_len, loop_from: s.loop_from, playing: s.playing, swing: s.swing, counting: s.countdown > 0 && !s.playing }
 }
 
 /// Where a cycle starts, for every track.
 @derive(Copy)
-pub struct Walk { from: u64, next: u64, tempo: u64, loop_at: u64, loop_len: u64, loop_from: u64, playing: bool, swing: Swing = Swing {} }
+pub struct Walk { from: u64, next: u64, tempo: u64, loop_at: u64, loop_len: u64, loop_from: u64, playing: bool, swing: Swing = Swing {}, counting: bool = false }
 
 /// The next stretch that does not cross the end of the loop: its first frame, how long it is, the
 /// tick where it ends, and the first one of the stretch that follows.
@@ -631,6 +656,7 @@ fn Walk.span(w: Walk, frames: u64) -> (u64, u64, u64, u64) {
 /// Whether nothing sounds in the `frames` from `start`. A plugin always has to be asked.
 @budget(max_heap_allocs: 0)
 pub fn Part.quiet(p: Part, start: Walk, frames: u64) -> bool {
+    if start.counting { return true }
     if p.audio { return p.audio_quiet(start, frames) }
     if p.synth.hosted || p.held[0] | p.held[1] != 0 || p.synth.own.active() { return false }
     if !start.playing { return true }
@@ -746,6 +772,10 @@ pub fn Part.walk(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe } {
 /// Moves the song on, and sounds the metronome.
 @budget(max_heap_allocs: 0)
 pub fn Song.advance(mut s: Song, start: Walk, mut mix: [f32], frames: u64) {
+    if s.countdown > 0 && !s.playing {
+        s.countdown_clicks(mut mix, frames)
+        return
+    }
     let w = start
     let done: u64 = 0
     while done < frames {
@@ -767,6 +797,31 @@ pub fn Song.advance(mut s: Song, start: Walk, mut mix: [f32], frames: u64) {
     if !s.playing { return }
     s.next = w.next
     s.played += frames
+}
+
+/// The count-in: a click on each beat, the first of each bar higher, for as many frames as are left.
+@budget(max_heap_allocs: 0)
+fn Song.countdown_clicks(mut s: Song, mut mix: [f32], frames: u64) {
+    let n = std.num.min(frames, s.countdown)
+    let beat = std.num.max(frames_of(PPQ, s.tempo), 1)
+    let end = s.countdown_at + n
+    let pos = s.countdown_at
+    let done: u64 = 0
+    while pos < end {
+        if pos % beat == 0 {
+            s.click.left = 2400
+            s.click.turn = 0.0
+            s.click.step = if pos / beat % 4 == 0 { 0.035 } else { 0.023 }
+        }
+        let next = (pos / beat + 1) * beat
+        let stop = std.num.min(next, end)
+        let step = stop - pos
+        s.click.sound(mut mix[done * 2..(done + step) * 2], step)
+        pos = stop
+        done += step
+    }
+    s.countdown_at = end
+    s.countdown -= n
 }
 
 @budget(max_heap_allocs: 0)
@@ -965,6 +1020,7 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .ClearCurve { target } => (24 | target.to_u64() << 8, 0, 0)
         .Swing { swing } => (19, swing.part.to_u64() << 1 | if swing.eighths { 1 } else { 0 }, 0)
         .Clip { track, slot, start, len, offset } => (25 | track.to_u64() << 8 | slot.to_u64() << 12 | start.to_u64() << 20, len.to_u64() | offset.to_u64() << 32, 0)
+        .Countdown { frames } => (27, frames.to_u64(), 0)
     }
     let i = tail % QUEUE * 3
     l.words[i].store(a, .Relaxed)
@@ -1012,6 +1068,7 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         24 => .ClearCurve { target: ((a >> 8) & 0xffff).to_u16() }
         19 => .Swing { swing: Swing { part: (b >> 1).to_u32(), eighths: b & 1 == 1 } }
         25 => .Clip { track: (a >> 8 & 0xf).to_u8(), slot: (a >> 12 & 0x3f).to_u8(), start: (a >> 20).to_u32(), len: (b & 0xffff_ffff).to_u32(), offset: (b >> 32).to_u32() }
+        27 => .Countdown { frames: b.to_u32() }
         _ => .Host { track: b.to_u8() }
     })
 }
