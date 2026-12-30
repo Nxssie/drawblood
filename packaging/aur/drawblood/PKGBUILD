@@ -13,7 +13,7 @@ optdepends=('kdialog: to choose files on KDE'
 # Blood already links it as it should be.
 options=('!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('077cd09a0d325a828f6824c7058226a1f2635d7565a0e325edd31acb6693065c')
+sha256sums=('806a8450989cc49087af86bc332997bd9dad2412e3e458dcda0f482a802afee9')
 
 build() {
     cd "$pkgname-$pkgver"

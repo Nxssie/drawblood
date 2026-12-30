@@ -1,6 +1,6 @@
 pkgbase = drawblood
 	pkgdesc = A small studio to write music on a piano roll
-	pkgver = 0.3.1
+	pkgver = 0.3.2
 	pkgrel = 1
 	url = https://github.com/Nxssie/drawblood
 	arch = x86_64
@@ -22,7 +22,7 @@ pkgbase = drawblood
 	optdepends = kdialog: to choose files on KDE
 	optdepends = zenity: to choose files elsewhere
 	options = !debug
-	source = drawblood-0.3.1.tar.gz::https://github.com/Nxssie/drawblood/archive/refs/tags/v0.3.1.tar.gz
-	sha256sums = 077cd09a0d325a828f6824c7058226a1f2635d7565a0e325edd31acb6693065c
+	source = drawblood-0.3.2.tar.gz::https://github.com/Nxssie/drawblood/archive/refs/tags/v0.3.2.tar.gz
+	sha256sums = 806a8450989cc49087af86bc332997bd9dad2412e3e458dcda0f482a802afee9
 
 pkgname = drawblood
