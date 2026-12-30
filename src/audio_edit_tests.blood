@@ -311,3 +311,262 @@ test "audio editing leaves note clips and their keys alone" {
     assert r3.tracks[0].clips[0].picked && r3.clips_picked() == 1 && r3.audio_clips_picked() == 0
     assert !r3.tracks[1].audio_clips[0].picked && !r3.tracks[1].audio_clips[1].picked
 }
+
+test "the right edge of an audio clip stops at the end of its WAV file" {
+    // A file of 120000 frames: five seconds at 48 kHz, 4800 ticks at 120 bpm.
+    let r = ae_stage()
+    r.tracks[1].audio_frames = 120000
+    // A starts at frame 0, so it can grow from 3840 to 4800 ticks, even if the mouse goes further.
+    ae_drag(mut r, r.song.x_of(3840.0), AE_AUDIO_Y, r.song.x_of(9000.0), AE_AUDIO_Y, AE_NONE)
+    assert ae_spans(r, 1) == "0+4800@0 6720+3840@9600" && ae_sound(r)
+    // With Alt, dragging past the end still stops at the same tick.
+    let r2 = ae_stage()
+    r2.tracks[1].audio_frames = 120000
+    ae_drag(mut r2, r2.song.x_of(3840.0), AE_AUDIO_Y, r2.song.x_of(9000.5), AE_AUDIO_Y, AE_ALT)
+    assert ae_spans(r2, 1) == "0+4800@0 6720+3840@9600"
+    // B starts at frame 9600 in the file and lasts 96000 frames: 14400 frames are left, 576 ticks.
+    let r3 = ae_stage()
+    r3.tracks[1].audio_frames = 120000
+    ae_drag(mut r3, r3.song.x_of(10560.0), AE_AUDIO_Y, r3.song.x_of(40000.0), AE_AUDIO_Y, AE_NONE)
+    assert ae_spans(r3, 1) == "0+3840@0 6720+4416@9600" && ae_sound(r3)
+    // Trimming the left edge of B keeps its end in the file where it was: 105600 frames.
+    let r4 = ae_stage()
+    r4.tracks[1].audio_frames = 120000
+    ae_drag(mut r4, r4.song.x_of(6720.0), AE_AUDIO_Y, r4.song.x_of(-500.0), AE_AUDIO_Y, AE_NONE)
+    assert ae_spans(r4, 1) == "0+3840@0 6336+4224@0" && ae_sound(r4)
+    // A file that does not reach the end of a clip shrinks it to what really fits.
+    let r5 = ae_stage()
+    r5.tracks[1].audio_frames = 48000
+    ae_drag(mut r5, r5.song.x_of(3840.0), AE_AUDIO_Y, r5.song.x_of(3840.0), AE_AUDIO_Y, AE_NONE)
+    assert ae_spans(r5, 1) == "0+1920@0 6720+3840@9600"
+    // Without a known frame count (0), trimming is only bounded by neighbours, as before.
+    let r6 = ae_stage()
+    ae_drag(mut r6, r6.song.x_of(3840.0), AE_AUDIO_Y, r6.song.x_of(20000.0), AE_AUDIO_Y, AE_NONE)
+    assert ae_spans(r6, 1) == "0+6720@0 6720+3840@9600"
+}
+
+test "audio clips are copied, cut, pasted at the marker and repeated, with undo and Clip commands" {
+    let r = ae_stage()
+    r.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    let note_clips = ae_note_spans(r, 0)
+    // Copy A: no undo, no commands, marker right after it.
+    ae_click_at(mut r, 1920.0, AE_AUDIO_Y, AE_NONE)
+    ae_tell(mut r, .Copy)
+    assert r.mark == 3840.0 && r.undo.is_empty() && r.outbox.is_empty() && !r.dirty
+    assert r.audio_scrap.len() == 1 && r.audio_scrap_path == "/loops/loop.wav" && r.scrap.is_empty()
+    assert ae_note_spans(r, 0) == note_clips
+    // Paste at the marker: lands right after A, selected, one undo step and 64 Clip commands.
+    ae_tell(mut r, .Paste)
+    assert ae_spans(r, 1) == "0+3840@0 3840+3840@0 12000+3840@9600" && ae_sound(r)
+    assert !r.tracks[1].audio_clips[0].picked && r.tracks[1].audio_clips[1].picked && !r.tracks[1].audio_clips[2].picked
+    assert r.mark == 7680.0 && r.undo.len() == 1 && r.dirty
+    assert ae_clip_cmds(r) == daw.song.MAX_CLIPS
+    assert r.outbox.contains(.Clip { track: 1, slot: 1, start: 3840, len: 3840, offset: 0 })
+    assert r.outbox.contains(.Clip { track: 1, slot: 2, start: 12000, len: 3840, offset: 9600 })
+    // Undo takes the copy back and redo puts it again, telling the engine each time.
+    r.outbox = []
+    ae_tell(mut r, .Undo)
+    assert ae_spans(r, 1) == "0+3840@0 12000+3840@9600" && ae_clip_cmds(r) == daw.song.MAX_CLIPS
+    r.outbox = []
+    ae_tell(mut r, .Redo)
+    assert ae_spans(r, 1) == "0+3840@0 3840+3840@0 12000+3840@9600" && ae_clip_cmds(r) == daw.song.MAX_CLIPS
+    // Another marker: paste lands there and leaves the marker after it.
+    r.mark = 24000.0
+    r.outbox = []
+    ae_tell(mut r, .Paste)
+    assert ae_spans(r, 1) == "0+3840@0 3840+3840@0 12000+3840@9600 24000+3840@0"
+    assert r.mark == 27840.0 && r.undo.len() == 2
+    // Cut A and paste it back where it was: the marker is its start after the cut.
+    let r2 = ae_stage()
+    r2.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    ae_click_at(mut r2, 1920.0, AE_AUDIO_Y, AE_NONE)
+    ae_tell(mut r2, .Cut)
+    assert ae_spans(r2, 1) == "12000+3840@9600" && r2.mark == 0.0 && r2.undo.len() == 1
+    assert !r2.audio_scrap.is_empty() && r2.audio_scrap_path == "/loops/loop.wav"
+    ae_tell(mut r2, .Paste)
+    assert ae_spans(r2, 1) == "0+3840@0 12000+3840@9600" && r2.undo.len() == 2
+    assert r2.tracks[1].audio_clips[0].picked && !r2.tracks[1].audio_clips[1].picked
+    // Two selected clips copy together, keeping their gap.
+    let r3 = ae_stage()
+    r3.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    ae_click_at(mut r3, 1920.0, AE_AUDIO_Y, AE_NONE)
+    ae_click_at(mut r3, 13000.0, AE_AUDIO_Y, AE_CTRL)
+    ae_tell(mut r3, .Copy)
+    assert r3.audio_scrap.len() == 2 && r3.mark == 15840.0
+    r3.mark = 24000.0
+    ae_tell(mut r3, .Paste)
+    assert ae_spans(r3, 1) == "0+3840@0 12000+3840@9600 24000+3840@0 36000+3840@9600"
+    // Repeat fills right after the selected span, selects the copies, and refuses if it would cover.
+    let r4 = ae_stage()
+    r4.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    ae_click_at(mut r4, 1920.0, AE_AUDIO_Y, AE_NONE)
+    ae_tell(mut r4, .Again)
+    assert ae_spans(r4, 1) == "0+3840@0 3840+3840@0 12000+3840@9600" && ae_sound(r4)
+    assert !r4.tracks[1].audio_clips[0].picked && r4.tracks[1].audio_clips[1].picked && r4.undo.len() == 1
+    assert ae_clip_cmds(r4) == daw.song.MAX_CLIPS
+    ae_tell(mut r4, .Again)
+    assert ae_spans(r4, 1) == "0+3840@0 3840+3840@0 7680+3840@0 12000+3840@9600" && r4.undo.len() == 2
+    r4.outbox = []
+    ae_tell(mut r4, .Again)
+    // The next copy would land on B: nothing happens, and it says so.
+    assert ae_spans(r4, 1) == "0+3840@0 3840+3840@0 7680+3840@0 12000+3840@9600"
+    assert r4.undo.len() == 2 && !r4.says.is_empty() && r4.outbox.is_empty()
+    // A note clip still copies and pastes as before; copying audio does not touch note clips.
+    let r5 = ae_stage()
+    let notes = ae_starts(r5, 0)
+    let note_clips = ae_note_spans(r5, 0)
+    ae_click_at(mut r5, 1000.0, AE_NOTES_Y, AE_NONE)
+    assert r5.audio_clips_picked() == 0
+    ae_tell(mut r5, .Copy)
+    assert r5.scrap.len() > 0 && r5.audio_scrap.is_empty()
+    r5.mark = 7680.0
+    ae_tell(mut r5, .Paste)
+    assert ae_note_spans(r5, 0) != note_clips && ae_starts(r5, 0) != notes && ae_spans(r5, 1) == "0+3840@0 6720+3840@9600"
+}
+
+test "audio paste and repeat refuse non-audio tracks, other WAVs, overlaps and limits" {
+    // A note track cannot take audio clips.
+    let r1 = ae_stage()
+    r1.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    ae_click_at(mut r1, 1920.0, AE_AUDIO_Y, AE_NONE)
+    ae_tell(mut r1, .Copy)
+    r1.focus(0)
+    r1.outbox = []
+    ae_tell(mut r1, .Paste)
+    assert r1.says != "" && ae_spans(r1, 1) == "0+3840@0 12000+3840@9600" && r1.outbox.is_empty()
+    // An audio track with another WAV file refuses too.
+    let r2 = ae_stage()
+    r2.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    r2.tracks.push(Track { name: "Other", audio: true, sound: daw.vein.Sound { path: "/loops/other.wav" } })
+    r2.alive = 7
+    r2.tracks[2].audio_for = "/loops/other.wav"
+    ae_click_at(mut r2, 1920.0, AE_AUDIO_Y, AE_NONE)
+    ae_tell(mut r2, .Copy)
+    r2.focus(2)
+    assert r2.cur == 2
+    r2.mark = 0.0
+    r2.outbox = []
+    ae_tell(mut r2, .Paste)
+    assert r2.says != "" && r2.tracks[2].audio_clips.is_empty() && r2.outbox.is_empty()
+    // Another audio track with the same WAV takes them.
+    r2.tracks[2].sound.path = "/loops/loop.wav"
+    ae_tell(mut r2, .Paste)
+    assert ae_spans(r2, 2) == "0+3840@0" && r2.tracks[2].audio_clips[0].picked
+    // An overlap says no room and changes nothing.
+    let r3 = ae_stage()
+    r3.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    ae_click_at(mut r3, 1920.0, AE_AUDIO_Y, AE_NONE)
+    ae_tell(mut r3, .Copy)
+    r3.mark = 11000.0
+    ae_tell(mut r3, .Paste)
+    assert r3.says == "No room here" && ae_spans(r3, 1) == "0+3840@0 12000+3840@9600"
+    assert r3.undo.is_empty() && r3.outbox.is_empty()
+    // Past the end of the song is refused.
+    r3.mark = 999_999_000.0
+    ae_tell(mut r3, .Paste)
+    assert r3.says == "No room here" && ae_spans(r3, 1) == "0+3840@0 12000+3840@9600"
+    // Repeat into a neighbour says no room as well.
+    let r4 = ae_stage()
+    r4.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 6720, len: 3840, offset: 9600 }
+    ]
+    ae_click_at(mut r4, 8000.0, AE_AUDIO_Y, AE_NONE)
+    // Only 6720..10560 is selected: its repeat would land at 10560..14400, which is free.
+    ae_tell(mut r4, .Again)
+    assert ae_spans(r4, 1) == "6720+3840@9600 10560+3840@9600"
+    // Now select the copy and put a clip in its way.
+    ae_tell(mut r4, .Again)
+    assert ae_spans(r4, 1) == "6720+3840@9600 10560+3840@9600 14400+3840@9600"
+    r4.tracks[1].audio_clips.push(daw.song.AudioClip { start: 18720, len: 240, offset: 0 })
+    r4.outbox = []
+    ae_tell(mut r4, .Again)
+    assert ae_spans(r4, 1) == "6720+3840@9600 10560+3840@9600 14400+3840@9600 18720+240@0"
+    assert r4.says == "No room here" && r4.outbox.is_empty()
+    // The last slot: 63 clips take a paste, the 64th is full and the 65th refused.
+    let r5 = ae_stage()
+    let many: Vec<daw.song.AudioClip> = []
+    for i in 0..63u64 { many.push(daw.song.AudioClip { start: (i * 480).to_u32(), len: 240, offset: 0 }) }
+    r5.tracks[1].audio_clips = many
+    ae_click_at(mut r5, 100.0, AE_AUDIO_Y, AE_NONE)
+    ae_tell(mut r5, .Copy)
+    r5.mark = 40000.0
+    ae_tell(mut r5, .Paste)
+    assert r5.tracks[1].audio_clips.len() == 64 && r5.undo.len() == 1
+    assert r5.mark == 40240.0
+    r5.outbox = []
+    ae_tell(mut r5, .Paste)
+    assert r5.tracks[1].audio_clips.len() == 64 && r5.says == "This track is full of clips"
+    assert r5.undo.len() == 1 && r5.outbox.is_empty()
+}
+
+test "ctrl drag leaves copies of audio clips where there is room" {
+    let r = ae_stage()
+    r.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    ae_click_at(mut r, 1920.0, AE_AUDIO_Y, AE_NONE)
+    // One clip length to the right: a copy lands at 3840, the original stays.
+    ae_drag_at(mut r, 1920.0, 1920.0 + 3840.0, AE_AUDIO_Y, AE_AUDIO_Y, AE_CTRL)
+    assert ae_spans(r, 1) == "0+3840@0 3840+3840@0 12000+3840@9600" && ae_sound(r)
+    assert !r.tracks[1].audio_clips[0].picked && r.tracks[1].audio_clips[1].picked && !r.tracks[1].audio_clips[2].picked
+    assert r.undo.len() == 1 && r.dirty && ae_clip_cmds(r) == daw.song.MAX_CLIPS
+    assert r.outbox.contains(.Clip { track: 1, slot: 1, start: 3840, len: 3840, offset: 0 })
+    ae_tell(mut r, .Undo)
+    assert ae_spans(r, 1) == "0+3840@0 12000+3840@9600"
+    // A short Ctrl drag has no room: no copy, no step, and a word.
+    let r2 = ae_stage()
+    r2.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    ae_click_at(mut r2, 1920.0, AE_AUDIO_Y, AE_NONE)
+    ae_drag_at(mut r2, 1920.0, 1920.0 + 480.0, AE_AUDIO_Y, AE_AUDIO_Y, AE_CTRL)
+    assert ae_spans(r2, 1) == "0+3840@0 12000+3840@9600" && r2.undo.is_empty()
+    assert r2.says != "" && r2.outbox.is_empty()
+    // Dragged towards B, the copy stops right before it instead of covering it.
+    let r3 = ae_stage()
+    r3.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 0, len: 3840, offset: 0 }
+        daw.song.AudioClip { start: 12000, len: 3840, offset: 9600 }
+    ]
+    ae_click_at(mut r3, 1920.0, AE_AUDIO_Y, AE_NONE)
+    ae_drag_at(mut r3, 1920.0, 1920.0 + 12000.0, AE_AUDIO_Y, AE_AUDIO_Y, AE_CTRL)
+    assert ae_spans(r3, 1) == "0+3840@0 8160+3840@0 12000+3840@9600" && ae_sound(r3)
+    assert r3.undo.len() == 1
+    // Dragging left of the start has no room either.
+    let r4 = ae_stage()
+    r4.tracks[1].audio_clips = [
+        daw.song.AudioClip { start: 3840, len: 3840, offset: 0 }
+    ]
+    ae_click_at(mut r4, 5000.0, AE_AUDIO_Y, AE_NONE)
+    ae_drag_at(mut r4, 5000.0, 5000.0 - 960.0, AE_AUDIO_Y, AE_AUDIO_Y, AE_CTRL)
+    assert ae_spans(r4, 1) == "3840+3840@0" && r4.undo.is_empty() && r4.says != ""
+    // A note clip still copies with Ctrl as before, and audio stays put.
+    let r5 = ae_stage()
+    ae_click_at(mut r5, 1000.0, AE_NOTES_Y, AE_NONE)
+    let audio = ae_spans(r5, 1)
+    ae_drag(mut r5, r5.song.x_of(1000.0), AE_NOTES_Y, r5.song.x_of(1000.0 + 3840.0), AE_NOTES_Y, AE_CTRL)
+    assert ae_spans(r5, 1) == audio && ae_note_spans(r5, 0) != "0+3840 3840+3840 15360+3840"
+}

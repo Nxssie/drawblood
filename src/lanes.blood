@@ -239,9 +239,11 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
                 let on = clip.picked
                 let hot = at is .AudioClip { track, i: k, .. } && track == t && k == i
                 let boxed = r.hold is .Some(b) && r.boxed_audio(b, t, i)
-                let inks = if on || boxed { picked } else if hot { r.inks(t, .Hot) } else { plain }
+                // Only the copies are lit while they are carried, or they would look like one with the original.
+                let copied = on && r.hold is .Some(b) && b.moved && b.copy && b.grip == .Clips
+                let inks = if on && !copied || boxed { picked } else if hot { r.inks(t, .Hot) } else { plain }
                 // What is being moved stays behind, faded.
-                if on && r.hold is .Some(b) && b.moved && (b.grip == .Clips || b.grip == .Left || b.grip == .Right) {
+                if on && r.hold is .Some(b) && b.moved && (b.grip == .Clips && !b.copy || b.grip == .Left || b.grip == .Right) {
                     fill(mut v, std.num.max(x0, -2.0), y, std.num.min(x1, sw + 2.0) - std.num.max(x0, -2.0), r.tracks[t].lane - 1.0, over(SURFACE, r.color_of(t), 0.3))
                     continue
                 }
@@ -295,6 +297,7 @@ fn over_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32) {
                 for i in 0..r.tracks[t].audio_clips.len() {
                     let ac = r.tracks[t].audio_clips[i]
                     if !ac.picked || ac.len == 0 { continue }
+                    if b.copy && b.grip == .Clips && b.by == 0 { continue }
                     let (start, end) = (ac.start.to_i64(), (ac.start + ac.len).to_i64())
                     let x0 = c.x_of((if b.grip == .Right { start } else { start + b.by }).to_f32())
                     let x1 = c.x_of((if b.grip == .Left { end } else { end + b.by }).to_f32())

@@ -95,8 +95,10 @@ drawblood song.vein --wav loop.wav         # the same as `audio`, with any song
 Drop a `.wav` file from the browser, or choose one under "A WAV file...", and the track becomes an
 audio track: the file starts as one clip from the start of the song, as long as it lasts at the
 current tempo. In the arrangement, click an audio clip to select it, drag it in time (Alt ignores the
-grid; it stops at the next clip), drag its edges to trim it, press Ctrl+E to split it and right click
-or Delete to erase it. It plays at its own pitch, with no time-stretching; where no clip is, the
+grid; it stops at the next clip), drag its edges to trim it (the right edge may not go past the end
+of the WAV), Ctrl+drag a copy where there is room, press Ctrl+E to split it, Ctrl+C, Ctrl+X, Ctrl+V
+to copy, cut and paste it at the marker on an audio track of the same WAV, Ctrl+B to repeat it,
+and right click or Delete to erase it. It plays at its own pitch, with no time-stretching; where no clip is, the
 track is silent. Its volume, pan, sends, distortion, compression, duck, mute, solo and export work as any other
 track's. Notes cannot be drawn on it, and its instrument is the file: `.vein` files keep its path,
 relative to the song's folder when the file is inside it. If the file is missing the song opens with
@@ -228,8 +230,9 @@ Settings are kept in `~/.config/drawblood/settings`, one per line.
 - VST3 instruments, and one VST3 insert effect per track. No CLAP, no LV2, and effect latency is
   not compensated.
 - Audio tracks play one WAV file per track, without time-stretching: changing the tempo moves where
-  its clips start and end in time, it does not stretch the sound. Audio clips are moved, trimmed,
-  split and erased in the arrangement, but not copied or pasted yet.
+  its clips start and end in time, it does not stretch the sound. Audio clips are moved, trimmed
+  (to the end of the file), split, erased, copied, cut, pasted, repeated and duplicated with
+  Ctrl+drag in the arrangement; a paste or copy only lands where it covers nothing.
 - Recording audio has no input monitoring and no latency compensation; it captures the default
   PipeWire source.
 - A plugin with random parts may not export exactly the same twice.

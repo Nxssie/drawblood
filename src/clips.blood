@@ -274,6 +274,16 @@ pub fn Roll.audio_clips_picked(r: Roll) -> u64 {
     n
 }
 
+/// How many note clips are selected.
+pub fn Roll.note_clips_picked(r: Roll) -> u64 {
+    let n: u64 = 0
+    for t in 0..r.tracks.len() {
+        if !r.is_alive(t) { continue }
+        for c in r.tracks[t].clips { if c.picked { n += 1 } }
+    }
+    n
+}
+
 /// The selected clips and their notes, where they are.
 fn Roll.taken(r: Roll) -> Vec<Piece> {
     let out: Vec<Piece> = []
@@ -376,6 +386,29 @@ fn Roll.move_audio_clips(mut r: Roll, dt: i64) {
 
 /// Moves the selected clips, or leaves copies there, as far as `reach` lets them.
 fn Roll.move_clips(mut r: Roll, ticks: i64, down: i64, copy: bool) {
+    if copy && r.audio_clips_picked() > 0 {
+        // A copy leaves the originals and may not cover any clip, so it only goes where there is room.
+        let full = false
+        for t in 0..r.tracks.len() {
+            if !r.is_alive(t) { continue }
+            let n: u64 = 0
+            let picked: u64 = 0
+            for c in r.tracks[t].audio_clips {
+                if c.len == 0 { continue }
+                n += 1
+                if c.picked { picked += 1 }
+            }
+            if picked > 0 && n + picked > daw.song.MAX_CLIPS { full = true }
+        }
+        if full { r.says = "This track is full of clips"; return }
+        let dt = r.audio_duplicate_reach(ticks)
+        if dt == 0 { r.says = "No room here"; return }
+        r.duplicate_audio(dt)
+        let all = r.taken()
+        for i in 0..all.len() { all[i].clip.start = (all[i].clip.start.to_i64() + dt).to_u32() }
+        r.rework(false, all)
+        return
+    }
     let (dt, dk) = r.reach(ticks, down)
     if dt == 0 && dk == 0 { return }
     r.move_audio_clips(dt)
@@ -474,7 +507,18 @@ fn Roll.trim_by(r: Roll, by: i64, left: bool, least: i64) -> i64 {
                     if o.start + o.len <= c.start { d = std.num.max(d, (o.start + o.len).to_i64() - start) }
                 }
             } else {
-                d = std.num.clamp(d, -most, LAST - end)
+                let hi = LAST - end
+                // The right edge may not go past the end of its WAV file.
+                let frames = r.tracks[t].audio_frames
+                if frames > 0 {
+                    let base = daw.song.frames_of(c.start.to_u64(), tempo)
+                    let room = if frames > c.offset.to_u64() { frames - c.offset.to_u64() } else { 0 }
+                    let limit = base + room
+                    let tick = daw.song.tick_for(limit + 1, tempo).to_u64()
+                    let at = if tick > 0 { tick - 1 } else { 0 }
+                    hi = std.num.min(hi, at.to_i64() - end)
+                }
+                d = std.num.clamp(d, -most, std.num.max(hi, -most))
                 for j in 0..cs.len() {
                     if j == i || cs[j].len == 0 { continue }
                     let o = cs[j]
@@ -502,6 +546,182 @@ fn Roll.erase_clips(mut r: Roll) {
     r.erase_audio_picked()
     let none: Vec<Piece> = []
     r.rework(true, none)
+}
+
+/// The track whose selected audio clips are about to be copied: the current one if it has some,
+/// or the first one that does.
+fn Roll.audio_sel_track(r: Roll) -> u64 {
+    if r.cur < r.tracks.len() && r.is_alive(r.cur) && r.tracks[r.cur].audio_clips.any({ c => c.len > 0 && c.picked }) { return r.cur }
+    for t in r.lanes() { if r.tracks[t].audio_clips.any({ c => c.len > 0 && c.picked }) { return t } }
+    0
+}
+
+/// The span of the selected audio clips of a track, or (MAX, 0).
+fn Roll.audio_extent_of(r: Roll, track: u64) -> (u32, u32) {
+    let (from, to) = (std.u32.MAX, 0u32)
+    for c in r.tracks[track].audio_clips {
+        if !c.picked || c.len == 0 { continue }
+        from = std.num.min(from, c.start)
+        to = std.num.max(to, c.start + c.len)
+    }
+    (from, to)
+}
+
+/// Copies the selected audio clips of `track` from tick 0, with the WAV file they belong to.
+fn Roll.copy_audio_clips(mut r: Roll, track: u64) -> bool {
+    let (from, _) = r.audio_extent_of(track)
+    let out: Vec<daw.song.AudioClip> = []
+    for c in r.tracks[track].audio_clips {
+        if !c.picked || c.len == 0 { continue }
+        out.push(daw.song.AudioClip { start: c.start - from, len: c.len, offset: c.offset, picked: true })
+    }
+    if out.is_empty() { return false }
+    r.audio_scrap = out
+    r.audio_scrap_path = r.tracks[track].sound.path.clone()
+    r.scrap = []
+    true
+}
+
+/// Puts `copies` on `track`, selected, if they fit: apart from every clip there and from each
+/// other, inside the song's limits and under the clip count. Says why when they do not.
+fn Roll.put_audio(mut r: Roll, track: u64, copies: Vec<daw.song.AudioClip>) -> bool {
+    if copies.is_empty() || !r.is_alive(track) || !r.tracks[track].audio { return false }
+    if r.tracks[track].audio_clips.len() + copies.len() > daw.song.MAX_CLIPS {
+        r.says = "This track is full of clips"
+        return false
+    }
+    for c in copies {
+        if c.len == 0 || c.start.to_u64() + c.len.to_u64() > daw.vein.MAX_TICK {
+            r.says = "No room here"
+            return false
+        }
+        for o in r.tracks[track].audio_clips {
+            if o.len == 0 { continue }
+            if c.start < o.start + o.len && o.start < c.start + c.len {
+                r.says = "No room here"
+                return false
+            }
+        }
+    }
+    for i in 0..copies.len() {
+        for j in i + 1..copies.len() {
+            let (a, b) = (copies[i], copies[j])
+            if a.start < b.start + b.len && b.start < a.start + a.len {
+                r.says = "No room here"
+                return false
+            }
+        }
+    }
+    r.touch(track)
+    r.pick_none()
+    for c in copies { place_audio(mut r.tracks[track].audio_clips, c) }
+    r.push_audio_clips(track)
+    true
+}
+
+/// Pastes the copied audio clips at the marker, on the current track, if it is an audio track
+/// that plays the same WAV file. The pasted clips become the selection and the marker goes after
+/// them.
+fn Roll.paste_audio_clips(mut r: Roll) {
+    if r.audio_scrap.is_empty() { return }
+    if !r.tracks[r.cur].audio {
+        r.says = "Audio clips need an audio track"
+        return
+    }
+    if r.tracks[r.cur].sound.path != r.audio_scrap_path {
+        r.says = "This track plays another WAV file"
+        return
+    }
+    let at = r.mark.to_u32().to_u64()
+    let copies: Vec<daw.song.AudioClip> = []
+    let end: u64 = 0
+    for c in r.audio_scrap {
+        let start = c.start.to_u64() + at
+        if start > std.u32.MAX.to_u64() { r.says = "No room here"; return }
+        let s = start.to_u32()
+        copies.push(daw.song.AudioClip { start: s, len: c.len, offset: c.offset, picked: true })
+        end = std.num.max(end, start + c.len.to_u64())
+    }
+    if !r.put_audio(r.cur, copies) { return }
+    r.mark = std.num.min(end, std.u32.MAX.to_u64()).to_f32()
+}
+
+/// Repeats the selected audio clips right after themselves, as copies, if there is room.
+fn Roll.repeat_audio_clips(mut r: Roll) -> bool {
+    let track = r.audio_sel_track()
+    let (from, to) = r.audio_extent_of(track)
+    if to == 0 || to <= from { return false }
+    let span = (to - from).to_i64()
+    let copies: Vec<daw.song.AudioClip> = []
+    for c in r.tracks[track].audio_clips {
+        if !c.picked || c.len == 0 { continue }
+        let start = c.start.to_i64() + span
+        if start > std.u32.MAX.to_i64() { r.says = "No room here"; return false }
+        copies.push(daw.song.AudioClip { start: start.to_u32(), len: c.len, offset: c.offset, picked: true })
+    }
+    r.put_audio(track, copies)
+}
+
+/// How far the selected audio clips can be copied by `ticks`, leaving the originals where they
+/// are, without covering any clip of their track or leaving the song's end. Zero is no room.
+fn Roll.audio_duplicate_reach(r: Roll, ticks: i64) -> i64 {
+    let lanes = r.lanes()
+    let (first, last) = (std.u32.MAX, 0u64)
+    for k in 0..lanes.len() {
+        for c in r.tracks[lanes[k]].audio_clips {
+            if !c.picked || c.len == 0 { continue }
+            first = std.num.min(first, c.start)
+            last = std.num.max(last, (c.start + c.len).to_u64())
+        }
+    }
+    if last == 0 { return 0 }
+    let d: i64 = std.num.clamp(ticks, -first.to_i64(), daw.vein.MAX_TICK.to_i64() - last.to_i64())
+    if d == 0 { return 0 }
+    let steps: u64 = 0
+    loop {
+        if steps >= 128 { return 0 }
+        steps += 1
+        let moved = false
+        for k in 0..lanes.len() {
+            let cs = r.tracks[lanes[k]].audio_clips
+            for i in 0..cs.len() {
+                let c = cs[i]
+                if !c.picked || c.len == 0 { continue }
+                let (a, b) = (c.start.to_i64() + d, (c.start + c.len).to_i64() + d)
+                for j in 0..cs.len() {
+                    let o = cs[j]
+                    if o.len == 0 { continue }
+                    if a < (o.start + o.len).to_i64() && o.start.to_i64() < b {
+                        if d > 0 {
+                            let lim = o.start.to_i64() - (c.start + c.len).to_i64()
+                            if lim < d { d = if lim < 0 { 0 } else { lim }; moved = true }
+                        } else {
+                            let lim = (o.start + o.len).to_i64() - c.start.to_i64()
+                            if lim > d { d = if lim > 0 { 0 } else { lim }; moved = true }
+                        }
+                    }
+                }
+            }
+        }
+        if !moved || d == 0 { break }
+    }
+    d
+}
+
+/// Leaves copies of the selected audio clips `dt` ticks later, selected, originals staying.
+fn Roll.duplicate_audio(mut r: Roll, dt: i64) {
+    for t in r.lanes() {
+        if !r.tracks[t].audio_clips.any({ c => c.len > 0 && c.picked }) { continue }
+        r.touch(t)
+        let copies: Vec<daw.song.AudioClip> = []
+        for c in r.tracks[t].audio_clips {
+            if !c.picked || c.len == 0 { continue }
+            copies.push(daw.song.AudioClip { start: (c.start.to_i64() + dt).to_u32(), len: c.len, offset: c.offset, picked: true })
+        }
+        for i in 0..r.tracks[t].audio_clips.len() { r.tracks[t].audio_clips[i].picked = false }
+        for c in copies { place_audio(mut r.tracks[t].audio_clips, c) }
+        r.push_audio_clips(t)
+    }
 }
 
 /// The clip at a point of time of a track becomes two. The notes stay as they are, so it sounds the
@@ -577,6 +797,8 @@ fn Roll.copy_clips(mut r: Roll) {
         all[i].track = (index_of(lanes, all[i].track) - top).to_u64()
     }
     r.scrap = all
+    r.audio_scrap = []
+    r.audio_scrap_path = ""
 }
 
 /// Pastes at the marker, from the current track down, and leaves the marker after it.
