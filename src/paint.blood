@@ -339,6 +339,14 @@ fn level_bar(r: Roll, mut v: ui.View<Msg>, i: u64, at: ui.Rect, shows: bool) {
 fn notes_paint(r: Roll, mut v: ui.View<Msg>, w: f32, floor: f32) {
     let c = r.cam
     fill(mut v, 0.0, 0.0, w, floor, rgb(SURFACE))
+    if r.tracks[r.cur].audio {
+        // Its sound is the file laid on the track above.
+        words(mut v, "An audio track plays its WAV file. It has no notes.", KEYS_W + 14.0, TOP + 14.0, std.num.max(w - KEYS_W - 24.0, 40.0), 22.0, BIG, FAINT, .Left)
+        ruler(r, mut v, w)
+        let head = c.x_of(r.head)
+        if head >= KEYS_W - 1.0 && head < w { fill(mut v, head - 0.5, TOP, 1.0, floor - TOP, rgb(ACCENT)) }
+        return
+    }
     grid(r, mut v, w, floor)
     if r.ghosts() { for i in 0..r.tracks.len() { if i != r.cur && r.is_alive(i) && r.level_of(i) > 0 { ghosts(r, mut v, i, w, floor) } } }
     notes(r, mut v, w, floor)

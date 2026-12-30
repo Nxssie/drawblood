@@ -84,6 +84,7 @@ fn Roll.set(mut r: Roll, track: u64, slot: u64, n: daw.song.Note) {
 fn Roll.add(mut r: Roll, n: daw.song.Note) -> Option<u64> { r.add_to(r.cur, n) }
 
 fn Roll.add_to(mut r: Roll, t: u64, n: daw.song.Note) -> Option<u64> {
+    if r.tracks[t].audio { return .None }
     let slot = r.tracks[t].notes.len()
     if !r.tracks[t].free.is_empty() { slot = r.tracks[t].free[r.tracks[t].free.len() - 1] }
     else if slot >= daw.song.MAX_NOTES {
@@ -195,7 +196,7 @@ fn Roll.gather(mut r: Roll) {
 /// The left button with Ctrl: takes a note in or out of the selection, or starts a box. With
 /// `more` the box adds to what is selected.
 pub fn Roll.choose(mut r: Roll, x: f32, y: f32, more: bool) {
-    if x < KEYS_W || r.edit is .Some(_) { return }
+    if x < KEYS_W || r.edit is .Some(_) || r.tracks[r.cur].audio { return }
     if r.hit(x, y) is .Some(h) {
         let on = !r.picked(h.0)
         r.pick(h.0, on)
@@ -208,7 +209,7 @@ pub fn Roll.choose(mut r: Roll, x: f32, y: f32, more: bool) {
 
 /// The left button. `exact` ignores the grid.
 pub fn Roll.press(mut r: Roll, x: f32, y: f32, exact: bool) {
-    if x < KEYS_W || r.edit is .Some(_) { return }
+    if x < KEYS_W || r.edit is .Some(_) || r.tracks[r.cur].audio { return }
     let tick = r.cam.tick_at(x)
     let row = r.cam.row_at(y)
     if row < 0.0 || row > 127.0 { return }
@@ -242,7 +243,7 @@ pub fn Roll.press(mut r: Roll, x: f32, y: f32, exact: bool) {
 
 /// The right button.
 pub fn Roll.erase(mut r: Roll, x: f32, y: f32) {
-    if x < KEYS_W || r.edit is .Some(_) { return }
+    if x < KEYS_W || r.edit is .Some(_) || r.tracks[r.cur].audio { return }
     r.erase_at(x, y)
     r.edit = .Some(Edit { tool: .Erase, was: NOTHING, tick: 0.0, row: 0.0, x, y })
 }

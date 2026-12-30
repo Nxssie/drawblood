@@ -211,7 +211,8 @@ fn Roll.song_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
         }
         .Lane { track } => {
             r.focus(track)
-            if r.clicks == 2 {
+            // An audio track plays its file, and has no clips to draw.
+            if r.clicks == 2 && !r.tracks[track].audio {
                 let step = std.num.max(r.song.step(), BAR)
                 if r.new_clip(track, (std.f32.floor(std.num.max(tick, 0.0) / step) * step).to_u32(), step.to_u32()) { return }
             }
@@ -427,7 +428,7 @@ pub fn Roll.song_ready(mut r: Roll, now: u64) -> bool {
         let y = r.lane_y(t)
         if y > p.h || y + r.tracks[t].lane < SONG_TOP { continue }
         let scale = Scale { per_tick: r.song.per_tick, h: notes_h(r.tracks[t].lane), dense }
-        if r.tracks[t].refresh(scale) { moved = true }
+        if !r.tracks[t].audio && r.tracks[t].refresh(scale) { moved = true }
     }
     moved
 }

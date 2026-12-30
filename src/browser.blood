@@ -68,7 +68,7 @@ pub enum Drop { Nowhere, Track { track: u64 }, New }
 pub struct Fetch { node: u64, path: str }
 
 /// An instrument chosen for a track that is still being loaded, and the preset it will get.
-pub struct Coming { track: u64, path: str, preset: Option<u64> }
+pub struct Coming { track: u64, path: str, preset: Option<u64>, audio: bool = false }
 
 /// Something in a folder.
 pub struct Found { name: str, key: str, path: str, folder: bool }
@@ -464,18 +464,24 @@ fn Roll.use_node(mut r: Roll, i: u64, track: u64) {
     r.play_on(track, path, if r.browser.nodes[i].item is .Preset { index } { .Some(index) } else { .None })
 }
 
-/// Has a track play on an instrument, with one of its presets if there is one. When it has to be
-/// loaded first, `Roll.arrived` does the rest.
+/// Has a track play on an instrument, with one of its presets if there is one. A WAV file on a
+/// track is an audio track: `sound_on` says otherwise. When it has to be loaded first,
+/// `Roll.arrived` does the rest.
 pub fn Roll.play_on(mut r: Roll, track: u64, path: str, preset: Option<u64>) {
-    let already = r.coming.any({ c => c.track == track && c.path == path })
+    r.sound_on(track, path, preset, daw.inst.Kind.of(path) == .Sampler)
+}
+
+/// As `play_on`, with `audio` saying whether a WAV file is an audio track (`true`) or a sampler.
+pub fn Roll.sound_on(mut r: Roll, track: u64, path: str, preset: Option<u64>, audio: bool) {
+    let already = r.coming.any({ c => c.track == track && c.path == path && c.audio == audio })
     let other = !already && r.coming.any({ c => c.track == track })
     r.coming.retain() { c => c.track != track }
-    let here = r.tracks[track].sound.path == path
+    let here = r.tracks[track].sound.path == path && r.tracks[track].audio == audio
     if here {
         if preset is .Some(k) { r.set_preset(track, k) }
-    } else { r.coming.push(Coming { track, path: path.clone(), preset }) }
+    } else { r.coming.push(Coming { track, path: path.clone(), preset, audio }) }
     // One it already has still has to be asked for if another is on its way.
-    if if here { other } else { !already } { r.swap = .Some(Swap { track, path: path.clone() }) }
+    if if here { other } else { !already || r.tracks[track].audio != audio } { r.swap = .Some(Swap { track, path: path.clone(), audio }) }
 }
 
 /// The instrument of a track has just changed. Its controls are sent after this, all of them, so
@@ -483,7 +489,7 @@ pub fn Roll.play_on(mut r: Roll, track: u64, path: str, preset: Option<u64>) {
 pub fn Roll.arrived(mut r: Roll, track: u64) {
     for c in std.mem.take(mut r.coming) {
         if c.track != track {
-            r.coming.push(Coming { track: c.track, path: c.path.clone(), preset: c.preset })
+            r.coming.push(Coming { track: c.track, path: c.path.clone(), preset: c.preset, audio: c.audio })
             continue
         }
         let .Some(k) = c.preset else { continue }
