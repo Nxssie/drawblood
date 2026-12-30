@@ -220,3 +220,29 @@ test "the demo opens as a new song, and never over its own file" {
     p.f.arrived(mut p.r, .Demo, "/usr/share/drawblood/demo.vein", Found { song: .Some(daw.roll.Roll {}) }, d.w)
     assert p.f.coming is .Some(_) && p.f.doc.path.is_empty() && !p.f.unsaved
 }
+
+test "stems ask for a base name and report how many files were written" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let d = Desktop.new()
+        defer Desktop.release(move d)
+        let p = Program.new("/songs/a.vein")
+        p.r.exporting = .None
+        p.f.chosen(mut p.r, .Stems, "/songs/a.wav", d.w)
+        assert p.f.stems is .Some("/songs/a.wav")
+        p.f.copied_at = std.perf.now_ns()
+        assert p.frames(d)
+        match d.w.orders.try_recv() {
+            .Ok(o) => match o {
+                .Stems { base, .. } => assert base == "/songs/a.wav"
+                _ => assert false
+            }
+            .Err(_) => assert false
+        }
+        assert p.r.exporting == .Some(0)
+        let _ = d.w.news.send(.Rendering { part: 500 })
+        assert p.frames(d) && p.r.exporting == .Some(500)
+        let _ = d.w.news.send(.Stems { base: "/songs/a.wav", n: 3, why: "", missing: "" })
+        assert p.frames(d) && p.r.exporting is .None && p.r.says == "Exported 3 stems in /songs"
+        assert dialog("zenity", .Stems, "/songs/a.wav").args.contains("--save")
+    } }
+}
