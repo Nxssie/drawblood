@@ -97,6 +97,10 @@ pub struct Track {
     /// How many frames late each effect says its sound comes out.
     fx_latency: u32 = 0
     fx2_latency: u32 = 0
+    /// The plugin or an effect stopped and the track fell back; the song still names it.
+    plugin_lost: bool = false
+    fx_lost: bool = false
+    fx2_lost: bool = false
     /// Plugins it played on before, in case the user goes back to one.
     past: Vec<daw.vein.Sound> = []
     /// The name of the last preset chosen for it.

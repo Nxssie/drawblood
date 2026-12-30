@@ -23,6 +23,12 @@ pub fn Track.fx_on_at(t: Track, slot: u8) -> bool { if slot == 0 { t.fx_on } els
 
 pub fn Track.fx_lat_at(t: Track, slot: u8) -> u32 { if slot == 0 { t.fx_latency } else { t.fx2_latency } }
 
+pub fn Track.fx_lost_at(t: Track, slot: u8) -> bool { if slot == 0 { t.fx_lost } else { t.fx2_lost } }
+
+pub fn Track.set_fx_lost(mut t: Track, slot: u8, lost: bool) {
+    if slot == 0 { t.fx_lost = lost } else { t.fx2_lost = lost }
+}
+
 pub fn Track.set_fx_path(mut t: Track, slot: u8, path: str) {
     if slot == 0 { t.fx_path = path.clone() } else { t.fx2_path = path.clone() }
 }
@@ -69,7 +75,7 @@ pub fn Roll.set_fx_at(mut r: Roll, track: u64, slot: u8, path: str) {
     let already = r.fx_coming.any({ c => c.track == track && c.slot == s && c.path == path })
     let other = !already && r.fx_coming.any({ c => c.track == track && c.slot == s })
     r.fx_coming.retain() { c => !(c.track == track && c.slot == s) }
-    let here = r.tracks[track].fx_path_at(s) == path
+    let here = r.tracks[track].fx_path_at(s) == path && !r.tracks[track].fx_lost_at(s)
     if !here { r.fx_coming.push(FxComing { track, slot: s, path: path.clone() }) }
     // One it already has still has to be asked for if another is on its way.
     if if here { other } else { !already } {
@@ -100,7 +106,7 @@ pub fn Roll.restore_fx_at(mut r: Roll, track: u64, slot: u8, path: str, state: s
     let same_path = r.tracks[track].fx_path_at(s) == path
     let same_state = r.tracks[track].fx_state_at(s) == state
     if same_path && same_state {
-        let pending = r.fx_coming.any({ c => c.track == track && c.slot == s && c.path != path }) || r.fx_swaps.any({ x => x.track == track && x.slot == s })
+        let pending = r.fx_coming.any({ c => c.track == track && c.slot == s && c.path != path }) || r.fx_swaps.any({ x => x.track == track && x.slot == s }) || r.tracks[track].fx_lost_at(s)
         if !pending { return }
         r.set_fx_at(track, s, path)
         return

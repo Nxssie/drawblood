@@ -36,6 +36,8 @@ pub enum Told {
     /// Something changed in its window.
     Edited { id: u64 }
     NoWindow
+    /// Its helper died; `why` is "crashed" or "stopped".
+    Lost { id: u64, why: str }
 }
 
 /// What an export plays a track on.
@@ -55,7 +57,7 @@ fn close_at(mut helpers: Vec<daw.helper.Helper>, i: u64) needs { std.sys.Fs, std
 }
 
 /// The plugins' thread, until it is asked to quit.
-pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>, loans: std.sync.Channel<Loan>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, daw.vst3.Sys, std.Unsafe } {
+pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>, loans: std.sync.Channel<Loan>) needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys, std.Unsafe } {
     let helpers: Vec<daw.helper.Helper> = Vec.new_linear<daw.helper.Helper>()
     loop {
         let wait = if helpers.len() == 0 { 200_000_000 } else { 2_000_000 }
@@ -73,6 +75,10 @@ pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>, loans: std
 fn poll_helpers(mut helpers: Vec<daw.helper.Helper>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys } {
     for i in 0..helpers.len() {
         helpers[i].pump()
+        if helpers[i].dead && !helpers[i].reported {
+            helpers[i].reported = true
+            let _ = told.send(.Lost { id: helpers[i].base, why: helpers[i].lost_why.clone() })
+        }
         if helpers[i].edits != helpers[i].edits_sent {
             helpers[i].edits_sent = helpers[i].edits
             let _ = told.send(.Edited { id: helpers[i].base })
@@ -215,9 +221,10 @@ fn lend(path: str, state: str, mut helpers: Vec<daw.helper.Helper>) -> Loan need
         .Ok(h) => h,
         .Err(_) => return .Failed { why: "its helper process could not start" }
     }
-    match h.load(daw.helper.KIND_INST, path, state, true) {
+    match h.load(daw.helper.KIND_INST, path, "", true) {
         .Err(why) => { daw.helper.Helper.close(move h); .Failed { why } }
         .Ok((lat, _restored, _heard)) => {
+            if !state.is_empty() { let _ = h.set_state(state) }
             let base = h.base
             let total = lat.to_u64() + daw.vst3.PROXY_LATENCY
             let plugin = daw.vst3.Plugin.proxy(base, total, true)
@@ -233,9 +240,10 @@ fn lend_fx(path: str, state: str, mut helpers: Vec<daw.helper.Helper>) -> Loan n
         .Ok(h) => h,
         .Err(_) => return .Failed { why: "its helper process could not start" }
     }
-    match h.load(daw.helper.KIND_FX, path, state, true) {
+    match h.load(daw.helper.KIND_FX, path, "", true) {
         .Err(why) => { daw.helper.Helper.close(move h); .Failed { why } }
         .Ok((lat, _restored, _heard)) => {
+            if !state.is_empty() { let _ = h.set_state(state) }
             let base = h.base
             let total = lat.to_u64() + daw.vst3.PROXY_LATENCY
             let plugin = daw.vst3.Plugin.proxy(base, total, true)
@@ -375,6 +383,15 @@ pub fn Desk.ask_states(mut k: Desk, asks: std.sync.Channel<Ask>) {
     }
 }
 
+fn lost_note(path: str, why: str, effect: bool) -> str {
+    let name = daw.roll.label(path)
+    if why == "crashed" {
+        if effect { "$name crashed: the effect is off" } else { "$name crashed: the track plays without it" }
+    } else {
+        if effect { "$name stopped: the effect is off" } else { "$name stopped: the track plays without it" }
+    }
+}
+
 /// Takes one answer.
 pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sys.Stdio } {
     match move t {
@@ -386,6 +403,7 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
                 return
             }
             if std.text.starts_with(r.says, "Loading") { r.says = "" }
+            r.tracks[track].plugin_lost = false
             if path != r.tracks[track].sound.path {
                 let params: Vec<u32> = []
                 for s in r.tracks[track].past { if s.path == path { params = s.params.clone() } }
@@ -441,6 +459,7 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
             }
             if std.text.starts_with(r.says, "Loading") { r.says = "" }
             r.fx_coming.retain() { c => !(c.track == track && c.slot == slot) }
+            r.tracks[track].set_fx_lost(slot, false)
             let want = k.fxs[idx].state_want.clone()
             if path != r.tracks[track].fx_path_at(slot) {
                 r.tracks[track].set_fx_path(slot, path.clone())
@@ -476,6 +495,32 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
                 }
             }
             if k.waiting > 0 { k.waiting -= 1 }
+        }
+        .Lost { id, why } => {
+            for i in 0..k.seats.len() {
+                if k.seats[i].plugin is .Some(p) && p.mem == id {
+                    if i < r.tracks.len() {
+                        r.tracks[i].plugin_lost = true
+                        if !k.moves.any({ m => m.track == i && m.plugin is .None }) {
+                            k.moves.push(Move { track: i, plugin: .None, sample: daw.inst.Sample {}, kind: .Synth, audio: false })
+                        }
+                        r.says = lost_note(r.tracks[i].sound.path, why, false)
+                    }
+                }
+            }
+            for i in 0..k.fxs.len() {
+                if k.fxs[i].plugin is .Some(p) && p.mem == id {
+                    let track = i / 2
+                    let slot = (i % 2).to_u8()
+                    if track < r.tracks.len() {
+                        r.tracks[track].set_fx_lost(slot, true)
+                        if !k.fx_moves.any({ m => m.track == track && m.slot == slot && m.plugin is .None }) {
+                            k.fx_moves.push(FxMove { track, slot, plugin: .None })
+                        }
+                        r.says = lost_note(r.tracks[track].fx_path_at(slot), why, true)
+                    }
+                }
+            }
         }
         .Edited { id } => {
             for i in 0..k.seats.len() {

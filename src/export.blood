@@ -76,9 +76,13 @@ pub fn last_tick(r: daw.roll.Roll) -> u64 {
     end
 }
 
+/// Something lent by the plugins' thread: its id for `Drop`, whether it is a proxy we can ask
+/// about, and its path for a message.
+struct Lent { id: u64, proxy: bool, path: str }
+
 /// The song ready to play from `from`, on instruments lent by the plugins' thread, whose names are
 /// left in `lent`. One that cannot be had leaves our synth in its place, as when playing.
-fn prepare(r: daw.roll.Roll, from: u64, asks: std.sync.Channel<daw.host.Ask>, loans: std.sync.Channel<daw.host.Loan>, mut lent: Vec<u64>, mut missing: str) -> daw.out.Voice {
+fn prepare(r: daw.roll.Roll, from: u64, asks: std.sync.Channel<daw.host.Ask>, loans: std.sync.Channel<daw.host.Loan>, mut lent: Vec<Lent>, mut missing: str) -> daw.out.Voice {
     let song = daw.song.Song.new(r.tempo.to_u64(), r.loop_ticks.to_u64())
     r.give(mut song)
     // It never turns back, and never ticks.
@@ -93,8 +97,8 @@ fn prepare(r: daw.roll.Roll, from: u64, asks: std.sync.Channel<daw.host.Ask>, lo
         match move got {
             .Ready { plugin, sample, latency } => {
                 let _ = latency
-                if plugin is .Some(p) { lent.push(p.mem) }
-                if sample.at != 0 { lent.push(sample.at) }
+                if plugin is .Some(p) { lent.push(Lent { id: p.mem, proxy: true, path: path.clone() }) }
+                if sample.at != 0 { lent.push(Lent { id: sample.at, proxy: false, path: "" }) }
                 v.rehost(i, plugin, if r.tracks[i].audio { daw.inst.Kind.Audio } else { daw.inst.Kind.of(path) }, sample)
                 for c in r.params_of(i) { v.song.apply(c) }
             }
@@ -111,7 +115,7 @@ fn prepare(r: daw.roll.Roll, from: u64, asks: std.sync.Channel<daw.host.Ask>, lo
             match move got {
                 .Ready { plugin, sample, latency } => {
                     let _ = sample
-                    if plugin is .Some(p) { lent.push(p.mem) }
+                    if plugin is .Some(p) { lent.push(Lent { id: p.mem, proxy: true, path: path.clone() }) }
                     v.rehost_fx(i, slot, plugin)
                     v.song.apply(.FxLatency { track: i.to_u8(), slot, frames: latency })
                 }
@@ -138,7 +142,7 @@ fn render_to(r: daw.roll.Roll, from: u64, to: u64, tail: bool, path: str, asks: 
     let tempo = r.tempo.to_u64()
     let body = daw.song.frames_of(to, tempo) - daw.song.frames_of(from, tempo)
     if body + TAIL > MOST { fail Error { why: "it is too long for a WAV file" } }
-    let lent: Vec<u64> = []
+    let lent: Vec<Lent> = []
     let v = prepare(r, from, asks, loans, mut lent, mut missing)
     let crew = daw.crew.Crew.open(hands)
     defer crew.close()
@@ -148,7 +152,16 @@ fn render_to(r: daw.roll.Roll, from: u64, to: u64, tail: bool, path: str, asks: 
     let part = "$path.part"
     let done = try { Option.Some(write(mut v, mut lead, part, body, tail, go)?) } catch { std.sys.IoError { .. } => .None }
     // Nothing plays on them any more.
-    for id in lent { let _ = asks.send(.Drop { id }) }
+    let died = ""
+    for l in lent {
+        if l.proxy && daw.vst3.proxy_dead(l.id) {
+            died = if died.is_empty() { l.path.clone() } else { "$died, ${l.path}" }
+        }
+        let _ = asks.send(.Drop { id: l.id })
+    }
+    if !died.is_empty() {
+        missing = if missing.is_empty() { "$died: it stopped during the export" } else { "$missing; $died: it stopped during the export" }
+    }
     let frames = done ?? .None
     let moved = if frames is .Some(_) { try {
         std.sys.Fs.rename(part, path)?

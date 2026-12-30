@@ -34,8 +34,8 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - The tracks are played on several cores.
 - A recovery copy every minute, in case something goes wrong.
 
-This is version 0.3.1. It is young: it only runs on Linux, and a plugin that crashes takes it down.
-Keep copies of what matters to you.
+This is version 0.3.1. It is young: it only runs on Linux. Each plugin runs in a helper process, so
+a crash no longer takes drawblood down. Keep copies of what matters to you.
 
 ![Copying and splitting clips, and the mixer](docs/drawblood.webp)
 
@@ -236,10 +236,16 @@ Settings are kept in `~/.config/drawblood/settings`, one per line.
 
 ## Limits
 
-- A plugin runs inside the program: if it crashes, so does drawblood. The recovery copy remains.
+- Every VST3 plugin, instrument or effect, runs in a helper process of its own: a crash or a hang
+  leaves drawblood up. A crashed instrument falls back to our synth and a crashed effect is
+  bypassed, with a notice in the bar; the plugin's path and last state stay in the song, so picking
+  it again reloads it. A hung helper is killed when its plugin is unloaded. The helper adds 128
+  frames (2 blocks of 64, 2.7 ms at 48 kHz) to the plugin's reported latency, compensated between
+  tracks and trimmed in exports like any other plugin latency.
 - VST3 instruments, and up to two VST3 insert effects per track in a chain. No CLAP, no LV2.
-  Effect latency is compensated between tracks, clamped at 65536 frames, and only when the plugin
-  reports it through VST3; a change of latency takes effect on the next cycle.
+  Plugin latency (the plugin's own plus the helper's) is compensated between tracks, clamped at
+  65536 frames, and only when the plugin reports it through VST3; a change of latency takes effect
+  on the next cycle.
 - Audio tracks play one WAV file per track, without time-stretching: changing the tempo moves where
   its clips start and end in time, it does not stretch the sound. Audio clips are moved, trimmed
   (to the end of the file), split, erased, copied, cut, pasted, repeated and duplicated with

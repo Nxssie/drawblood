@@ -28,7 +28,6 @@ fn remove_file(path: str) needs { std.sys.Fs } {
 }
 
 fn b64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
-fn b64_or_dash(bytes: [u8]) -> str { if bytes.len() == 0 { "-" } else { std.enc.base64_str(bytes, .Standard) } }
 fn unb64(s: str) -> Vec<u8> {
     if s == "-" || s.is_empty() { return [] }
     try { std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard)? } catch { std.Malformed { .. } => [] }
@@ -117,6 +116,7 @@ pub linear struct Helper {
     edits_sent: u64 = 0
     editor_open: bool = false
     dead: bool = false
+    reported: bool = false
     lost_why: str = ""
 }
 
@@ -178,9 +178,9 @@ fn Helper.async_line(mut h: Helper, line: str) -> bool {
 }
 
 /// Sends `cmd` and waits for a line starting with `a` or `b` (empty `b` means none).
-pub fn Helper.ask(mut h: Helper, cmd: str, a: str, b: str, timeout_ns: u64) -> Answer {
+pub fn Helper.ask(mut h: Helper, cmd: str, a: str, b: str, timeout_ns: u64) -> Answer needs { daw.vst3.Sys } {
     if h.dead { return .Closed }
-    if !h.peer.send_line(cmd) { h.dead = true; return .Closed }
+    if !h.peer.send_line(cmd) { h.mark_dead("stopped"); return .Closed }
     let deadline = std.perf.now_ns() + timeout_ns
     loop {
         let now = std.perf.now_ns()
@@ -192,14 +192,14 @@ pub fn Helper.ask(mut h: Helper, cmd: str, a: str, b: str, timeout_ns: u64) -> A
                 // Junk a plugin printed on stdout; keep waiting.
             }
             .TimedOut => return .TimedOut
-            .Closed => { h.dead = true; h.lost_why = "stopped"; return .Closed }
+            .Closed => { h.mark_dead("stopped"); return .Closed }
         }
     }
 }
 
 /// Asks the helper to load `path`, with `state` (base64) if not empty. Answers the plugin's own
 /// latency and whether the state was taken.
-pub fn Helper.load(mut h: Helper, kind: u64, path: str, state: str, offline: bool) -> Result<(u32, bool, str), str> {
+pub fn Helper.load(mut h: Helper, kind: u64, path: str, state: str, offline: bool) -> Result<(u32, bool, str), str> needs { daw.vst3.Sys } {
     let mode = if kind == KIND_FX { "fx" } else { "inst" }
     let p64 = b64(std.bytes.of_str(path))
     let s64 = if state.is_empty() { "-" } else { state.clone() }
@@ -214,7 +214,7 @@ pub fn Helper.load(mut h: Helper, kind: u64, path: str, state: str, offline: boo
             let w = std.text.split(l, " ")
             let lat = if w.len() > 1 { (try std.num.parse_u64(w[1])).ok() ?? 0 } else { 0 }
             let restored = w.len() > 2 && w[2] != "0"
-            let heard = if w.len() > 3 { std.text.from_utf8_lossy(unb64(w[3])) } else { "" }
+            let heard = if w.len() > 3 && w[3] != "-" { w[3].clone() } else { "" }
             h.kind = kind
             h.raw_latency = lat.to_u32()
             .Ok((lat.to_u32(), restored, heard))
@@ -225,13 +225,13 @@ pub fn Helper.load(mut h: Helper, kind: u64, path: str, state: str, offline: boo
 }
 
 /// Reads the plugin's state and latency.
-pub fn Helper.get_state(mut h: Helper, timeout_ns: u64) -> Option<(u32, str)> {
+pub fn Helper.get_state(mut h: Helper, timeout_ns: u64) -> Option<(u32, str)> needs { daw.vst3.Sys } {
     match h.ask("getstate", "state", "failed", timeout_ns) {
         .Line(l) => {
             if std.text.starts_with(l, "failed ") { return .None }
             let w = std.text.split(l, " ")
             let lat = if w.len() > 1 { (try std.num.parse_u64(w[1])).ok() ?? 0 } else { 0 }
-            let st = if w.len() > 2 { std.text.from_utf8_lossy(unb64(w[2])) } else { "" }
+            let st = if w.len() > 2 && w[2] != "-" { w[2].clone() } else { "" }
             if lat > 0 { h.raw_latency = lat.to_u32() }
             .Some((lat.to_u32(), st))
         }
@@ -240,7 +240,7 @@ pub fn Helper.get_state(mut h: Helper, timeout_ns: u64) -> Option<(u32, str)> {
     }
 }
 
-pub fn Helper.set_state(mut h: Helper, state: str) -> bool {
+pub fn Helper.set_state(mut h: Helper, state: str) -> bool needs { daw.vst3.Sys } {
     let s64 = if state.is_empty() { "-" } else { state.clone() }
     match h.ask("setstate $s64", "ok", "failed", 2_000_000_000) {
         .Line(l) => l == "ok 1",
@@ -250,7 +250,7 @@ pub fn Helper.set_state(mut h: Helper, state: str) -> bool {
 }
 
 /// Opens or closes the plugin's window. True when it is open now.
-pub fn Helper.toggle(mut h: Helper) -> bool {
+pub fn Helper.toggle(mut h: Helper) -> bool needs { daw.vst3.Sys } {
     match h.ask("toggle", "window", "failed", 2_000_000_000) {
         .Line(l) => {
             let open = l == "window 1"
@@ -272,29 +272,33 @@ fn Helper.mark_dead(mut h: Helper, why: str) needs { daw.vst3.Sys } {
 
 /// Reads whatever the child has said, without waiting, and notices if it has died.
 pub fn Helper.pump(mut h: Helper) needs { daw.vst3.Sys } {
+    if h.dead {
+        if h.base != 0 { daw.vst3.set_dead(h.base) }
+        return
+    }
     let limit: u64 = 4
+    let eof = false
     for _ in 0..limit {
         match h.peer.read_line(0) {
             .Line(l) => { let _ = h.async_line(l) }
             .TimedOut => break
-            .Closed => { h.mark_dead("stopped"); break }
+            .Closed => { eof = true; break }
         }
     }
-    if h.dead { return }
     let got: Option<std.sys.Exit> = try { h.peer.io.try_wait()? } catch { std.sys.IoError { .. } => Option.Some(std.sys.Exit.Unknown) }
     match got {
         .Some(exit) => {
             let why = match exit { .Signal { .. } => "crashed", _ => "stopped" }
             h.mark_dead(why)
         }
-        .None => {}
+        .None => if eof { h.mark_dead("stopped") }
     }
 }
 
 /// Lets the helper close its plugin and exits, killing it if it does not answer.
 pub fn Helper.close(move h: Helper) needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys } {
-    let Helper { peer, base, pid, path, kind, raw_latency, edits, edits_sent, editor_open, dead, lost_why } = move h
-    let _ = (pid, kind, raw_latency, edits, edits_sent, editor_open, lost_why)
+    let Helper { peer, base, pid, path, kind, raw_latency, edits, edits_sent, editor_open, dead, reported, lost_why } = move h
+    let _ = (pid, kind, raw_latency, edits, edits_sent, editor_open, reported, lost_why)
     if !dead {
         let _ = peer.send_line("quit")
         let gone: Option<std.sys.Exit> = try { peer.io.wait_within(300_000_000)? } catch { std.sys.IoError { .. } => Option.None }
@@ -312,8 +316,8 @@ pub fn Helper.close(move h: Helper) needs { std.sys.Fs, std.sys.Process, daw.vst
 
 /// Drops the process without waiting for the plugin, for a helper that will not answer.
 pub fn Helper.kill(move h: Helper) needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys } {
-    let Helper { peer, base, pid, path, kind, raw_latency, edits, edits_sent, editor_open, dead, lost_why } = move h
-    let _ = (pid, kind, raw_latency, edits, edits_sent, editor_open, dead, lost_why)
+    let Helper { peer, base, pid, path, kind, raw_latency, edits, edits_sent, editor_open, dead, reported, lost_why } = move h
+    let _ = (pid, kind, raw_latency, edits, edits_sent, editor_open, dead, reported, lost_why)
     Peer.kill(move peer)
     if base != 0 { let _ = daw.vst3.shm_unmap(base) }
     if !path.is_empty() { remove_file(path) }
@@ -514,10 +518,11 @@ pub fn host(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, Threading, daw.v
                 }
                 audio_tid = ids[0]
                 audio_job = ids[1]
-                out("loaded $lat ${if restored { "1" } else { "0" }} ${b64_or_dash(heard)}")
+                out("loaded $lat ${if restored { "1" } else { "0" }} ${if heard.is_empty() { "-" } else { daw.vein.text_of(heard) }}")
             } else if w[0] == "getstate" {
                 if p is .Some(plugin) {
-                    out("state ${plugin.latency()} ${b64_or_dash(plugin.state())}")
+                    let st = plugin.state()
+                    out("state ${plugin.latency()} ${if st.is_empty() { "-" } else { daw.vein.text_of(st) }}")
                 } else { out("failed ${b64(std.bytes.of_str("no plugin"))}") }
             } else if w[0] == "setstate" && w.len() >= 2 {
                 if p is .Some(plugin) {

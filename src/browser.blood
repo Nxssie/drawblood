@@ -480,7 +480,7 @@ pub fn Roll.sound_on(mut r: Roll, track: u64, path: str, preset: Option<u64>, au
     let already = r.coming.any({ c => c.track == track && c.path == path && c.audio == audio })
     let other = !already && r.coming.any({ c => c.track == track })
     r.coming.retain() { c => c.track != track }
-    let here = r.tracks[track].sound.path == path && r.tracks[track].audio == audio
+    let here = r.tracks[track].sound.path == path && r.tracks[track].audio == audio && !r.tracks[track].plugin_lost
     if here {
         if preset is .Some(k) { r.set_preset(track, k) }
     } else { r.coming.push(Coming { track, path: path.clone(), preset, audio }) }

@@ -1,0 +1,37 @@
+/// A plugin that dies is noticed, and the track falls back while keeping what it was.
+namespace daw.host
+
+test "a lost instrument falls back to our synth, keeps its path and state, and can be reloaded" {
+    provide { std.sys.Host, std.Unsafe } {
+        let r = daw.roll.Roll { instruments: ["/p/Surge.vst3"] }
+        r.tracks[0].sound = daw.vein.Sound { path: "/p/Surge.vst3", state: "QUJD" }
+        r.tracks[0].fx_path = "/p/Fx.vst3"
+        r.tracks[0].fx_state = "WQ=="
+        let k = Desk.new()
+        let old = daw.vst3.Plugin.proxy(0x100000, 256, false)
+        let old_fx = daw.vst3.Plugin.proxy(0x200000, 128, false)
+        k.seats[0].plugin = .Some(old)
+        k.fxs[0].plugin = .Some(old_fx)
+        k.hear(mut r, .Lost { id: 0x100000, why: "crashed" })
+        assert r.tracks[0].plugin_lost
+        assert r.tracks[0].sound.path == "/p/Surge.vst3" && r.tracks[0].sound.state == "QUJD"
+        assert k.moves.len() == 1 && k.moves[0].track == 0 && k.moves[0].plugin is .None
+        assert r.says == "Surge crashed: the track plays without it"
+        k.hear(mut r, .Lost { id: 0x200000, why: "crashed" })
+        assert r.tracks[0].fx_lost && r.tracks[0].fx_path == "/p/Fx.vst3" && r.tracks[0].fx_state == "WQ=="
+        assert k.fx_moves.len() == 1 && k.fx_moves[0].track == 0 && k.fx_moves[0].slot == 0 && k.fx_moves[0].plugin is .None
+        assert r.says == "Fx crashed: the effect is off"
+        // Picking the same plugin again does not think it is still there.
+        r.sound_on(0, "/p/Surge.vst3", .None, false)
+        assert r.swap is .Some(s) && s.track == 0 && s.path == "/p/Surge.vst3"
+        r.set_fx(0, "/p/Fx.vst3")
+        assert r.fx_swaps.len() == 1 && r.fx_swaps[0].path == "/p/Fx.vst3"
+        // A new one that loads clears the mark.
+        let fresh = daw.vst3.Plugin.proxy(0x300000, 256, false)
+        k.hear(mut r, .Loaded { track: 0, ticket: k.seats[0].ticket, path: "/p/Surge.vst3", plugin: .Some(fresh), sample: daw.inst.Sample {}, heard: "QUJD", audio: false })
+        assert !r.tracks[0].plugin_lost
+        let fresh_fx = daw.vst3.Plugin.proxy(0x400000, 128, false)
+        k.hear(mut r, .LoadedFx { track: 0, slot: 0, ticket: k.fxs[0].ticket, path: "/p/Fx.vst3", plugin: .Some(fresh_fx), heard: "WQ==", latency: 128 })
+        assert !r.tracks[0].fx_lost
+    }
+}

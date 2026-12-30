@@ -181,10 +181,15 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
         else if o[0] == "home" { f.home = o[1].clone() }
         else if o[0] == "settings" { f.settings_file = o[1].clone() }
         else if o[0] == "engine" {
-            let (n, plugins) = (0u64, 0u64)
+            let (n, plugins, misses) = (0u64, 0u64, 0u64)
             for p in voice.song.parts {
                 for note in p.notes { if note.len > 0 { n += 1 } }
-                if p.plugin is .Some(_) { plugins += 1 }
+                if p.plugin is .Some(pl) {
+                    plugins += 1
+                    if pl.is_proxy() { misses += daw.vst3.proxy_misses(pl.proxy_base()) }
+                }
+                if p.fx is .Some(pl) { if pl.is_proxy() { misses += daw.vst3.proxy_misses(pl.proxy_base()) } }
+                if p.fx2 is .Some(pl) { if pl.is_proxy() { misses += daw.vst3.proxy_misses(pl.proxy_base()) } }
             }
             let sounding: u64 = 0
             let session: u64 = 0
@@ -192,7 +197,7 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
                 if p.synth.own.active() { sounding += 1 }
                 if p.session.on { session += 1 }
             }
-            std.sys.Stdio.eprintln("engine notes=$n plugins=$plugins sounding=$sounding session=$session playing=${voice.song.playing} tempo=${voice.song.tempo} title='${f.title(k)}' slowest_us=${slowest / 1000}")
+            std.sys.Stdio.eprintln("engine notes=$n plugins=$plugins sounding=$sounding session=$session playing=${voice.song.playing} tempo=${voice.song.tempo} title='${f.title(k)}' slowest_us=${slowest / 1000} misses=$misses")
             slowest = 0
         } else if o[0] == "time" {
             let _ = r.song_ready(1)

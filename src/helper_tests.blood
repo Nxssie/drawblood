@@ -3,7 +3,35 @@
 namespace daw.helper
 
 priv fn answer_is_timeout(a: Answer) -> bool { match a { .TimedOut => true, _ => false } }
-priv fn answer_is_closed(a: Answer) -> bool { match a { .Closed => true, _ => false } }
+
+test "a killed peer reads as closed and is reaped with no zombie left" {
+    provide { std.sys.Host, std.Unsafe } {
+        let args: Vec<str> = ["-c", "echo ready; sleep 30"]
+        match Peer.spawn("/bin/sh", args) {
+            .Ok(p) => {
+                match p.read_line(500_000_000) {
+                    .Line(l) => assert l == "ready"
+                    _ => assert false
+                }
+                let pid = p.pid().to_u64()
+                let _ = try { std.sys.Process.kill(pid, 9)?; true } catch { std.os.Errno { .. } => false }
+                let gone = true
+                for _ in 0..20u64 {
+                    match p.read_line(100_000_000) {
+                        .Closed => break
+                        _ => { gone = false }
+                    }
+                }
+                assert gone
+                p.kill()
+                // After abort there is no /proc entry left.
+                let here = std.sys.Fs.exists("/proc/$pid") catch { std.sys.IoError { .. } => false }
+                assert !here
+            }
+            .Err(_) => assert false
+        }
+    }
+}
 
 test "peer speaks lines to a trivial child, waits and hears it close" {
     provide { std.sys.Host, std.Unsafe } {
@@ -44,6 +72,31 @@ test "peer speaks lines to a trivial child, waits and hears it close" {
             .Err(_) => assert false
         }
     }
+}
+
+test "helper control handles state, toggle and edited lines" {
+    provide { std.sys.Host, std.Unsafe } { provide { daw.vst3.Sys } {
+        let script = r"printf 'ready\n'; while read line; do case $line in getstate) echo 'edited 5'; echo 'state 128 QUJD' ;; setstate*) echo 'ok 1' ;; toggle) echo 'window 1' ;; quit) break ;; *) echo junk ;; esac; done"
+        let args: Vec<str> = ["-c", script]
+        match Peer.spawn("/bin/sh", args) {
+            .Ok(p) => {
+                match p.read_line(500_000_000) {
+                    .Line(l) => assert l == "ready"
+                    _ => assert false
+                }
+                let h = Helper { peer: p }
+                assert h.toggle() && h.editor_open
+                match h.get_state(500_000_000) {
+                    .Some((lat, st)) => { assert lat == 128 && st == "QUJD" }
+                    .None => assert false
+                }
+                assert h.edits == 5
+                assert h.set_state("QUJD")
+                h.kill()
+            }
+            .Err(_) => assert false
+        }
+    } }
 }
 
 priv fn unmap(base: u64) needs { daw.vst3.Sys } { let _ = daw.vst3.shm_unmap(base) }
