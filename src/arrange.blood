@@ -55,6 +55,8 @@ pub enum Place {
     LoopBody
     Clip { track: u64, i: u64, edge: Edge }
     AudioClip { track: u64, i: u64, edge: Edge }
+    /// A marker of the ruler, at its tick.
+    Marker { tick: u32 }
     Lane { track: u64 }
     /// Under the last lane.
     Below
@@ -72,7 +74,7 @@ pub enum Place {
 pub enum Edge { None, Left, Right }
 
 @derive(Copy, Eq, Show)
-pub enum Grip { Clips, Left, Right, Box, Scrub, LoopFrom, LoopTo, LoopBody, Height, Level, Erase, AutoPoint }
+pub enum Grip { Clips, Left, Right, Box, Scrub, LoopFrom, LoopTo, LoopBody, Height, Level, Erase, AutoPoint, Marker }
 
 /// A drag in progress, which started at `x`, `y` and `tick`. `from` is what the edge, the loop,
 /// the volume or the height was then; for a box, how far down in the lanes.
@@ -159,6 +161,9 @@ pub fn Roll.song_at(r: Roll, x: f32, y: f32) -> Place {
     let w = r.song_w()
     if y < SONG_TOP {
         if x >= w { return .Corner }
+        if x >= 0.0 {
+            if r.marker_near(x) is .Some(tick) { return .Marker { tick } }
+        }
         if y >= LOOP_Y - 3.0 {
             let (a, b) = (r.song.x_of(r.loop_from), r.song.x_of(r.loop_from + r.loop_ticks))
             let edge = std.num.min(7.0, std.num.max((b - a) * 0.25, 2.0))
@@ -215,6 +220,20 @@ fn Roll.song_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
     let at = r.song_at(x, y)
     let more = mods.shift || mods.cmd
     let hold = Hold { grip: .Box, track: r.cur, x, y, tick, from: y + r.song.y, mods }
+    if at is .Marker { tick: m } {
+        if right {
+            if r.drop_marker(m) { r.finish() }
+            return
+        }
+        r.mark = m.to_f32()
+        r.seek(r.mark)
+        if r.clicks == 2 {
+            r.rename_marker(m)
+            return
+        }
+        r.hold = .Some(Hold { grip: .Marker, auto_tick: m, from: m.to_f32(), ..hold })
+        return
+    }
     if at is .AutoHead {
         let rec_x = x - r.song_w() - (HEAD_W - 50.0)
         let rec_y = y - (SONG_TOP - r.song.y + r.tracks_h()) - 6.0
@@ -238,7 +257,7 @@ fn Roll.song_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
         return
     }
     match at {
-        .Corner | .AutoHead | .AutoBody => {}
+        .Corner | .AutoHead | .AutoBody | .Marker { .. } => {}
         .Ruler => {
             r.hold = .Some(Hold { grip: .Scrub, ..hold })
             r.song_move(x, y, mods)
@@ -361,6 +380,10 @@ fn Roll.song_move(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
         .Height => r.tracks[h.track].lane = std.num.clamp(h.from + y - h.y, LANE_LEAST, LANE_MOST)
         .Level => r.set_level(h.track, h.from + (x - h.x) / LEVEL_CELL.w * LOUDEST * if mods.opt { 0.2 } else { 1.0 })
         .AutoPoint => r.auto_move(h, x, y, mods)
+        .Marker => {
+            let t = std.num.min(to, daw.vein.MAX_TICK.to_f32()).to_u32()
+            if r.marker_move(h.auto_tick, t) { r.hold = .Some(Hold { auto_tick: t, ..h }) }
+        }
         .Box | .Scrub | .Erase => {}
     }
 }
@@ -529,7 +552,7 @@ fn Roll.song_creep(mut r: Roll, now: u64) -> bool {
     let past = std.num.min(now - std.num.min(r.crept, now), 50_000_000).to_f32() / 1.0e9
     r.crept = now
     let .Some(h) = r.hold else { return false }
-    if !h.moved || h.grip == .Scrub || h.grip == .Height || h.grip == .Level || h.grip == .Erase { return false }
+    if !h.moved || h.grip == .Scrub || h.grip == .Height || h.grip == .Level || h.grip == .Erase || h.grip == .Marker { return false }
     let (x, y) = r.pointer(.Song)
     let w = r.song_w()
     let dx = if x > w - 24.0 { x - w + 24.0 } else if x < 24.0 { x - 24.0 } else { 0.0 }
@@ -636,7 +659,7 @@ fn Roll.song_key(mut r: Roll, m: Msg) -> bool {
 }
 
 /// A name is being typed.
-pub fn Roll.naming(r: Roll) -> bool { r.typing is .Some(t) && t.field is .Name { .. } | .Clip { .. } | .Search }
+pub fn Roll.naming(r: Roll) -> bool { r.typing is .Some(t) && t.field is .Name { .. } | .Clip { .. } | .Marker { .. } | .Search }
 
 fn Roll.rename_track(mut r: Roll, track: u64) {
     r.hold = .None
@@ -669,7 +692,8 @@ fn Roll.type_name(mut r: Roll, ch: u32) {
     else if ch != 0 {
         let n: u64 = 0
         for _ in text.chars() { n += 1 }
-        if n < NAME_MOST { text.push(std.text.from_scalar(ch)) }
+        let most = if t.field is .Marker { .. } { MARKER_NAME } else { NAME_MOST }
+        if n < most { text.push(std.text.from_scalar(ch)) }
     }
     if t.field == .Search { r.search(text) }
     r.typing = .Some(Typing { field: t.field, text })
@@ -696,6 +720,9 @@ fn Roll.take_name(mut r: Roll, field: Field, typed: str) {
             }
         }
         if !changed { return }
+    } else if field is .Marker { tick } {
+        // A marker always has a name: an empty one keeps the one it had.
+        if name.is_empty() || !r.marker_name_set(tick, name) { return }
     }
     r.finish()
 }
@@ -706,7 +733,7 @@ pub fn Roll.song_cursor(r: Roll, x: f32, y: f32) -> ui.PointerCursor {
         return match h.grip {
             .Left | .Right | .LoopFrom | .LoopTo => .ResizeEW
             .Height => .ResizeNS
-            .Clips | .LoopBody => .Pointer
+            .Clips | .LoopBody | .Marker => .Pointer
             _ => .Default
         }
     }
@@ -714,7 +741,7 @@ pub fn Roll.song_cursor(r: Roll, x: f32, y: f32) -> ui.PointerCursor {
         .LoopFrom | .LoopTo => .ResizeEW
         .HeadEdge { .. } => .ResizeNS
         .Clip { edge, .. } | .AudioClip { edge, .. } => if edge == .None { .Pointer } else { .ResizeEW }
-        .LoopBody | .Add => .Pointer
+        .LoopBody | .Add | .Marker { .. } => .Pointer
         .Head { spot, .. } => if spot == .Name { .Default } else { .Pointer }
         _ => .Default
     }

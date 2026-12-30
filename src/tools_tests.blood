@@ -233,3 +233,12 @@ test "automation takes back an empty list and refuses what it cannot draw" {
     assert said == "Automation of track 1 pan: 256 notes"
     assert r.curves.len() == 1 && r.curves[0].points.len() == 256
 }
+
+test "get_song lists the markers in beats, in order" {
+    let r = song()
+    r.markers = [daw.roll.Marker { tick: 0, name: "Intro" }, daw.roll.Marker { tick: 1920, name: "Verse  one" }, daw.roll.Marker { tick: 7680, name: "Coro" }]
+    r.settle()
+    let seen = good(mut r, "get_song", "{}")
+    assert seen.contains("\"markers\":[{\"beat\":0.0,\"name\":\"Intro\"},{\"beat\":2.0,\"name\":\"Verse  one\"},{\"beat\":8.0,\"name\":\"Coro\"}]")
+    assert good(mut r, "get_song", "{}") == seen
+}

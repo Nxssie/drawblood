@@ -83,7 +83,20 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
         swing: daw.song.Swing { part: fuzz_range(mut seed, 50, 75).to_u32(), eighths: fuzz_rnd(mut seed, 2) == 1 }
         key: if fuzz_rnd(mut seed, 2) == 0 { .None } else { .Some(fuzz_rnd(mut seed, count)) }
         curves: fuzz_curves(mut seed, count)
+        markers: fuzz_markers(mut seed)
     }
+}
+
+priv fn fuzz_markers(mut seed: u64) -> Vec<daw.roll.Marker> {
+    let out: Vec<daw.roll.Marker> = []
+    let count = fuzz_rnd(mut seed, 5)
+    let tick: u64 = 0
+    for _ in 0..count {
+        tick += 1 + fuzz_range(mut seed, 0, 50_000)
+        let name = if fuzz_rnd(mut seed, 2) == 0 { "Marker ${out.len() + 1}" } else { "${FUZZ_NAMES[fuzz_rnd(mut seed, FUZZ_NAMES.len())]} ${fuzz_rnd(mut seed, 1000)}" }
+        out.push(daw.roll.Marker { tick: tick.to_u32(), name })
+    }
+    out
 }
 
 priv fn fuzz_curves(mut seed: u64, tracks: u64) -> Vec<daw.curve.Curve> {
@@ -123,6 +136,10 @@ test "random songs survive two writes and a read" {
         for i in 0..r.curves.len() {
             assert back.curves[i].target == r.curves[i].target && back.curves[i].points == r.curves[i].points
         }
+        assert back.markers.len() == r.markers.len()
+        for i in 0..r.markers.len() {
+            assert back.markers[i].tick == r.markers[i].tick && back.markers[i].name == r.markers[i].name
+        }
     }
 }
 
@@ -133,10 +150,11 @@ priv fn fuzz_join(ls: Vec<str>) -> str {
 }
 
 priv const FUZZ_BAD_NUMBERS: [str; 7] = ["-1", "4294967296", "99999999999999999999", "nan", "1e9", "", "x"]
-priv const FUZZ_EXTRA_LINES: [str; 14] = [
+priv const FUZZ_EXTRA_LINES: [str; 16] = [
     "note 0 240 60 100", "track X", "bpm nan", "level -1", "plugin", "state %%%",
     "", "effects", "garbage", "note 1 2 3 4 5", "track",
     "audio /sounds/a.wav", "audio_clip 0 10 0", "audio_clip 0 0 0",
+    "marker 0 X", "marker 0",
 ]
 
 priv fn fuzz_cut(mut seed: u64, text: str) -> str {

@@ -16,6 +16,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - Swing, and a key that makes notes a little less exact.
 - A mixer with volume, pan, reverb, delay, distortion, and tracks that give way to the kick.
 - Automation for any knob, of a track, the master, the effects or the instrument.
+- Named markers on the ruler, to jump between sections.
 - An AI can write in the open song through MCP, if you set it up. Every change can be undone.
 - Songs are `.vein` files: plain text that you can read and compare.
 - A browser with instruments, presets, plugins and samples to drag onto a track. Click a preset to
@@ -136,6 +137,10 @@ REC on and the song playing, turning that knob writes the curve at the playhead.
 
 L loops the clip that is shown, from its start: handy to hear one clip while you shape it.
 
+M puts a marker on the ruler at the playhead and starts typing its name. Click a marker to go to
+it, double click to name it, drag it to move it along the song grid (Alt ignores the grid) and
+right click to delete it. A marker dragged onto another takes its place.
+
 | Keys | |
 |---|---|
 | Space, Home | Play or stop, go to the start |
@@ -149,6 +154,7 @@ L loops the clip that is shown, from its start: handy to hear one clip while you
 | J | Jam on this track |
 | Q, H | Move to the grid, make it less exact |
 | A, L | Show or hide the automation band, loop the clip shown |
+| M | Marker at the playhead |
 | Ctrl+K | Play with the letters: A to P are notes, Z and X change the octave, C and V how hard |
 | Ctrl+Alt+B, Ctrl+F | Show the browser, search in it |
 | Alt | Ignore the grid and the scale |

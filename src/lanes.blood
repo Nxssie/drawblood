@@ -61,6 +61,7 @@ fn song_ruler(r: Roll, mut v: ui.View<Msg>, sw: f32, w: f32, at: Place) {
         fill(mut v, a, LOOP_Y, 2.0, LOOP_H, ends)
         if b <= sw { fill(mut v, b - 2.0, LOOP_Y, 2.0, LOOP_H, ends) }
     }
+    markers_ruler_paint(r, mut v, sw)
     let head = c.x_of(r.head)
     if head >= 0.0 && head < sw { fill(mut v, head - 3.5, SONG_TOP - 8.0, 7.0, 8.0, rgb(ACCENT)) }
     // Over the heads: the grid the mouse snaps to.
@@ -260,6 +261,7 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
 /// The marker and the playhead, and what is being dragged.
 fn over_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32) {
     let c = r.song
+    markers_lane_paint(r, mut v, sw, h)
     let mark = c.x_of(r.mark)
     let lane = r.lane_y(r.cur) - SONG_TOP
     if r.clips_first() && mark >= 0.0 && mark < sw && r.clips_picked() == 0 {

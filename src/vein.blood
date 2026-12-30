@@ -9,6 +9,7 @@
 ///     scale C# Minor
 ///     swing 58 16
 ///     curve 6 0 1000 3840 400 7680 1000
+///     marker 3840 Verse
 ///     track NAME
 ///     level 1000
 ///     pan 1000
@@ -38,18 +39,22 @@
 /// or eighths. `curve` is the automation of one control: its target (`src/curve.blood`: 0..95 the
 /// controls of each track, six each; 96 master; 97..102 the effects; 103.. the instrument's of each
 /// track, 24 each) and then a tick and a value from 0 to 1000 for each point, in order. `drive` is a track's distortion, `duck` how much it gives way when the track with
-/// `key` plays.
+/// `key` plays. `marker` is a named place on the ruler: its tick and its name to the end of the line,
+/// in order, one tick apart, at most 64, names of up to 60 bytes. A marker without a name is named
+/// after its place.
 /// What is at its usual value is left out. Version 1 had one track and no `track` line. A song that
 /// uses nothing newer is written as version 3, which drawblood 0.1 opens.
 /// An `audio` line makes the track an audio track: it plays that WAV file, laid on the song by its
 /// `audio_clip` lines, which are in ticks and the offset in frames of the file. The path is relative
 /// to the folder of the song when it is inside it. Version 6 is the one with audio tracks (5 is
-/// automation); without them the file is written as 3 or 4.
+/// automation); without them the file is written as 3 or 4. Version 8 is the one with markers.
 namespace daw.vein
 
 const VERSION: u64 = 5
 /// The version that has audio tracks.
 const AUDIO: u64 = 6
+/// The version that has markers.
+const MARKED: u64 = 8
 /// No note ends after this tick, more than a day at 120 bpm. It keeps every sum in 32 bits.
 pub const MAX_TICK: u32 = 1_000_000_000
 
@@ -107,7 +112,8 @@ pub fn write_in(r: daw.roll.Roll, dir: str) -> str {
         if r.tracks[i].audio || !r.tracks[i].audio_clips.is_empty() { audio = true }
     }
     for c in r.curves { if !c.points.is_empty() && live_target(r, c.target) is .Some(_) { newer = true } }
-    let version = if audio { AUDIO } else if newer { VERSION } else { 3 }
+    let marked = !r.markers.is_empty()
+    let version = if marked { MARKED } else if audio { AUDIO } else if newer { VERSION } else { 3 }
     let lines: Vec<str> = ["vein $version", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
     if r.loop_from > 0.0 { lines.push("from ${r.loop_from.to_u32()}") }
     lines.push("master ${r.master}")
@@ -125,6 +131,7 @@ pub fn write_in(r: daw.roll.Roll, dir: str) -> str {
         for p in c.points { l.push(" ${p.tick} ${p.value}") }
         lines.push(l)
     }
+    for m in r.markers { lines.push(std.text.trim("marker ${m.tick} ${m.name}")) }
     for i in 0..r.tracks.len() {
         if !r.is_alive(i) { continue }
         lines.push("track ${r.tracks[i].name}")
@@ -183,7 +190,7 @@ pub fn read_in(text: str, dir: str) -> daw.roll.Roll fails { Bad } {
         let w = std.text.split(l, " ")
         if !headed {
             if w.len() != 2 || w[0] != "vein" { fail Bad { line, why: "this is not a .vein file" } }
-            if number(w[1], 1, 1_000_000, line)?.to_u64() > AUDIO { fail Bad { line, why: "a newer drawblood wrote this file" } }
+            if number(w[1], 1, 1_000_000, line)?.to_u64() > MARKED { fail Bad { line, why: "a newer drawblood wrote this file" } }
             headed = true
         } else if w[0] == "bpm" && w.len() == 2 {
             let bpm = try { std.num.parse_f64(w[1])? } catch { _ => fail Bad { line, why: "\"${w[1]}\" is not a number" } }
@@ -221,6 +228,14 @@ pub fn read_in(text: str, dir: str) -> daw.roll.Roll fails { Bad } {
                 k += 2
             }
             r.curves.push(move c)
+        } else if w[0] == "marker" && w.len() >= 2 {
+            let tick = number(w[1], 0, MAX_TICK, line)?
+            if r.markers.len() == daw.roll.MAX_MARKERS { fail Bad { line, why: "more than ${daw.roll.MAX_MARKERS} markers" } }
+            if !r.markers.is_empty() && tick <= r.markers[r.markers.len() - 1].tick { fail Bad { line, why: "the markers go in order, one tick apart" } }
+            let rest = if l.len() > 7 + w[1].len() { std.text.trim(l[7 + w[1].len()..l.len()]).clone() } else { "" }
+            if rest.len() > daw.roll.MARKER_NAME { fail Bad { line, why: "a marker name holds at most ${daw.roll.MARKER_NAME} letters" } }
+            let name = if rest.is_empty() { "Marker ${r.markers.len() + 1}" } else { rest }
+            r.markers.push(daw.roll.Marker { tick, name })
         } else if w[0] == "drive" && w.len() == 2 {
             r.tracks[t].drive = number(w[1], 0, 1000, line)?
         } else if w[0] == "duck" && w.len() == 2 {
