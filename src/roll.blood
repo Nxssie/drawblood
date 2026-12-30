@@ -115,7 +115,7 @@ pub fn Track.hear(mut t: Track, state: str) -> bool {
 @derive(Copy, Eq)
 pub struct Globals { tempo: u32 = 12000, loop_from: f32 = 0.0, loop_ticks: f32 = 30720.0, alive: u32 = 1, tune: Tune = Tune {}, swing: daw.song.Swing = daw.song.Swing {} }
 
-pub struct Step { notes: Vec<Before>, globals: Globals, looks: Vec<Look> = [], mixes: Vec<Mixed> = [], curves: Vec<daw.curve.Curve> = [], by_program: bool = false }
+pub struct Step { notes: Vec<Before>, globals: Globals, looks: Vec<Look> = [], mixes: Vec<Mixed> = [], curves: Vec<daw.curve.Curve> = [], markers: Vec<Marker> = [], by_program: bool = false }
 
 /// Another instrument for a track, which the window's loop has to fetch. `audio` says a WAV file
 /// plays as an audio track and not as a sampler.
@@ -256,6 +256,9 @@ pub struct Roll {
     /// The automation curves, and how they were at the last step of undo: `src/auto.blood`.
     curves: Vec<daw.curve.Curve> = []
     was_curves: Vec<daw.curve.Curve> = []
+    /// The markers of the song, and how they were at the last step of undo: `src/markers.blood`.
+    markers: Vec<Marker> = []
+    was_markers: Vec<Marker> = []
     /// Which curve the band under the lanes shows, and the last one shown.
     auto: Option<u32> = .None
     auto_at: u32 = 0
@@ -281,6 +284,7 @@ pub fn Roll.settle(mut r: Roll) {
     for i in 0..r.tracks.len() { if !r.tracks[i].audio { r.tracks[i].cover_all() } }
     r.was = r.globals()
     r.was_curves = r.curves.clone()
+    r.was_markers = r.markers.clone()
     r.lost = true
 }
 
@@ -472,6 +476,8 @@ pub enum Msg {
     Fit
     /// Starts or stops a pattern on repeat on the track in front.
     Jam
+    /// Puts a marker at the playhead.
+    Mark
     Help
     /// The list of buffers, where that of "File" was.
     Buffers
@@ -677,6 +683,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Do { wish } => r.wish = .Some(wish)
         .Fit => r.fit_view()
         .Jam => r.toggle_jam()
+        .Mark => r.mark_head()
         .Help => r.show_help()
         .Buffers => {
             let p = r.place(.Bar)

@@ -113,16 +113,21 @@ fn cut(mut v: ui.View<Msg>, s: str, w: f32, font: ui.Font) -> str {
     "${s[0..n]}."
 }
 
-/// One line of text, cut to `w`, in the middle of a strip `h` tall.
-fn words(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, h: f32, size: f32, c: u32, align: ui.TextAlign) {
+/// One line of text, cut to `w`, in the middle of a strip `h` tall, in any face.
+fn words_face(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, h: f32, size: f32, c: u32, align: ui.TextAlign, face: u8) {
     if w < 6.0 || s.is_empty() { return }
-    let font = ui.Font.aligned(size, ui.FACE_REGULAR, align)
+    let font = ui.Font.aligned(size, face, align)
     // What does not fit ends in a dot.
     let long = widest(s) * size > w && v.measure_text(s, font) > w
     let text = if long { cut(mut v, s, w, font) } else { s.clone() }
     // A line takes about a third more than its size.
     let line = size * 1.36
     let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (h - line) * 0.5, w, line), color: rgb(c), font })
+}
+
+/// One line of text in the regular face.
+fn words(mut v: ui.View<Msg>, s: str, x: f32, y: f32, w: f32, h: f32, size: f32, c: u32, align: ui.TextAlign) {
+    words_face(mut v, s, x, y, w, h, size, c, align, ui.FACE_REGULAR)
 }
 
 /// The name of a track or a clip, on its colour.

@@ -3,7 +3,7 @@
 namespace daw.roll
 
 @derive(Copy, Eq)
-pub enum Field { Tempo, LoopFrom, Loop, Name { track: u64 }, Clip { track: u64, start: u32 }, Search }
+pub enum Field { Tempo, LoopFrom, Loop, Name { track: u64 }, Clip { track: u64, start: u32 }, Marker { tick: u32 }, Search }
 
 @derive(Copy)
 pub enum What { Tempo, LoopFrom, Loop, Seek, Level { track: u64 } }

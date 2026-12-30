@@ -1,0 +1,162 @@
+/// Markers: named places on the song's ruler, to jump from one section to another. They are in
+/// ticks, sorted, never two at the same tick, and at most `MAX_MARKERS` in a song. They change
+/// nothing of what is heard.
+namespace daw.roll
+
+/// A song holds this many markers at most.
+pub const MAX_MARKERS: u64 = 64
+/// The longest name, in bytes.
+pub const MARKER_NAME: u64 = 60
+/// A marker is this near in x on the ruler to be taken by the mouse.
+const MARKER_GRAB: f32 = 6.0
+
+/// A named place in the song, in ticks.
+@derive(Eq, Show)
+pub struct Marker { tick: u32, name: str }
+
+/// The marker at `tick`, if there is one.
+pub fn Roll.marker_idx(r: Roll, tick: u32) -> Option<u64> {
+    r.markers.find_index({ m => m.tick == tick })
+}
+
+/// The marker nearest to `x` on the ruler that is in reach of the mouse, if any.
+fn Roll.marker_near(r: Roll, x: f32) -> Option<u32> {
+    let best = MARKER_GRAB + 1.0
+    let out: Option<u32> = .None
+    let w = r.song_w()
+    for m in r.markers {
+        let mx = r.song.x_of(m.tick.to_f32())
+        if mx < 0.0 || mx > w { continue }
+        let d = (mx - x).abs()
+        if d <= MARKER_GRAB && d < best {
+            best = d
+            out = .Some(m.tick)
+        }
+    }
+    out
+}
+
+/// The first "Marker N" not in use, from 1.
+fn Roll.marker_name(r: Roll) -> str {
+    let n: u64 = 1
+    loop {
+        let s = "Marker $n"
+        if !r.markers.any({ m => m.name == s }) { return s }
+        n += 1
+    }
+    ""
+}
+
+/// Puts `m` in its place, in order. There is no other marker at its tick.
+fn Roll.marker_put(mut r: Roll, m: Marker) {
+    let at = r.markers.len()
+    for i in 0..r.markers.len() {
+        if r.markers[i].tick > m.tick {
+            at = i
+            break
+        }
+    }
+    r.markers.push(m.clone())
+    let i = r.markers.len() - 1
+    while i > at {
+        r.markers[i] = r.markers[i - 1].clone()
+        i -= 1
+    }
+    r.markers[at] = m.clone()
+}
+
+/// Adds a marker at `tick` with the first free "Marker N" name, as one step of undo. With `typing`
+/// its name starts being typed at once. Does nothing if there is one at that tick or the song is full.
+pub fn Roll.add_marker(mut r: Roll, tick: u32, typing: bool) -> bool {
+    let t = std.num.min(tick, daw.vein.MAX_TICK)
+    if r.marker_idx(t) is .Some(_) {
+        r.says = "There is already a marker there"
+        return false
+    }
+    if r.markers.len() >= MAX_MARKERS {
+        r.says = "A song holds $MAX_MARKERS markers"
+        return false
+    }
+    let name = r.marker_name()
+    r.marker_put(Marker { tick: t, name: name.clone() })
+    r.finish()
+    if typing { r.typing = .Some(Typing { field: .Marker { tick: t }, text: name, fresh: true }) }
+    true
+}
+
+/// Moves the marker at `from` to `to`, one step of undo is the caller's. A marker already at `to`
+/// is replaced by the one moved; the rest stay in order. Says whether anything changed.
+pub fn Roll.marker_move(mut r: Roll, from: u32, to: u32) -> bool {
+    let .Some(i) = r.marker_idx(from) else { return false }
+    if from == to { return false }
+    let m = r.markers[i].clone()
+    let _ = r.markers.try_remove(i)
+    if r.marker_idx(to) is .Some(j) { let _ = r.markers.try_remove(j) }
+    r.marker_put(Marker { tick: to, name: m.name })
+    true
+}
+
+/// Takes the marker at `tick` away. Says whether it was there.
+pub fn Roll.drop_marker(mut r: Roll, tick: u32) -> bool {
+    let .Some(i) = r.marker_idx(tick) else { return false }
+    let _ = r.markers.try_remove(i)
+    true
+}
+
+/// Puts another name on the marker at `tick`, if it is not the one it has. Says whether it changed.
+pub fn Roll.marker_name_set(mut r: Roll, tick: u32, name: str) -> bool {
+    let .Some(i) = r.marker_idx(tick) else { return false }
+    if r.markers[i].name == name { return false }
+    r.markers[i].name = name.clone()
+    true
+}
+
+/// M: adds a marker at the playhead, rounded to a tick, and starts typing its name.
+fn Roll.mark_head(mut r: Roll) {
+    if r.busy() || r.typing is .Some(_) || r.menu is .Some(_) { return }
+    let t = std.num.min((std.num.max(r.head, 0.0) + 0.5).to_u32(), daw.vein.MAX_TICK)
+    let _ = r.add_marker(t, true)
+}
+
+/// Types the name of the marker at `tick`.
+fn Roll.rename_marker(mut r: Roll, tick: u32) {
+    let .Some(i) = r.marker_idx(tick) else { return }
+    r.hold = .None
+    r.typing = .Some(Typing { field: .Marker { tick }, text: r.markers[i].name.clone(), fresh: true })
+}
+
+/// Puts the markers as they were, as undo and redo ask. Returns the ones there were before.
+fn Roll.markers_back(mut r: Roll, wanted: Vec<Marker>) -> Vec<Marker> {
+    let old = r.markers.clone()
+    r.markers = wanted.clone()
+    old
+}
+
+/// The markers on the ruler, clipped to `sw`, each a line and its name in bold. The one being
+/// named shows the typing field instead.
+fn markers_ruler_paint(r: Roll, mut v: ui.View<Msg>, sw: f32) {
+    let c = r.song
+    for m in r.markers {
+        let x = c.x_of(m.tick.to_f32())
+        if x < 0.0 || x >= sw { continue }
+        fill(mut v, x, 0.0, 2.0, SONG_TOP - 1.0, rgb(ACCENT))
+        if r.typing is .Some(t) && t.field == (Field.Marker { tick: m.tick }) {
+            let w = std.num.min(150.0, std.num.max(sw - x - 4.0, 40.0))
+            entry(mut v, t, x + 4.0, 0.0, w, SONG_TOP - 1.0, SMALL)
+        } else {
+            let room = std.num.min(140.0, sw - x - 5.0)
+            if room > 12.0 { words_face(mut v, m.name, x + 4.0, 0.0, room, SONG_TOP - 1.0, SMALL, ACCENT, .Left, ui.FACE_BOLD) }
+        }
+    }
+}
+
+/// A faint line down the lanes where each marker is.
+fn markers_lane_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32) {
+    let ink = ui.Color.from_rgb(ACCENT, 0.35)
+    let c = r.song
+    for m in r.markers {
+        let x = c.x_of(m.tick.to_f32())
+        if x < 0.0 || x >= sw { continue }
+        fill(mut v, x, 0.0, 1.0, h, ink)
+    }
+}

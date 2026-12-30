@@ -113,9 +113,11 @@ pub fn Roll.finish(mut r: Roll) {
     r.cover_stroke()
     let now = r.globals()
     let curves = r.curves != r.was_curves
-    if r.stroke.is_empty() && r.looks.is_empty() && r.mixes.is_empty() && !curves && now == r.was { return }
+    let markers = r.markers != r.was_markers
+    if r.stroke.is_empty() && r.looks.is_empty() && r.mixes.is_empty() && !curves && !markers && now == r.was { return }
     let was_curves = std.mem.replace(mut r.was_curves, r.curves.clone())
-    r.undo.push(Step { notes: std.mem.take(mut r.stroke), globals: r.was, looks: std.mem.take(mut r.looks), mixes: std.mem.take(mut r.mixes), curves: was_curves })
+    let was_markers = std.mem.replace(mut r.was_markers, r.markers.clone())
+    r.undo.push(Step { notes: std.mem.take(mut r.stroke), globals: r.was, looks: std.mem.take(mut r.looks), mixes: std.mem.take(mut r.mixes), curves: was_curves, markers: was_markers })
     r.was = now
     r.strokes += 1
     r.redo = []
@@ -140,6 +142,7 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
     let looks = r.look_back(step.looks)
     let mixes = r.mix_back(step.mixes)
     let curves = r.curves_back(step.curves)
+    let markers = r.markers_back(step.markers)
     r.set_tempo(step.globals.tempo)
     r.set_loop(step.globals.loop_from, step.globals.loop_ticks)
     r.set_tune(step.globals.tune)
@@ -151,9 +154,10 @@ pub fn Roll.step_back(mut r: Roll, again: bool) {
     r.stay_alive()
     r.was = r.globals()
     r.was_curves = r.curves.clone()
+    r.was_markers = r.markers.clone()
     r.strokes += 1
     r.dirty = true
-    let other = Step { notes: std.mem.take(mut r.stroke), globals: now, looks, mixes, curves }
+    let other = Step { notes: std.mem.take(mut r.stroke), globals: now, looks, mixes, curves, markers }
     if again { r.undo.push(move other) } else { r.redo.push(move other) }
 }
 
