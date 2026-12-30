@@ -22,7 +22,7 @@ pub fn list() -> Vec<Tool> {
         Tool { name: "write_notes", about: "Adds notes to a track. With replace, it first erases the notes of the track that start between from and to, which are then needed. One step of undo.", schema: schema("$TRACK,$NOTES,\"replace\":{\"type\":\"boolean\"},$FROM_TO", "\"track\",\"notes\"") }
         Tool { name: "erase_notes", about: "Erases the notes of a track that start between from and to, or only those at one pitch. One step of undo.", schema: schema("$TRACK,$FROM_TO,\"pitch\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":127}", "\"track\",\"from\",\"to\"") }
         Tool { name: "add_track", about: "Adds a track at the end, and says its number. One step of undo.", schema: schema("\"name\":{\"type\":\"string\"},\"instrument\":{\"type\":\"string\",\"description\":\"One of those in get_song\"},\"preset\":{\"type\":\"string\"}", "") }
-        Tool { name: "set_track", about: "Changes what is given of a track and leaves the rest: its name, its instrument and preset, its effect (fx and fx_on), and how it is mixed. duck is how much it gives way each time the kick plays, and comp how much it is compressed. One step of undo.", schema: schema("$TRACK,\"name\":{\"type\":\"string\"},\"instrument\":{\"type\":\"string\",\"description\":\"One of those in get_song\"},\"preset\":{\"type\":\"string\"},\"fx\":{\"type\":[\"string\",\"null\"],\"description\":\"One of the VST3 plugins in get_song, or empty to remove it\"},\"fx_on\":{\"type\":\"boolean\"},\"volume_db\":{\"type\":\"number\",\"maximum\":1.9},\"pan\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"reverb\":$PART,\"delay\":$PART,\"drive\":$PART,\"comp\":$PART,\"duck\":$PART,\"mute\":{\"type\":\"boolean\"},\"solo\":{\"type\":\"boolean\"}", "\"track\"") }
+        Tool { name: "set_track", about: "Changes what is given of a track and leaves the rest: its name, its instrument and preset, its effects (fx and fx2, each with fx_on or fx2_on; the chain plays fx then fx2), and how it is mixed. duck is how much it gives way each time the kick plays, and comp how much it is compressed. One step of undo.", schema: schema("$TRACK,\"name\":{\"type\":\"string\"},\"instrument\":{\"type\":\"string\",\"description\":\"One of those in get_song\"},\"preset\":{\"type\":\"string\"},\"fx\":{\"type\":[\"string\",\"null\"],\"description\":\"One of the VST3 plugins in get_song, or empty to remove it\"},\"fx_on\":{\"type\":\"boolean\"},\"fx2\":{\"type\":[\"string\",\"null\"],\"description\":\"A second VST3 plugin after fx, or empty to remove it\"},\"fx2_on\":{\"type\":\"boolean\"},\"volume_db\":{\"type\":\"number\",\"maximum\":1.9},\"pan\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"reverb\":$PART,\"delay\":$PART,\"drive\":$PART,\"comp\":$PART,\"duck\":$PART,\"mute\":{\"type\":\"boolean\"},\"solo\":{\"type\":\"boolean\"}", "\"track\"") }
         Tool { name: "set_song", about: "Changes what is given of the song and leaves the rest. scale is a root and a name, such as \"C# Minor\", or \"none\"; it changes no note that is already there. swing goes from 50, none, to 75; 67 is a triplet. One step of undo.", schema: schema("\"tempo\":{\"type\":\"number\",\"minimum\":20,\"maximum\":999},\"loop_start\":{\"type\":\"number\",\"minimum\":0},\"loop_beats\":{\"type\":\"number\",\"minimum\":0.25},\"scale\":{\"type\":\"string\"},\"swing\":{\"type\":\"integer\",\"minimum\":50,\"maximum\":75},\"swing_of\":{\"type\":\"string\",\"enum\":[\"1/16\",\"1/8\"]}", "") }
         Tool { name: "set_automation", about: "Draws the automation of a control along the song: target is \"master\", \"reverb size\", \"delay repeat\" and so on, or \"track 2 drive\": track N with level, pan, rev, dly, drive, comp, duck or the name of a control of its instrument. points is [[beat, value], ...] in order, value from 0 to 1 (pan 0 left, 0.5 center, 1 right); an empty list takes the automation away. One step of undo.", schema: schema("\"target\":{\"type\":\"string\"},\"points\":{\"type\":\"array\",\"maxItems\":256,\"items\":{\"type\":\"array\",\"minItems\":2,\"maxItems\":2,\"items\":{\"type\":\"number\"}}}", "\"target\",\"points\"") }
         Tool { name: "play", about: "Plays or stops the song, for the person at the computer to hear. You cannot hear it.", schema: schema("\"playing\":{\"type\":\"boolean\"},\"from\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Beat to go to first\"}", "\"playing\"") }
@@ -35,7 +35,7 @@ pub fn list() -> Vec<Tool> {
 struct Bad { why: str }
 
 @derive(std.Json)
-struct SeenTrack { track: u64, name: str, instrument: str, preset: Option<str>, fx: Option<str>, fx_on: bool, notes: u64, clips: Vec<Vec<f64>>, volume_db: Option<f64>, pan: f64, reverb: f64, delay: f64, drive: f64, comp: f64, duck: f64, mute: bool, solo: bool }
+struct SeenTrack { track: u64, name: str, instrument: str, preset: Option<str>, fx: Option<str>, fx_on: bool, fx2: Option<str>, fx2_on: bool, notes: u64, clips: Vec<Vec<f64>>, volume_db: Option<f64>, pan: f64, reverb: f64, delay: f64, drive: f64, comp: f64, duck: f64, mute: bool, solo: bool }
 
 @derive(std.Json)
 struct SeenInstrument { name: str, presets: Vec<str> }
@@ -77,7 +77,10 @@ struct Changed {
     track: u64, name: Option<str>, instrument: Option<str>, preset: Option<str>, volume_db: Option<f64>, pan: Option<f64>
     reverb: Option<f64>, delay: Option<f64>, drive: Option<f64>, comp: Option<f64>, duck: Option<f64>, mute: Option<bool>, solo: Option<bool>
     /// One complete JSON value as text: missing leaves it, null or "" takes it away.
-    @std.Json(raw) fx: str = "", fx_on: Option<bool>
+    @std.Json(raw) fx: str = ""
+    fx_on: Option<bool>
+    @std.Json(raw) fx2: str = ""
+    fx2_on: Option<bool>
 }
 
 @derive(std.Json) @std.Json(deny_unknown_fields)
@@ -195,7 +198,8 @@ fn look(r: daw.roll.Roll) -> str {
         let instrument = if t.audio { "Audio ${daw.roll.label(t.sound.path)}" } else { daw.roll.label(t.sound.path) }
         tracks.push(SeenTrack {
             track: tracks.len() + 1, name: t.name.clone(), instrument, preset
-            fx: if t.fx_path.is_empty() { .None } else { .Some(daw.roll.label(t.fx_path)) }, fx_on: t.fx_on, notes: n, clips
+            fx: if t.fx_path.is_empty() { .None } else { .Some(daw.roll.label(t.fx_path)) }, fx_on: t.fx_on
+            fx2: if t.fx2_path.is_empty() { .None } else { .Some(daw.roll.label(t.fx2_path)) }, fx2_on: t.fx2_on, notes: n, clips
             volume_db: if t.level == 0 { .None } else { .Some(std.f64.floor(std.f64.log10(t.level.to_f64() / 1000.0) * 200.0 + 0.5) / 10.0) }, pan: part(t.pan) - 1.0, reverb: part(t.reverb), delay: part(t.delay), drive: part(t.drive), comp: part(t.comp), duck: part(t.duck), mute: t.mute, solo: t.solo
         })
     }
@@ -310,11 +314,11 @@ fn effect(r: daw.roll.Roll, name: str) -> str fails { Bad } {
 }
 
 /// The effect asked for in a raw JSON value: nothing when absent, "" for null or "", or its path.
-fn fx_of(r: daw.roll.Roll, raw: str) -> Option<str> fails { Bad } {
+fn fx_of(r: daw.roll.Roll, what: str, raw: str) -> Option<str> fails { Bad } {
     if raw.is_empty() { return .None }
     if raw == "null" { return .Some("") }
     let name = try { std.json.decode<str>(raw)? } catch {
-        std.json.Bad { .. } => fail Bad { why: "fx has to be a string or null" }
+        std.json.Bad { .. } => fail Bad { why: "$what has to be a string or null" }
     }
     .Some(effect(r, name)?)
 }
@@ -354,13 +358,20 @@ fn change(mut r: daw.roll.Roll, a: Changed) -> str fails { Bad } {
     if a.duck is .Some(v) { m.duck = portion("duck", v)? }
     if a.mute is .Some(v) { m.mute = v }
     if a.solo is .Some(v) { m.solo = v }
-    if fx_of(r, a.fx)? is .Some(want) {
+    if fx_of(r, "fx", a.fx)? is .Some(want) {
         if want != m.fx_path {
             m.fx_path = want
             m.fx_state = ""
         }
     }
     if a.fx_on is .Some(v) { m.fx_on = v }
+    if fx_of(r, "fx2", a.fx2)? is .Some(want) {
+        if want != m.fx2_path {
+            m.fx2_path = want
+            m.fx2_state = ""
+        }
+    }
+    if a.fx2_on is .Some(v) { m.fx2_on = v }
     r.touch_mix(i)
     let _ = r.mix_back([m])
     if path != had || preset is .Some(_) { r.play_on(i, path, preset) }

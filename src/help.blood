@@ -9,7 +9,7 @@ const KEYS_LEFT: [(str, str); 34] = [
     ("Ctrl+E", "Split a clip"), ("Q", "Move to the grid"), ("H", "Humanise"), ("G", "Join notes (legato)"), ("U", "Strum a chord"), ("I", "Arpeggio a chord"), ("A", "Automation band"), ("L", "Loop the clip shown"), ("Delete", "Erase what is selected"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("F2", "Name a clip or a track"), ("M", "Marker at the playhead")
     ("Audio", ""), ("A .wav on a track", "It plays as an audio track, in clips you can drag, trim, split and erase"), ("R on an audio track", "Record the default input as a new take clip")
     ("Session", ""), ("Click a cell, scene or head", "Launch or stop clips; Stop all stops every clip")
-    ("FX on a track", "Left click its cell in the mixer for its window; right click to pick or bypass it")
+    ("FX1, FX2 on a track", "The two effects of a chain, played in order; left click a cell in the mixer for its window, right click to pick or bypass it")
 ]
 const KEYS_RIGHT: [(str, str); 21] = [
     ("Look around", ""), ("Ctrl+wheel", "Zoom"), ("Z", "Fit what is shown"), ("Middle drag", "Move the view"), ("Tab", "Change view"), ("Shift+Tab", "Notes or sound"), ("Ctrl+M", "Mixer")

@@ -1,7 +1,7 @@
 /// A VST3 instrument or effect. VST3 is C++ whose objects are a pointer to a table of functions, so
 /// every call here goes through an address read from such a table; the slots are named below.
 /// A plugin runs inside this process: if it crashes, so do we. A plugin that reports latency is
-/// played as-is for now: its delay is not compensated.
+/// lined up with the others in the song (`Plugin.latency`, `Song.plan_delay`).
 namespace daw.vst3
 
 pub shareable extern service Sys {
@@ -38,6 +38,7 @@ pub shareable extern service Sys {
     @indirect fn bus_count(f: u64, this: u64, media: i32, dir: i32) -> i32
     @indirect fn activate_bus(f: u64, this: u64, media: i32, dir: i32, index: i32, on: u8) -> i32
     @indirect fn arrange(f: u64, this: u64, ins: u64, n_ins: i32, outs: u64, n_outs: i32) -> i32
+    @indirect fn latency_of(f: u64, this: u64) -> u32
 }
 
 // IEditController and IConnectionPoint.
@@ -71,6 +72,7 @@ const BUS_COUNT: u64 = 7
 const ACTIVATE_BUS: u64 = 10
 const SET_ACTIVE: u64 = 11
 const ARRANGE: u64 = 3
+const LATENCY: u64 = 6
 const SETUP: u64 = 7
 const SET_PROCESSING: u64 = 8
 const PROCESS: u64 = 9
@@ -570,6 +572,13 @@ pub fn Plugin.process(p: Plugin, mut one: [f32], frames: u64) needs { Sys, std.U
         one[i * 2] = l.read_at(i)
         one[i * 2 + 1] = r.read_at(i)
     }
+}
+
+/// How many frames late the plugin says its sound comes out. 0 if it does not say.
+pub fn Plugin.latency(p: Plugin) -> u32 needs { Sys, std.Unsafe } {
+    let f = slot(p.processor, LATENCY)
+    if f == 0 { return 0 }
+    Sys.latency_of(f, p.processor)
 }
 
 /// How many times something was changed in the plugin's window.

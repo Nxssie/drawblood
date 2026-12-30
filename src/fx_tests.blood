@@ -1,4 +1,5 @@
-/// The effect of a track: choosing it, bypassing it, the mixer cell, the file and the tools.
+/// The effects of a track: choosing one or two, bypassing them, the mixer cells, the file, the
+/// tools, the latency compensation and the commands that carry them to the engine.
 namespace daw.roll
 
 const FX_MODS: ui.Mods = ui.Mods {}
@@ -30,15 +31,15 @@ test "choosing an effect asks the host and the answer puts it on the track" {
     assert r.fx_coming.len() == 1 && r.fx_text(0) == "FX: Comp"
     provide { std.sys.Stdio.Null } {
         let k = daw.host.Desk.new()
-        k.hear(mut r, .LoadedFx { track: 0, ticket: 0, path: "/fx/Comp.vst3", plugin: .None, heard: "QUJD" })
-        k.hear(mut r, .LoadedFx { track: 0, ticket: 0, path: "/fx/Reverb.vst3", plugin: .None, heard: "WQ==" })
+        k.hear(mut r, .LoadedFx { track: 0, slot: 0, ticket: 0, path: "/fx/Comp.vst3", plugin: .None, heard: "QUJD", latency: 0 })
+        k.hear(mut r, .LoadedFx { track: 0, slot: 0, ticket: 0, path: "/fx/Reverb.vst3", plugin: .None, heard: "WQ==", latency: 0 })
     }
     // The last LoadedFx has the same ticket here only because no ticket was bumped; the path decides.
     assert r.tracks[0].fx_path == "/fx/Reverb.vst3" && r.tracks[0].fx_state == "WQ==" && r.tracks[0].fx_heard == "WQ=="
     assert r.fx_coming.is_empty() && r.dirty && r.fx_text(0) == "FX: Reverb"
     r.outbox = []
     r.set_fx_on(0, false)
-    assert !r.tracks[0].fx_on && r.outbox == [daw.song.Cmd.FxOn { track: 0, on: false }] && r.fx_text(0) == "FX off: Reverb"
+    assert !r.tracks[0].fx_on && r.outbox == [daw.song.Cmd.FxOn { track: 0, slot: 0, on: false }] && r.fx_text(0) == "FX off: Reverb"
     r.set_fx_on(0, true)
     // Another one on its way can be called off by choosing what is still there.
     r.fx_swaps = []
@@ -50,50 +51,78 @@ test "choosing an effect asks the host and the answer puts it on the track" {
     r.set_fx(0, "/fx/Comp.vst3")
     provide { std.sys.Stdio.Null } {
         let k = daw.host.Desk.new()
-        k.hear(mut r, .FxFailed { track: 0, ticket: 0, path: "/fx/Comp.vst3", why: "it is not an effect" })
+        k.hear(mut r, .FxFailed { track: 0, slot: 0, ticket: 0, path: "/fx/Comp.vst3", why: "it is not an effect" })
     }
     assert r.tracks[0].fx_path == "/fx/Reverb.vst3" && r.says == "Comp: it is not an effect"
 }
 
 test "the effect menu lists none, the plugins and bypass, and each line does its thing" {
     let r = fx_song()
-    let lines = r.lines(.Fx { track: 0 })
+    let lines = r.lines(.Fx { track: 0, slot: 0 })
     assert lines.len() == 4
     assert lines[0] == ("None", true) && lines[1] == ("Comp", false) && lines[2] == ("Reverb", false)
     assert lines[3] == ("Bypass   off", false)
-    let _ = r.menu_pick(.Fx { track: 0 }, 2)
+    let _ = r.menu_pick(.Fx { track: 0, slot: 0 }, 2)
     assert r.fx_swaps.len() == 1 && r.fx_swaps[0].path == "/fx/Reverb.vst3" && r.fx_coming.len() == 1
     r.tracks[0].fx_path = "/fx/Reverb.vst3"
     r.fx_swaps = []
     r.fx_coming = []
-    let lines = r.lines(.Fx { track: 0 })
+    let lines = r.lines(.Fx { track: 0, slot: 0 })
     assert lines[0] == ("None", false) && lines[2] == ("Reverb", true) && lines[3] == ("Bypass   off", false)
-    let _ = r.menu_pick(.Fx { track: 0 }, 3)
-    assert !r.tracks[0].fx_on && r.lines(.Fx { track: 0 })[3] == ("Bypass   on", true)
-    let _ = r.menu_pick(.Fx { track: 0 }, 0)
+    let _ = r.menu_pick(.Fx { track: 0, slot: 0 }, 3)
+    assert !r.tracks[0].fx_on && r.lines(.Fx { track: 0, slot: 0 })[3] == ("Bypass   on", true)
+    let _ = r.menu_pick(.Fx { track: 0, slot: 0 }, 0)
     assert r.fx_swaps.len() == 1 && r.fx_swaps[0].path == "" && r.fx_coming.len() == 1
 }
 
-test "the mixer's FX cell opens the menu when empty and the effect's window when not" {
+test "the mixer's FX cells open the menu when empty and the effect's window when not" {
     let r = fx_song()
     r.add_track()
     r.focus(0)
     let x = r.strip_x(0)
     let s = Strip.at(x, STRIP_W, r.place(.Mixer).h)
-    assert s.fx.h > 0.0
+    assert s.fx.h > 0.0 && s.fx2.h > 0.0 && s.fx2.y > s.fx.y
     press_mixer(mut r, s.fx.x + 4.0, s.fx.y + 4.0, false)
-    assert r.menu is .Some(m) && m.what == .Fx { track: 0 }
+    assert r.menu is .Some(m) && m.what == .Fx { track: 0, slot: 0 }
     r.menu = .None
     // Right click on the cell opens the same menu even with an effect.
     r.tracks[0].fx_path = "/fx/Comp.vst3"
     press_mixer(mut r, s.fx.x + 4.0, s.fx.y + 4.0, true)
-    assert r.menu is .Some(m) && m.what == .Fx { track: 0 }
+    assert r.menu is .Some(m) && m.what == .Fx { track: 0, slot: 0 }
     r.menu = .None
     press_mixer(mut r, s.fx.x + 4.0, s.fx.y + 4.0, false)
     assert r.fx_editor == .Some(0) && r.menu is .None
+    // The second cell is a slot of its own: its menu, its window, its bypass.
+    r.fx_editor = .None
+    assert r.fx_text_slot(0, 1) == "FX2: none"
+    press_mixer(mut r, s.fx2.x + 4.0, s.fx2.y + 4.0, false)
+    assert r.menu is .Some(m) && m.what == .Fx { track: 0, slot: 1 }
+    r.menu = .None
+    let _ = r.menu_pick(.Fx { track: 0, slot: 1 }, 2)
+    assert r.fx_swaps.len() == 1 && r.fx_swaps[0].slot == 1 && r.fx_swaps[0].path == "/fx/Reverb.vst3"
+    provide { std.sys.Stdio.Null } {
+        let k = daw.host.Desk.new()
+        k.hear(mut r, .LoadedFx { track: 0, slot: 1, ticket: 0, path: "/fx/Reverb.vst3", plugin: .None, heard: "WQ==", latency: 0 })
+    }
+    assert r.tracks[0].fx2_path == "/fx/Reverb.vst3" && r.fx_text_slot(0, 1) == "FX2: Reverb"
+    press_mixer(mut r, s.fx2.x + 4.0, s.fx2.y + 4.0, false)
+    assert r.fx2_editor == .Some(0) && r.fx_editor is .None
+    r.fx2_editor = .None
+    press_mixer(mut r, s.fx2.x + 4.0, s.fx2.y + 4.0, true)
+    assert r.menu is .Some(m) && m.what == .Fx { track: 0, slot: 1 }
+    r.menu = .None
+    r.set_fx_on_at(0, 1, false)
+    assert !r.tracks[0].fx2_on && r.tracks[0].fx_on && r.fx_text_slot(0, 1) == "FX2 off: Reverb"
+    assert r.fx_text(0) == "FX: Comp"
     // And a short strip has no room for it.
     let panel = Strip.at(x, STRIP_W, 180.0)
-    assert panel.fx.w == 0.0
+    assert panel.fx.w == 0.0 && panel.fx2.w == 0.0
+}
+
+test "the second slot on an empty track goes into the first" {
+    let r = fx_song()
+    r.set_fx_at(0, 1, "/fx/Reverb.vst3")
+    assert r.fx_coming.len() == 1 && r.fx_coming[0].slot == 0 && r.fx_swaps[0].slot == 0
 }
 
 test "effects are written in version 9, with a relative path and only when used" {
@@ -121,8 +150,40 @@ test "effects are written in version 9, with a relative path and only when used"
     // Damage to the effect's state is refused like the plugin's.
     let bad = try { daw.vein.read("vein 9\nfx /a.vst3\nfx_state %%%\n")?; "" } catch { daw.vein.Bad { why, .. } => why }
     assert bad.contains("damaged")
-    let newer = try { daw.vein.read("vein 10\n")?; "" } catch { daw.vein.Bad { why, .. } => why }
+    let newer = try { daw.vein.read("vein 11\n")?; "" } catch { daw.vein.Bad { why, .. } => why }
     assert newer.contains("newer")
+    // A version 9 file from 0.3.0 still opens with its one effect.
+    let old = daw.vein.read("vein 9\ntrack Lead\nfx /a/Comp.vst3\nfx_state QUJD\nfx_off\n")?
+    assert old.tracks[0].fx_path == "/a/Comp.vst3" && old.tracks[0].fx_state == "QUJD" && !old.tracks[0].fx_on && old.tracks[0].fx2_path == ""
+}
+
+test "a chain of two effects is written in version 10 and reads back" {
+    let r = fx_song()
+    r.tracks[0].fx_path = "/music/song/Comp.vst3"
+    r.tracks[0].fx_state = "QUJD"
+    r.tracks[0].fx2_path = "/music/song/Reverb.vst3"
+    r.tracks[0].fx2_state = "WQ=="
+    r.tracks[0].fx2_on = false
+    let text = daw.vein.write_in(r, "/music/song")
+    assert text.starts_with("vein 10\n")
+    assert text.contains("\nfx Comp.vst3\nfx_state QUJD\nfx Reverb.vst3\nfx_state WQ==\nfx_off\n")
+    let back = daw.vein.read_in(text, "/music/song")?
+    assert back.tracks[0].fx_path == "/music/song/Comp.vst3" && back.tracks[0].fx_state == "QUJD" && back.tracks[0].fx_on
+    assert back.tracks[0].fx2_path == "/music/song/Reverb.vst3" && back.tracks[0].fx2_state == "WQ==" && !back.tracks[0].fx2_on
+    assert daw.vein.write_in(back, "/music/song") == text
+    // One effect on another track still writes only its own group, and the bypass of the first
+    // belongs to the first.
+    let one = daw.vein.read("vein 10\ntrack A\nfx /a.vst3\nfx_state QUJD\nfx_off\nfx /b.vst3\n")?
+    assert one.tracks[0].fx_path == "/a.vst3" && !one.tracks[0].fx_on && one.tracks[0].fx2_path == "/b.vst3" && one.tracks[0].fx2_on
+    // Damage and limits.
+    let third = try { daw.vein.read("vein 10\nfx /a.vst3\nfx /b.vst3\nfx /c.vst3\n")?; "" } catch { daw.vein.Bad { why, .. } => why }
+    assert third.contains("two effects")
+    let early = try { daw.vein.read("vein 10\nfx_state QUJD\n")?; "" } catch { daw.vein.Bad { why, .. } => why }
+    assert early.contains("needs an fx")
+    let early_off = try { daw.vein.read("vein 10\nfx_off\n")?; "" } catch { daw.vein.Bad { why, .. } => why }
+    assert early_off.contains("needs an fx")
+    let damaged = try { daw.vein.read("vein 10\nfx /a.vst3\nfx /b.vst3\nfx_state %%%\n")?; "" } catch { daw.vein.Bad { why, .. } => why }
+    assert damaged.contains("damaged")
 }
 
 test "a program sets an effect and its bypass, and undo takes both back" {
@@ -132,12 +193,12 @@ test "a program sets an effect and its bypass, and undo takes both back" {
     assert ok && r.fx_coming.len() == 1 && r.fx_swaps.len() == 1 && r.fx_swaps[0].path == "/fx/Comp.vst3"
     provide { std.sys.Stdio.Null } {
         let k = daw.host.Desk.new()
-        k.hear(mut r, .LoadedFx { track: 0, ticket: 0, path: "/fx/Comp.vst3", plugin: .None, heard: "QUJD" })
+        k.hear(mut r, .LoadedFx { track: 0, slot: 0, ticket: 0, path: "/fx/Comp.vst3", plugin: .None, heard: "QUJD", latency: 0 })
     }
     let (ok, json) = daw.tools.run(mut r, "get_song", "{}")
     assert ok && json.contains("\"fx\":\"Comp\"") && json.contains("\"fx_on\":true")
     let (ok, _) = daw.tools.run(mut r, "set_track", r#"{"track":1,"fx_on":false}"#)
-    assert ok && !r.tracks[0].fx_on && r.outbox.contains(.FxOn { track: 0, on: false })
+    assert ok && !r.tracks[0].fx_on && r.outbox.contains(.FxOn { track: 0, slot: 0, on: false })
     // Undo puts the bypass back, then the effect itself.
     let (ok, _) = daw.tools.run(mut r, "undo", "{}")
     assert ok && r.tracks[0].fx_on
@@ -145,7 +206,7 @@ test "a program sets an effect and its bypass, and undo takes both back" {
     assert ok && r.fx_coming.len() == 1 && r.fx_coming[0].path == ""
     provide { std.sys.Stdio.Null } {
         let k = daw.host.Desk.new()
-        k.hear(mut r, .LoadedFx { track: 0, ticket: 0, path: "", plugin: .None, heard: "" })
+        k.hear(mut r, .LoadedFx { track: 0, slot: 0, ticket: 0, path: "", plugin: .None, heard: "", latency: 0 })
     }
     assert r.tracks[0].fx_path == "" && r.tracks[0].fx_state == ""
     let (ok, json) = daw.tools.run(mut r, "get_song", "{}")
@@ -157,14 +218,109 @@ test "a program sets an effect and its bypass, and undo takes both back" {
     assert !ok && why.contains("no effect")
 }
 
+test "a program sets a chain of two effects, and undo puts both back" {
+    let r = fx_song()
+    r.settle()
+    let (ok, _) = daw.tools.run(mut r, "set_track", r#"{"track":1,"fx":"Comp","fx2":"Reverb"}"#)
+    assert ok && r.fx_swaps.len() == 2 && r.fx_coming.len() == 2
+    provide { std.sys.Stdio.Null } {
+        let k = daw.host.Desk.new()
+        k.hear(mut r, .LoadedFx { track: 0, slot: 0, ticket: 0, path: "/fx/Comp.vst3", plugin: .None, heard: "QUJD", latency: 0 })
+        k.hear(mut r, .LoadedFx { track: 0, slot: 1, ticket: 0, path: "/fx/Reverb.vst3", plugin: .None, heard: "WQ==", latency: 0 })
+    }
+    assert r.tracks[0].fx_path == "/fx/Comp.vst3" && r.tracks[0].fx2_path == "/fx/Reverb.vst3"
+    let (ok, json) = daw.tools.run(mut r, "get_song", "{}")
+    assert ok && json.contains("\"fx\":\"Comp\"") && json.contains("\"fx2\":\"Reverb\"") && json.contains("\"fx2_on\":true")
+    let (ok, _) = daw.tools.run(mut r, "set_track", r#"{"track":1,"fx2_on":false}"#)
+    assert ok && !r.tracks[0].fx2_on && r.tracks[0].fx_on
+    let (ok, _) = daw.tools.run(mut r, "undo", "{}")
+    assert ok && r.tracks[0].fx2_on
+    // Undo of the whole change asks the host to unload both slots.
+    let (ok, _) = daw.tools.run(mut r, "undo", "{}")
+    assert ok && r.fx_coming.any({ c => c.slot == 0 && c.path == "" }) && r.fx_coming.any({ c => c.slot == 1 && c.path == "" })
+    provide { std.sys.Stdio.Null } {
+        let k = daw.host.Desk.new()
+        k.hear(mut r, .LoadedFx { track: 0, slot: 0, ticket: 0, path: "", plugin: .None, heard: "", latency: 0 })
+        k.hear(mut r, .LoadedFx { track: 0, slot: 1, ticket: 0, path: "", plugin: .None, heard: "", latency: 0 })
+    }
+    assert r.tracks[0].fx_path == "" && r.tracks[0].fx2_path == ""
+    let (ok, json) = daw.tools.run(mut r, "get_song", "{}")
+    assert ok && json.contains("\"fx\":null") && json.contains("\"fx2\":null")
+}
+
 test "the commands for effects survive the queue and reach the song" {
     let l = daw.song.Link.new()
-    assert l.push(.FxHost { track: 3 })
-    assert l.push(.FxOn { track: 2, on: false })
-    assert l.pop() == .Some(.FxHost { track: 3 })
-    assert l.pop() == .Some(.FxOn { track: 2, on: false })
+    assert l.push(.FxHost { track: 3, slot: 0 })
+    assert l.push(.FxOn { track: 2, slot: 1, on: false })
+    assert l.push(.FxLatency { track: 1, slot: 1, frames: 300 })
+    assert l.pop() == .Some(.FxHost { track: 3, slot: 0 })
+    assert l.pop() == .Some(.FxOn { track: 2, slot: 1, on: false })
+    assert l.pop() == .Some(.FxLatency { track: 1, slot: 1, frames: 300 })
     let s = daw.song.Song.new(12000, 1920)
-    s.apply(.FxOn { track: 1, on: false })
-    assert !s.parts[1].fx_on && s.parts[0].fx_on
-    assert s.parts[1].fx is .None
+    s.apply(.FxOn { track: 1, slot: 0, on: false })
+    s.apply(.FxOn { track: 1, slot: 1, on: false })
+    s.apply(.FxLatency { track: 1, slot: 0, frames: 80 })
+    s.apply(.FxLatency { track: 1, slot: 1, frames: 20 })
+    assert !s.parts[1].fx_on && s.parts[0].fx_on && !s.parts[1].fx2_on && s.parts[0].fx2_on
+    assert s.parts[1].fx is .None && s.parts[1].fx2 is .None
+    assert s.parts[1].latency() == 0 && s.parts[0].latency() == 0
+    s.apply(.FxOn { track: 1, slot: 0, on: true })
+    assert s.parts[1].latency() == 80
+    s.apply(.FxOn { track: 1, slot: 1, on: true })
+    assert s.parts[1].latency() == 100
+}
+
+test "the engine lines up tracks with different latencies" {
+    provide { std.Unsafe } { provide { daw.vst3.Sys } {
+        let s = daw.song.Song.new(12000, 200000)
+        for k in 0..2u64 {
+            s.apply(.Set { track: k.to_u8(), slot: 0, note: daw.song.Note { start: 0, len: 3840, pitch: 60, vel: 127 } })
+        }
+        s.parts[0].fx_lat = 50
+        s.parts[1].fx2_lat = 100
+        s.apply(.Play)
+        s.plan_delay()
+        assert s.pdc == 100 && s.parts[0].delay_frames == 50 && s.parts[1].delay_frames == 0
+        let w = s.here()
+        for k in 0..2u64 { s.parts[k].perform(w, s.clock(), 512) }
+        // Both tracks play the same note: the one held back is 50 frames later in its buffer.
+        let a0: u64 = 512
+        let a1: u64 = 512
+        for i in 0..512u64 {
+            if a0 == 512 && s.parts[0].one[i * 2].abs() > 1e-6 { a0 = i }
+            if a1 == 512 && s.parts[1].one[i * 2].abs() > 1e-6 { a1 = i }
+        }
+        assert a1 < 512 && a0 == a1 + 50
+    } }
+}
+
+test "an effect that is bypassed does not count its latency" {
+    provide { std.Unsafe } { provide { daw.vst3.Sys } {
+        let s = daw.song.Song.new(12000, 200000)
+        s.parts[0].fx_lat = 64
+        s.parts[0].fx_on = false
+        s.plan_delay()
+        assert s.pdc == 0
+        s.parts[0].fx_on = true
+        s.plan_delay()
+        assert s.pdc == 64
+    } }
+}
+
+test "the delay line holds a track back by exactly that many frames, and delays nothing at 0" {
+    provide { std.Unsafe } {
+        let p = daw.song.Part.new(daw.song.MAX_NOTES)
+        for i in 0..64u64 { p.one[i * 2] = (i + 1).to_f32() }
+        p.delay_frames = 0
+        p.delay(64)
+        assert p.one[0] == 1.0 && p.one[126] == 64.0
+        // The same part now waits 5 frames.
+        p.delay_frames = 5
+        p.delay(64)
+        assert p.one[0] == 0.0 && p.one[8] == 0.0 && p.one[10] == 1.0 && p.one[126] == 59.0
+        // A second cycle carries on from where the ring was.
+        for i in 0..64u64 { p.one[i * 2] = (i + 65).to_f32() }
+        p.delay(64)
+        assert p.one[0] == 60.0 && p.one[10] == 65.0
+    }
 }

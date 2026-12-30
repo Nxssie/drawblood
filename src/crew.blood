@@ -102,8 +102,10 @@ pub fn daw.song.Part.perform(mut p: daw.song.Part, at: daw.song.Walk, clock: daw
         p.synth.handed()
     }
     if p.fx is .Some(f) && p.fx_on { f.process(mut p.one, frames) }
+    if p.fx2 is .Some(f) && p.fx2_on { f.process(mut p.one, frames) }
     p.grit.render(mut p.one, frames)
     p.comp.render(mut p.one, frames)
+    p.delay(frames)
     let spent = std.perf.now_ns() - start
     // Up at once and down slowly, so that the next chord finds the workers ready.
     p.cost = if spent > p.cost { spent } else { p.cost - (p.cost - spent) / 256 }
@@ -268,6 +270,7 @@ pub fn Crew.close(move c: Crew) needs { Sys } {
 /// `Lead.play` for a thread without a crew.
 @budget(max_heap_allocs: 0)
 pub fn alone(mut song: daw.song.Song, mut mix: [f32], frames: u64) needs { std.Unsafe, daw.vst3.Sys } {
+    song.plan_delay()
     let (at, clock) = (song.here(), song.clock())
     for k in 0..daw.song.MAX_TRACKS { song.parts[k].perform(at, clock, frames) }
     song.advance(at, mut mix, frames)
@@ -278,6 +281,7 @@ pub fn alone(mut song: daw.song.Song, mut mix: [f32], frames: u64) needs { std.U
 @budget(max_heap_allocs: 0)
 pub fn Lead.play(mut l: Lead, mut song: daw.song.Song, mut mix: [f32], frames: u64) needs { Sys, std.Unsafe, daw.vst3.Sys } {
     if l.blocks != 0 { flush_denormals(l.blocks + MOST * BLOCK + ENV) }
+    song.plan_delay()
     let (at, clock) = (song.here(), song.clock())
     // The longest first: they are the ones that must not start last.
     let order: [u64; 16] = [0u64; 16]
@@ -286,6 +290,7 @@ pub fn Lead.play(mut l: Lead, mut song: daw.song.Song, mut mix: [f32], frames: u
     for k in 0..daw.song.MAX_TRACKS {
         if song.parts[k].quiet(at, frames) {
             song.parts[k].rest(frames)
+            song.parts[k].delay(frames)
             continue
         }
         let i = n

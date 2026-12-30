@@ -20,8 +20,8 @@ pub enum Menus {
     Key
     /// Which control the automation band draws: `src/auto.blood`.
     Auto
-    /// The effect of a track.
-    Fx { track: u64 }
+    /// One effect slot of a track.
+    Fx { track: u64, slot: u8 }
 }
 
 /// An open list and the point of the window it grows from: down, or up if there is no room.
@@ -88,11 +88,11 @@ pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
             for i in r.lanes() { out.push(("Give way to ${r.tracks[i].name}", r.key == .Some(i))) }
         }
         .Swing => for s in SWINGS { out.push((swing_text(s), s == r.swing)) }
-        .Fx { track } => {
-            let now = r.tracks[track].fx_path.clone()
+        .Fx { track, slot } => {
+            let now = r.tracks[track].fx_path_at(slot)
             out.push(("None", now.is_empty()))
             for path in r.fx_choices() { out.push((label(path), path == now)) }
-            out.push(("Bypass   ${if r.tracks[track].fx_on { "off" } else { "on" }}", !r.tracks[track].fx_on))
+            out.push(("Bypass   ${if r.tracks[track].fx_on_at(slot) { "off" } else { "on" }}", !r.tracks[track].fx_on_at(slot)))
         }
     }
     out
@@ -168,11 +168,15 @@ fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
             r.set_swing(SWINGS[i])
             r.finish()
         }
-        .Fx { track } => {
+        .Fx { track, slot } => {
             let all = r.fx_choices()
-            if i == 0 { r.set_fx(track, "") }
-            else if i <= all.len() { r.set_fx(track, all[i - 1].clone()) }
-            else if i == all.len() + 1 { r.set_fx_on(track, !r.tracks[track].fx_on) }
+            let path = if i == 0 { "" } else if i <= all.len() { all[i - 1].clone() } else { "" }
+            if i == 0 || i <= all.len() {
+                if slot == 0 { r.set_fx(track, path) } else { r.set_fx_at(track, slot, path) }
+            } else if i == all.len() + 1 {
+                let on = !r.tracks[track].fx_on_at(slot)
+                if slot == 0 { r.set_fx_on(track, on) } else { r.set_fx_on_at(track, slot, on) }
+            }
         }
     }
     .None
