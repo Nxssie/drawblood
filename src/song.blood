@@ -11,7 +11,9 @@ pub const MIN_TEMPO: u64 = 2000
 pub const MAX_TEMPO: u64 = 99900
 pub const MAX_TRACKS: u64 = 16
 /// Automation curves, one for each control there can be: `src/curve.blood` numbers them.
-pub const CURVE_SLOTS: u64 = 103 + MAX_TRACKS * 24
+/// 103..486 are the instrument controls of each track (24 each); from 487, its compressor.
+pub const COMP_TARGET: u64 = 103 + MAX_TRACKS * 24
+pub const CURVE_SLOTS: u64 = COMP_TARGET + MAX_TRACKS
 
 /// An automation curve as the realtime thread keeps it: room for all its points from the start, so
 /// that adding one never allocates.
@@ -133,8 +135,9 @@ pub enum Cmd {
     Pan { track: u8, pan: u32 }
     Reverb { track: u8, send: u32 }
     Delay { track: u8, send: u32 }
-    /// Its distortion, and how much it gives way, in thousandths.
+    /// Its distortion, its compressor and how much it gives way, in thousandths.
     Drive { track: u8, value: u32 }
+    Comp { track: u8, value: u32 }
     Duck { track: u8, value: u32 }
     /// The track the others give way to: at its kick, if `kick`, or at any note. 255 is none.
     KeyTrack { track: u8, kick: bool }
@@ -230,6 +233,9 @@ pub struct Part {
     /// Its distortion, and what the knob is at under a curve.
     grit: daw.grit.Grit = daw.grit.Grit {}
     drive: u32 = 0
+    /// Its compressor and what its knob is at under a curve.
+    comp: daw.comp.Comp = daw.comp.Comp {}
+    comp_at: u32 = 0
     /// The frames of this cycle where notes started: a bit for each stretch of `daw.duck.STEP` frames,
     /// for all of them and for kicks.
     beats: [u64; 2] = [0u64; 2]
@@ -534,6 +540,11 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             s.parts[k].drive = std.num.min(value, 1000)
             s.parts[k].grit.set(value)
         }
+        .Comp { track, value } => {
+            let k = track.to_u64() % MAX_TRACKS
+            s.parts[k].comp_at = std.num.min(value, 1000)
+            s.parts[k].comp.set(value)
+        }
         .Duck { track, value } => s.parts[track.to_u64() % MAX_TRACKS].strip.duck = std.num.min(value, 1000).to_f32() / 1000.0
         .KeyTrack { track, kick } => {
             s.key = track.to_u64()
@@ -583,7 +594,7 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             if s.curves[t].target != target.to_u32() || s.curves[t].count != i { return }
             s.curves[t].points[i] = daw.curve.Point { tick, value }
             s.curves[t].count += 1
-            if target >= 103 { s.params_used = true }
+            if target >= 103 && target < COMP_TARGET { s.params_used = true }
         }
         .ClearCurve { target } => {
             if target.to_u64() >= CURVE_SLOTS { return }
@@ -600,13 +611,16 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             else if target <= 102 {
                 let k = (target - 97).to_u64()
                 s.bus.set(k, s.effects_at[k])
-            } else {
+            } else if target < COMP_TARGET {
                 let p = (target - 103).to_u64()
                 let (k, index) = (p / 24, p % 24)
                 if k < MAX_TRACKS && index < daw.inst.PARAMS {
                     s.parts[k].synth.own.set(index, s.params_at[k * daw.inst.PARAMS + index])
                 }
-                s.params_used = for u in 103..CURVE_SLOTS { if s.curves[u].count > 0 { break true } } else { false }
+                s.params_used = for u in 103..COMP_TARGET { if s.curves[u].count > 0 { break true } } else { false }
+            } else {
+                let k = target.to_u64() - COMP_TARGET
+                if k < MAX_TRACKS { s.parts[k].comp.set(s.parts[k].comp_at) }
             }
         }
         .Click { on } => s.click.on = on
@@ -890,7 +904,7 @@ pub fn Song.mix(mut s: Song, mut mix: [f32], frames: u64) -> f32 {
     }
     // The controls of each track's instrument, only if a curve draws any of them.
     if s.params_used {
-        for t in 103..CURVE_SLOTS {
+        for t in 103..COMP_TARGET {
             if s.curves[t].count == 0 { continue }
             let p = t - 103
             let (k, index) = (p / 24, p % 24)
@@ -899,6 +913,13 @@ pub fn Song.mix(mut s: Song, mut mix: [f32], frames: u64) -> f32 {
             let set = if value is .Some(v) { (v * 1000.0 + 0.5).to_u32() } else { s.params_at[k * daw.inst.PARAMS + index] }
             s.parts[k].synth.own.set(index, set)
         }
+    }
+    // Each track's compressor, only if a curve draws any of them.
+    for k in 0..MAX_TRACKS {
+        let t = COMP_TARGET + k
+        if s.curves[t].count == 0 { continue }
+        let value = s.curves[t].at(at)
+        s.parts[k].comp.set(if value is .Some(v) { (v * 1000.0 + 0.5).to_u32() } else { s.parts[k].comp_at })
     }
     s.bus.finish(mut mix, frames, s.tempo)
 }
@@ -1017,6 +1038,7 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .Effect { index, value } => (17, index.to_u64() << 32 | value.to_u64(), 0)
         .Load => (18, 0, 0)
         .Drive { track, value } => (20, track.to_u64() << 32 | value.to_u64(), 0)
+        .Comp { track, value } => (26 | track.to_u64() << 8, 0, value.to_u64())
         .Duck { track, value } => (21, track.to_u64() << 32 | value.to_u64(), 0)
         .KeyTrack { track, kick } => (22, track.to_u64() << 1 | if kick { 1 } else { 0 }, 0)
         .Curve { target, slot, tick, value } => (23 | target.to_u64() << 8 | slot.to_u64() << 24 | tick.to_u64() << 32, 0, value.to_u64())
@@ -1065,6 +1087,7 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         17 => .Effect { index: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
         18 => .Load
         20 => .Drive { track: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
+        26 => .Comp { track: (a >> 8 & 0xff).to_u8(), value: d.to_u32() }
         21 => .Duck { track: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
         22 => .KeyTrack { track: (b >> 1).to_u8(), kick: b & 1 == 1 }
         23 => .Curve { target: ((a >> 8) & 0xffff).to_u16(), slot: ((a >> 24) & 0xff).to_u8(), tick: (a >> 32).to_u32(), value: (d & 0xffff).to_u16() }

@@ -81,12 +81,50 @@ test "commands come out as they went in, and a full queue says so" {
         assert l.pop() == .Some(c) && l.pop() == .Some(.Play) && l.pop() == .Some(.Seek { tick: 9 })
         assert l.pop() == .Some(.Preview { track: 3, pitch: 90, vel: 12 })
     }
-    for c in [Cmd.Tempo { tempo: 99900 }, .Loop { from: 3840, ticks: 9_984_000 }, .Level { track: 15, level: 1250 }, .Host { track: 7 }, .Pan { track: 2, pan: 2000 }, .Reverb { track: 3, send: 10 }, .Delay { track: 4, send: 999 }, .Master { level: 700 }, .Param { track: 15, index: 23, value: 1000 }, .Click { on: true }, .Arm { track: 9 }, .Key { pitch: 127, vel: 1, on: false }, .Effect { index: 5, value: 1000 }] {
+    for c in [Cmd.Tempo { tempo: 99900 }, .Loop { from: 3840, ticks: 9_984_000 }, .Level { track: 15, level: 1250 }, .Host { track: 7 }, .Pan { track: 2, pan: 2000 }, .Reverb { track: 3, send: 10 }, .Delay { track: 4, send: 999 }, .Drive { track: 8, value: 500 }, .Comp { track: 9, value: 750 }, .Duck { track: 10, value: 250 }, .Master { level: 700 }, .Param { track: 15, index: 23, value: 1000 }, .Click { on: true }, .Arm { track: 9 }, .Key { pitch: 127, vel: 1, on: false }, .Effect { index: 5, value: 1000 }] {
         assert l.push(c) && l.pop() == .Some(c)
     }
     assert l.pop() is .None && l.idle()
     for _ in 0..QUEUE { assert l.push(.Stop) }
     assert !l.push(.Stop)
+}
+
+test "the compressor works on its track, and at 0 leaves the sound as it was" {
+    provide { std.Unsafe } {
+    let notes: Vec<Note> = []
+    for pitch in [45u8, 52, 57, 60, 64, 67, 72, 76] { notes.push(Note { start: 0, len: 2000, pitch, vel: 127 }) }
+    let total: u64 = 94 * 128
+    let plain = play(notes, 30720, total, 128)
+    let s = with(notes, 30720)
+    s.apply(.Comp { track: 0, value: 0 })
+    let zero: Vec<f32> = Vec.filled(total * 2, 0.0)
+    s.apply(.Play)
+    provide { daw.vst3.Sys } {
+        for at in 0..94u64 {
+            let w = s.here()
+            for k in 0..MAX_TRACKS { s.parts[k].perform(w, s.clock(), 128) }
+            s.advance(w, mut zero[at * 256..(at + 1) * 256], 128)
+            let _ = s.mix(mut zero[at * 256..(at + 1) * 256], 128)
+        }
+    }
+    assert zero == plain
+    let t = with(notes, 30720)
+    t.apply(.Comp { track: 0, value: 1000 })
+    let full: Vec<f32> = Vec.filled(total * 2, 0.0)
+    t.apply(.Play)
+    provide { daw.vst3.Sys } {
+        for at in 0..94u64 {
+            let w = t.here()
+            for k in 0..MAX_TRACKS { t.parts[k].perform(w, t.clock(), 128) }
+            t.advance(w, mut full[at * 256..(at + 1) * 256], 128)
+            let _ = t.mix(mut full[at * 256..(at + 1) * 256], 128)
+        }
+    }
+    assert (t.parts[0].comp.to - 1.0).abs() < 0.001 && t.parts[0].comp.amount > 0.5 && t.parts[0].comp.env > 0.1
+    let changed: f32 = 0.0
+    for i in total..full.len() { changed = std.num.max(changed, (full[i] - plain[i]).abs()) }
+    assert changed > 0.01
+    }
 }
 
 test "the playhead shows what is heard, not what is computed" {

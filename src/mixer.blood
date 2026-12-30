@@ -13,13 +13,13 @@ const EFFECTS: [str; 6] = ["Size", "Damp", "Level", "Time", "Repeat", "Level"]
 
 /// Where everything is in a strip. What does not fit has no height.
 @derive(Copy)
-struct Strip { card: ui.Rect, title: ui.Rect, sound: ui.Rect, reverb: ui.Rect, delay: ui.Rect, drive: ui.Rect, duck: ui.Rect, pan: ui.Rect, size: f32, fader: ui.Rect, says: ui.Rect, mute: ui.Rect, solo: ui.Rect }
+struct Strip { card: ui.Rect, title: ui.Rect, sound: ui.Rect, reverb: ui.Rect, delay: ui.Rect, drive: ui.Rect, comp: ui.Rect, duck: ui.Rect, pan: ui.Rect, size: f32, fader: ui.Rect, says: ui.Rect, mute: ui.Rect, solo: ui.Rect }
 
 /// A strip from `x`, in a mixer `h` tall. Its last point is the line before the next one.
 fn Strip.at(x: f32, w: f32, h: f32) -> Strip {
     let card = ui.Rect.new(x, 0.0, w - 1.0, h - SLIDER_H)
     let none = ui.Rect.new(x, 0.0, 0.0, 0.0)
-    let s = Strip { card, title: ui.Rect.new(x, 0.0, w - 1.0, TITLE_H), sound: none, reverb: none, delay: none, drive: none, duck: none, pan: none, size: 26.0, fader: none, says: none, mute: none, solo: none }
+    let s = Strip { card, title: ui.Rect.new(x, 0.0, w - 1.0, TITLE_H), sound: none, reverb: none, delay: none, drive: none, comp: none, duck: none, pan: none, size: 26.0, fader: none, says: none, mute: none, solo: none }
     let y = TITLE_H + 2.0
     if card.h >= 200.0 {
         s.sound = ui.Rect.new(card.x, TITLE_H, card.w, 17.0)
@@ -27,10 +27,12 @@ fn Strip.at(x: f32, w: f32, h: f32) -> Strip {
     }
     if card.h >= 380.0 {
         let half = card.w * 0.5
+        let third = card.w / 3.0
         s.reverb = ui.Rect.new(card.x, y, half, 40.0)
         s.delay = ui.Rect.new(card.x + half, y, half, 40.0)
-        s.drive = ui.Rect.new(card.x, y + 42.0, half, 40.0)
-        s.duck = ui.Rect.new(card.x + half, y + 42.0, half, 40.0)
+        s.drive = ui.Rect.new(card.x, y + 42.0, third, 40.0)
+        s.duck = ui.Rect.new(card.x + third, y + 42.0, third, 40.0)
+        s.comp = ui.Rect.new(card.x + third * 2.0, y + 42.0, third, 40.0)
         s.pan = ui.Rect.new(card.x + half * 0.5, y + 84.0, half, 40.0)
         y += 130.0
     } else if card.h >= 170.0 {
@@ -41,8 +43,9 @@ fn Strip.at(x: f32, w: f32, h: f32) -> Strip {
         s.pan = ui.Rect.new(card.x + third * 2.0, y, third, 36.0)
         y += 40.0
         if card.h >= 250.0 {
-            s.drive = ui.Rect.new(card.x + third * 0.5, y - 2.0, third, 36.0)
-            s.duck = ui.Rect.new(card.x + third * 1.5, y - 2.0, third, 36.0)
+            s.drive = ui.Rect.new(card.x, y - 2.0, third, 36.0)
+            s.duck = ui.Rect.new(card.x + third, y - 2.0, third, 36.0)
+            s.comp = ui.Rect.new(card.x + third * 2.0, y - 2.0, third, 36.0)
             y += 38.0
         }
     }
@@ -115,6 +118,7 @@ pub fn Roll.mixer_at(r: Roll, x: f32, y: f32) -> Mix {
         if s.reverb.contains(x, y) { return .Turn { aim: .Reverb { track: i } } }
         if s.delay.contains(x, y) { return .Turn { aim: .Delay { track: i } } }
         if s.drive.contains(x, y) { return .Turn { aim: .Drive { track: i } } }
+        if s.comp.contains(x, y) { return .Turn { aim: .Comp { track: i } } }
         if s.duck.contains(x, y) { return .Turn { aim: .Duck { track: i } } }
         if s.pan.contains(x, y) { return .Turn { aim: .Pan { track: i } } }
         if s.fader.contains(x, y) || s.says.contains(x, y) { return .Turn { aim: .Level { track: i } } }
@@ -126,7 +130,7 @@ pub fn Roll.mixer_at(r: Roll, x: f32, y: f32) -> Mix {
     if x >= end - MORE_W && x < end { .More } else { .Nothing }
 }
 
-fn Aim.track(a: Aim) -> Option<u64> { match a { .Level { track } | .Pan { track } | .Reverb { track } | .Delay { track } | .Drive { track } | .Duck { track } => .Some(track), _ => .None } }
+fn Aim.track(a: Aim) -> Option<u64> { match a { .Level { track } | .Pan { track } | .Reverb { track } | .Delay { track } | .Drive { track } | .Comp { track } | .Duck { track } => .Some(track), _ => .None } }
 
 /// A button went down here. `right` is the right one.
 fn Roll.mixer_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
@@ -225,8 +229,13 @@ fn strip_paint(r: Roll, mut v: ui.View<Msg>, mut out: Vec<Dial>, i: u64, h: f32,
         knob(r, mut v, mut out, del, "Dly", s.delay, s.size, r.shows(del, s.delay, px, py))
         if s.drive.h > 0.0 {
             let (drive, duck): (Aim, Aim) = (.Drive { track: i }, .Duck { track: i })
-            knob(r, mut v, mut out, drive, "Drive", s.drive, s.size, r.shows(drive, s.drive, px, py))
-            knob(r, mut v, mut out, duck, "Duck", s.duck, s.size, r.shows(duck, s.duck, px, py))
+            let small = 22.0
+            knob(r, mut v, mut out, drive, "Drive", s.drive, small, r.shows(drive, s.drive, px, py))
+            knob(r, mut v, mut out, duck, "Duck", s.duck, small, r.shows(duck, s.duck, px, py))
+            if s.comp.h > 0.0 {
+                let comp: Aim = .Comp { track: i }
+                knob(r, mut v, mut out, comp, "Comp", s.comp, small, r.shows(comp, s.comp, px, py))
+            }
         }
         knob(r, mut v, mut out, pan, "Pan", s.pan, s.size, r.shows(pan, s.pan, px, py))
         fill(mut v, c.x, s.fader.y - 3.0, c.w, 1.0, rgb(LINE))

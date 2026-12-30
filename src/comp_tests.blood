@@ -1,0 +1,99 @@
+/// The compressor on its own.
+namespace daw.comp
+
+priv fn wave(turns: f32, level: f32, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..n {
+        let x = std.f32.sin(i.to_f32() * turns * 6.2831855) * level
+        out.push(x)
+        out.push(x)
+    }
+    out
+}
+
+priv fn pressed(xs: Vec<f32>, value: u32, block: u64) -> Vec<f32> {
+    let c = Comp {}
+    c.set(value)
+    c.amount = c.to
+    let out = xs.clone()
+    let at: u64 = 0
+    while at < out.len() {
+        let n = std.num.min(block * 2, out.len() - at)
+        c.render(mut out[at..at + n], n / 2)
+        at += n
+    }
+    out
+}
+
+priv fn loud(xs: Vec<f32>) -> f32 {
+    let sum: f32 = 0.0
+    for x in xs { sum += x * x }
+    std.f32.sqrt(sum / xs.len().to_f32())
+}
+
+priv fn peak(xs: Vec<f32>) -> f32 {
+    let top: f32 = 0.0
+    for x in xs { top = std.num.max(top, x.abs()) }
+    top
+}
+
+/// The second half of the signal, once the detector has settled.
+priv fn steady(xs: Vec<f32>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in xs.len() / 2..xs.len() { out.push(xs[i]) }
+    out
+}
+
+test "at 0 it touches nothing" {
+    let xs = wave(0.004583, 0.8, 1000)
+    assert pressed(xs, 0, 128) == xs
+}
+
+test "a loud steady sine keeps its loudness and loses peak" {
+    let xs = wave(0.004583, 0.5, 9600)
+    for value in [200u32, 500, 800, 1000] {
+        let ys = steady(pressed(xs, value, 128))
+        let db = 20.0 * std.f32.log10(loud(ys) / loud(steady(xs)))
+        assert db.abs() < 1.5
+        assert peak(ys) < peak(steady(xs))
+    }
+    // More amount, lower peak.
+    let a = peak(steady(pressed(xs, 300, 128)))
+    let b = peak(steady(pressed(xs, 1000, 128)))
+    assert b < a && a < peak(steady(xs))
+    // The size of the cycles hardly matters.
+    let ys = steady(pressed(xs, 1000, 128))
+    assert (loud(steady(pressed(xs, 1000, 37))) / loud(ys) - 1.0).abs() < 0.03
+}
+
+test "a quiet signal is left alone" {
+    let xs = wave(0.004583, 0.02, 4800)
+    assert pressed(xs, 1000, 128) == xs
+}
+
+test "turning it on and off does not click" {
+    let xs = wave(0.004583, 0.5, 4800)
+    let c = Comp {}
+    for k in 0..37u64 {
+        if k == 10 { c.set(1000) }
+        if k == 20 { c.set(0) }
+        c.render(mut xs[k * 256..(k + 1) * 256], 128)
+    }
+    // Back at 0, the samples go through untouched again.
+    let dry = wave(0.004583, 0.5, 4800)
+    for i in (37 - 2) * 256..37 * 256 { assert xs[i] == dry[i] }
+    let jump: f32 = 0.0
+    for i in 2..xs.len() { jump = std.num.max(jump, (xs[i] - xs[i - 2]).abs()) }
+    assert jump < 0.05
+}
+
+test "it never allocates" { assert quiet() > 0.0 }
+
+@budget(max_heap_allocs: 0)
+priv fn quiet() -> f32 {
+    let c = Comp {}
+    let xs: [f32; 256] = [0.3f32; 256]
+    c.set(700)
+    c.render(mut xs, 128)
+    xs[9]
+}

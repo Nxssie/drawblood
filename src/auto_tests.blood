@@ -295,24 +295,29 @@ test "erasing the last point restores the knob, and undo only brings back the cu
 test "the list and the names cover every target kind" {
     let r = board()
     let all = r.auto_choices()
-    // The two tracks' six controls, the current track's instrument, master and the effects.
+    // The two tracks' six controls, the current track's compressor and instrument, master and the effects.
     let params = daw.inst.params(.Synth).len()
-    assert all.len() == 6 + params + 7
+    assert all.len() == 7 + params + 7
     assert all.any({ c => c.1 == 103 }) && all.any({ c => c.0 == "Bass · Cutoff" }) && all.any({ c => c.1 == 102 })
+    assert all.any({ c => c.1 == 487 && c.0 == "Bass · Comp" })
     assert r.auto_name(1) == "Bass · Pan" && r.auto_name(96) == "Master" && r.auto_name(97) == "Reverb · Size" && r.auto_name(102) == "Delay · Level"
     assert r.auto_name(103) == "Bass · Shape 1" && r.auto_name(103 + 8) == "Bass · Cutoff"
+    assert r.auto_name(487) == "Bass · Comp" && r.auto_name(488) == "Lead · Comp"
     assert aim_target(Aim.Param { track: 1, index: 8 }) == 103 + 24 + 8
     assert aim_target(Aim.Level { track: 2 }) == 12 && aim_target(Aim.Pan { track: 1 }) == 7
     assert aim_target(Aim.Reverb { track: 0 }) == 2 && aim_target(Aim.Delay { track: 2 }) == 15
-    assert aim_target(Aim.Drive { track: 1 }) == 10 && aim_target(Aim.Duck { track: 3 }) == 23
+    assert aim_target(Aim.Drive { track: 1 }) == 10 && aim_target(Aim.Comp { track: 3 }) == 490 && aim_target(Aim.Duck { track: 3 }) == 23
     assert aim_target(Aim.Master) == 96 && aim_target(Aim.Effect { index: 4 }) == 101
     // Every kind of static value.
-    r.tracks[0].level = 111; r.tracks[0].pan = 1200; r.tracks[0].reverb = 222; r.tracks[0].delay = 333; r.tracks[0].drive = 444; r.tracks[0].duck = 555
+    r.tracks[0].level = 111; r.tracks[0].pan = 1200; r.tracks[0].reverb = 222; r.tracks[0].delay = 333; r.tracks[0].drive = 444; r.tracks[0].comp = 666; r.tracks[0].duck = 555
     assert r.auto_static(0) == 111 && r.auto_static(1) == 600 && r.auto_static(2) == 222 && r.auto_static(3) == 333 && r.auto_static(4) == 444 && r.auto_static(5) == 555
-    assert r.auto_static(6) == 1000 && r.auto_static(7) == 500 && r.auto_static(90) == 0
+    assert r.auto_static(487) == 666 && r.auto_static(488) == 0 && r.auto_static(6) == 1000
+    assert r.strip_of(0).any({ c => c == .Comp { track: 0, value: 666 } }) && r.static_cmds(487) == [.Comp { track: 0, value: 666 }] && r.auto_static(7) == 500 && r.auto_static(90) == 0
     assert r.auto_static(96) == r.master && r.auto_static(99) == r.effects[2] && r.auto_static(100) == r.effects[3] * 1000 / daw.mix.most(3)
     assert r.auto_static(103) == r.param(0, 0) && r.auto_static(103 + 23) == r.param(0, 23) && r.auto_static(103 + 24 * 3) == 0
     // A curve far past the tracks does not bring the view anywhere.
     r.show_auto(103 + 24 * 9)
     assert r.cur == 0
+    r.show_auto(487 + 1)
+    assert r.cur == 1
 }

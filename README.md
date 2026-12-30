@@ -14,7 +14,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - Audio tracks play a WAV file laid on the timeline as a clip, at its own pitch and length.
 - Scales: new and moved notes land on the one you choose, and one click can draw a whole chord.
 - Swing, and a key that makes notes a little less exact.
-- A mixer with volume, pan, reverb, delay, distortion, and tracks that give way to the kick.
+- A mixer with volume, pan, reverb, delay, distortion, compression, and tracks that give way to the kick.
 - Automation for any knob, of a track, the master, the effects or the instrument.
 - Named markers on the ruler, to jump between sections.
 - An AI can write in the open song through MCP, if you set it up. Every change can be undone.
@@ -92,7 +92,7 @@ audio track: the file starts as one clip from the start of the song, as long as 
 current tempo. In the arrangement, click an audio clip to select it, drag it in time (Alt ignores the
 grid; it stops at the next clip), drag its edges to trim it, press Ctrl+E to split it and right click
 or Delete to erase it. It plays at its own pitch, with no time-stretching; where no clip is, the
-track is silent. Its volume, pan, sends, distortion, duck, mute, solo and export work as any other
+track is silent. Its volume, pan, sends, distortion, compression, duck, mute, solo and export work as any other
 track's. Notes cannot be drawn on it, and its instrument is the file: `.vein` files keep its path,
 relative to the song's folder when the file is inside it. If the file is missing the song opens with
 that track silent and says so.
@@ -132,11 +132,13 @@ starts the song and records; R, Space or Escape cancel it. With the song playing
 The key, the scale, the chords and the swing are over the piano roll. What is already written never
 moves by itself: "Move the notes to it", in the list of scales, does that. Turn up "Duck" in the mixer
 and the track gives way each time the kick plays; right click on it to choose another track.
+Turn up "Comp" on a track and its peaks come down, up to 8:1, while a loud signal keeps about its
+loudness; a quiet one is left alone and at 0 the compressor is bypassed.
 
 For automation, right click a knob in the mixer, or press A: a band appears under the tracks in the
 song view. Click in it to add a point, drag a point to move it and right click one to take it away.
-Click the name in its head to draw another curve: the controls of the track being shown, the master
-and the effects. Before the first point a knob stays where you left it; after the last it keeps the
+Click the name in its head to draw another curve: the controls and compressor of the track being shown,
+the master and the effects. Before the first point a knob stays where you left it; after the last it keeps the
 last one. It is saved in the `.vein` file and an AI can draw it with MCP. With the band showing its
 REC on and the song playing, turning that knob writes the curve at the playhead.
 

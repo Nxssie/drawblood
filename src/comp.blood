@@ -1,0 +1,75 @@
+/// A compressor for a track: a feed-forward peak one, the two channels tied together, from a
+/// little levelling to a limiter. It is placed at the end of the track, next to its distortion:
+/// what comes out is turned down while the signal goes over -20 dBFS, 8:1 at the top, and brought
+/// back up so that a loud, steady signal keeps about the loudness it had. What is under the
+/// threshold stays as it is, and at 0 the sound is not touched at all.
+namespace daw.comp
+
+/// Where the gain starts to come down, -20 dBFS.
+const THRESHOLD: f32 = 0.1
+/// How far the soft knee takes to reach full compression: five times the threshold, 14 dB.
+const KNEE: f32 = 2.3219281
+/// log2 of how much the makeup lifts at full compression. Tuned with tests so that a 0.5 sine
+/// keeps its loudness within a dB and a half while its peak goes down.
+const MADE: f32 = 1.99
+/// One frame of attack, about 5 ms, and one of release, about 150 ms, at 48 kHz.
+const ATTACK: f32 = 0.99584
+const RELEASE: f32 = 0.999861
+
+@derive(Copy)
+pub struct Comp {
+    /// The amount the knob wants, from 0 to 1, and the one it is at now that it slides there.
+    to: f32 = 0.0
+    amount: f32 = 0.0
+    /// What the detector holds, in linear amplitude, and the gain the last frame was turned by.
+    env: f32 = 0.0
+    gain: f32 = 1.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Comp.set(mut c: Comp, value: u32) { c.to = std.num.min(value, 1000).to_f32() / 1000.0 }
+
+/// The gain the signal has when it sits at `env`, with the knob at `amount`: with a soft knee
+/// from the threshold up to five times it, so that nothing jumps. At `amount` 0 it is exactly 1.
+@budget(max_heap_allocs: 0)
+fn gain_at(env: f32, amount: f32) -> f32 {
+    if amount <= 0.0 || env <= THRESHOLD { return 1.0 }
+    // Ratio 1:1 at 0 and 8:1 at 1; the share that is taken off is 1 - 1/ratio.
+    let slope = 7.0 * amount / (1.0 + 7.0 * amount)
+    let over = std.f32.log2(env / THRESHOLD)
+    let knee = std.num.min(over / KNEE, 1.0)
+    audio.fast_exp2(slope * knee * (MADE - over))
+}
+
+/// `one` has `frames` interleaved stereo frames.
+@budget(max_heap_allocs: 0)
+pub fn Comp.render(mut c: Comp, mut one: [f32], frames: u64) {
+    if frames == 0 { return }
+    // A jump of the knob takes a few cycles: 50 ms from end to end.
+    let most = 0.05 * frames.to_f32() / 128.0
+    let next = std.num.clamp(c.to, c.amount - most, c.amount + most)
+    if c.amount > 0.0 || next > 0.0 { c.squeeze(mut one, frames, c.amount, next) } else {
+        c.env = 0.0
+        c.gain = 1.0
+    }
+    c.amount = next
+}
+
+@budget(max_heap_allocs: 0)
+fn Comp.squeeze(mut c: Comp, mut one: [f32], frames: u64, from: f32, to: f32) {
+    let by = (to - from) / frames.to_f32()
+    let env = c.env
+    let gain = c.gain
+    for i in 0..frames {
+        let l = one[i * 2]
+        let r = one[i * 2 + 1]
+        let level = std.num.max(l.abs(), r.abs())
+        env = if level > env { ATTACK * env + (1.0 - ATTACK) * level } else { RELEASE * env + (1.0 - RELEASE) * level }
+        let g = gain_at(env, from + by * i.to_f32())
+        one[i * 2] = l * g
+        one[i * 2 + 1] = r * g
+        gain = g
+    }
+    c.env = env
+    c.gain = gain
+}
