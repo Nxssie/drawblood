@@ -1,0 +1,209 @@
+/// The bar of clicks before recording starts: in the window and in the engine.
+namespace daw.roll
+
+priv fn cin_hit(pitch: u8, on: bool) -> daw.midi.Hit { daw.midi.Hit { pitch, vel: if on { 90 } else { 0 }, on, at: 0 } }
+
+priv fn cin_press(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+test "the engine counts in with clicks alone, on every beat" {
+    provide { std.Unsafe } {
+    let s = daw.song.Song.new(daw.song.TEMPO, 3840)
+    s.apply(.Set { track: 0, slot: 0, note: daw.song.Note { start: 0, len: 960, pitch: 60 } })
+    // At 120 bpm a beat is 24,000 frames.
+    let beat = 24_000u64
+    let frames = beat * 4
+    let out: Vec<f32> = Vec.filled(frames * 2, 0.0)
+    s.apply(.Countdown { frames: frames.to_u32() })
+    // Neither a preview nor a key sounds while it counts, and no track is asked for anything.
+    s.apply(.Preview { track: 0, pitch: 72, vel: 100 })
+    s.apply(.Key { pitch: 60, vel: 100, on: true })
+    assert s.parts[0].quiet(s.here(), 128) && s.parts[1].quiet(s.here(), 128)
+    let at: u64 = 0
+    while at < frames {
+        s.render(mut out[at * 2..(at + 128) * 2], 128)
+        at += 128
+    }
+    assert !s.playing && s.pos() == 0 && s.countdown == 0
+    assert s.parts[0].synth.own.active() == false && s.parts[0].left[60] == 0 && s.parts[0].left[72] == 0
+    for b in 0..4u64 {
+        let start = b * beat
+        let peak: f32 = 0.0
+        for i in 0..2400u64 {
+            peak = std.num.max(peak, out[(start + i) * 2].abs())
+            assert out[(start + i) * 2] == out[(start + i) * 2 + 1]
+        }
+        assert peak > 0.05
+        for i in 2400..beat {
+            assert out[(start + i) * 2] == 0.0 && out[(start + i) * 2 + 1] == 0.0
+        }
+    }
+    // The first click of the bar is higher than the others.
+    let differs = false
+    for i in 1..2400u64 { if out[i * 2] != out[(beat + i) * 2] { differs = true; break } }
+    assert differs
+    // Playing goes on from where the song was, with its notes.
+    s.apply(.Play)
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    s.render(mut mix, 128)
+    assert s.playing && s.parts[0].left[60] > 0
+    }
+}
+
+test "play, stop and seek give up a count-in, and one never starts while playing" {
+    provide { std.Unsafe } {
+    let s = daw.song.Song.new(daw.song.TEMPO, 3840)
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    s.apply(.Countdown { frames: 96_000 })
+    assert s.countdown == 96_000
+    s.apply(.Countdown { frames: 0xffff_ffff })
+    assert s.countdown == 60 * 48_000
+    s.render(mut mix, 128)
+    s.apply(.Play)
+    assert s.playing && s.countdown == 0
+    s.apply(.Countdown { frames: 96_000 })
+    assert s.countdown == 0
+    s.apply(.Stop)
+    s.apply(.Countdown { frames: 96_000 })
+    assert !s.playing && s.countdown == 96_000
+    s.apply(.Stop)
+    assert s.countdown == 0
+    s.apply(.Countdown { frames: 96_000 })
+    s.apply(.Seek { tick: 480 })
+    assert s.countdown == 0
+    }
+}
+
+test "the queue carries a count-in command" {
+    let l = daw.song.Link.new()
+    assert l.push(.Countdown { frames: 96_000 }) && l.pop() == .Some(.Countdown { frames: 96_000 })
+    assert l.pop() is .None && l.idle()
+}
+
+test "R from stopped counts a bar in, playing only clicks, and then records" {
+    let r = Roll { loop_ticks: 3840.0 }
+    assert r.count_in && r.count_left == 0.0
+    r.toggle_record()
+    assert r.record && !r.playing && r.counting() && r.count_left == 2.0
+    assert r.outbox == [daw.song.Cmd.Countdown { frames: 96_000 }]
+    // Nothing is recorded while it counts, even with a key down.
+    r.played(cin_hit(60, true), 100.0)
+    r.roll_tape(100.0)
+    assert r.tracks[0].notes.is_empty() && r.undo.is_empty()
+    r.tick_countin(0.5)
+    assert r.counting() && r.count_left == 1.5 && !r.playing && r.record && !r.outbox.contains(daw.song.Cmd.Play)
+    r.tick_countin(1.4)
+    assert r.counting() && !r.playing && r.record
+    r.outbox = []
+    r.tick_countin(0.2)
+    assert !r.counting() && r.playing && r.record
+    assert r.outbox == [daw.song.Cmd.Play]
+    // Once the bar is over, recording is as before.
+    r.roll_tape(10.0)
+    r.played(cin_hit(60, false), 20.0)
+    r.played(cin_hit(62, true), 30.0)
+    r.roll_tape(40.0)
+    assert r.tracks[0].notes.len() == 1 && r.tracks[0].notes[0].pitch == 62 && r.tracks[0].notes[0].len > 0
+    r.tick_countin(1.0)
+    assert r.playing && r.record && !r.counting()
+}
+
+test "with the count-in off, recording starts at once" {
+    let r = Roll { loop_ticks: 3840.0, count_in: false }
+    r.toggle_record()
+    assert r.playing && r.record && !r.counting() && r.count_left == 0.0
+    assert r.outbox == [daw.song.Cmd.Play]
+}
+
+test "punching in while playing records at once, with no count-in" {
+    let r = Roll { loop_ticks: 3840.0 }
+    play(mut r)
+    assert r.playing && !r.record
+    r.outbox = []
+    r.toggle_record()
+    assert r.record && r.playing && !r.counting() && r.count_left == 0.0 && r.outbox.is_empty()
+    r.toggle_record()
+    assert !r.record && r.playing && r.outbox.is_empty()
+}
+
+test "R, Space and Escape cancel the count-in and leave it stopped" {
+    for m in [Msg.Record, .PlayStop, .Escape] {
+        let r = Roll { loop_ticks: 3840.0 }
+        r.toggle_record()
+        assert r.counting() && r.record && !r.playing
+        r.outbox = []
+        cin_press(mut r, m)
+        assert !r.counting() && !r.playing && !r.record && r.count_left == 0.0
+        assert r.outbox == [daw.song.Cmd.Stop]
+        r.tick_countin(5.0)
+        assert !r.playing && !r.record && r.undo.is_empty()
+    }
+}
+
+test "a seek, Rewind or another song cancels the count-in" {
+    let r = Roll { loop_ticks: 3840.0 }
+    r.toggle_record()
+    r.outbox = []
+    cin_press(mut r, .Rewind)
+    assert !r.counting() && !r.playing && !r.record
+    assert r.outbox == [daw.song.Cmd.Seek { tick: 0 }]
+    // Playing now gives up the count-in and does not record.
+    r.toggle_record()
+    assert r.counting() && r.record
+    r.outbox = []
+    play(mut r)
+    assert r.playing && !r.record && !r.counting() && r.outbox == [daw.song.Cmd.Play]
+    // Another song starts stopped and silent.
+    play(mut r)
+    assert !r.playing
+    let f = daw.files.Files.new(daw.vein.Doc {}, daw.settings.Settings { buffer: 0 }, "/state", 1)
+    r.toggle_record()
+    assert r.counting() && r.record && !r.playing
+    f.adopt(mut r, Roll {})
+    assert !r.counting() && !r.record && !r.playing && r.outbox.is_empty()
+}
+
+test "the count-in choice stays with the window and is written with the settings" {
+    let w = daw.files.Wires.new()
+    defer daw.files.Wires.release(move w)
+    let f = daw.files.Files.new(daw.vein.Doc {}, daw.settings.Settings {}, "/state", 1)
+    f.settings_file = "/state/settings"
+    let r = Roll { count_in: false }
+    // Another song keeps it.
+    f.adopt(mut r, Roll {})
+    assert !r.count_in
+    daw.files.Files.close(mut f, r, w)
+    match move w.jobs.try_recv() {
+        .Ok(j) => match move j {
+            .Settings { path, text } => assert path == "/state/settings" && daw.settings.read(text) == f.settings && !f.settings.count_in
+            _ => assert false
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "the count-in is a line of File that says whether it is on" {
+    let r = Roll { w: 1280.0, h: 800.0 }
+    let at = FILES.len
+    let where: u64 = FILES.len
+    for i in 0..FILES.len { if FILES[i].0 == COUNT_IN { where = i } }
+    assert where < at
+    assert r.lines(.Files)[where] == ("Count-in before recording   on", true)
+    assert r.menu_pick(.Files, where) is .Some(.CountIn)
+    cin_press(mut r, .CountIn)
+    assert !r.count_in && r.says == "Count-in off"
+    assert r.lines(.Files)[where] == ("Count-in before recording   off", false)
+    cin_press(mut r, .CountIn)
+    assert r.count_in && r.says == "Count-in on"
+    assert r.lines(.Files)[where] == ("Count-in before recording   on", true)
+    // Turning it off while it counts cancels it, without recording.
+    let s = Roll { loop_ticks: 3840.0 }
+    s.toggle_record()
+    assert s.counting() && s.record
+    s.outbox = []
+    cin_press(mut s, .CountIn)
+    assert !s.count_in && !s.counting() && !s.playing && !s.record
+    assert s.outbox == [daw.song.Cmd.Stop]
+}

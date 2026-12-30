@@ -20,7 +20,8 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - Songs are `.vein` files: plain text that you can read and compare.
 - A browser with instruments, presets, plugins and samples to drag onto a track. Click a preset to
   hear it before you keep it.
-- MIDI keyboards, or the computer's own, to play and to record. Metronome and quantise.
+- MIDI keyboards, or the computer's own, to play and to record. Metronome, a count-in before
+  recording and quantise.
 - Export to 24-bit WAV, from the window or the command line. Stems: one WAV for each audible track.
   `.mid` files in and out.
 - The tracks are played on several cores.
@@ -121,6 +122,10 @@ in the song changes. Double click to keep it. Z fits the clip of the notes, or t
 arrangement, in the window. J plays a short pattern on the track that is shown, in the key and scale,
 until you press it again or play the song.
 
+R records what you play. From stopped it first plays one bar of clicks, one on each beat, and then
+starts the song and records; R, Space or Escape cancel it. With the song playing, R records at once.
+"Count-in before recording", under File, turns the bar on or off.
+
 The key, the scale, the chords and the swing are over the piano roll. What is already written never
 moves by itself: "Move the notes to it", in the list of scales, does that. Turn up "Duck" in the mixer
 and the track gives way each time the kick plays; right click on it to choose another track.
@@ -143,7 +148,7 @@ L loops the clip that is shown, from its start: handy to hear one clip while you
 | Ctrl+B | Repeat the selection after itself |
 | Arrows, Shift+Up or Down | Move the selection, by an octave |
 | Ctrl+E, F2 | Split a clip, name it or its track |
-| R | Record |
+| R | Record, after a bar of clicks when stopped |
 | J | Jam on this track |
 | Q, H | Move to the grid, make it less exact |
 | A, L | Show or hide the automation band, loop the clip shown |
@@ -160,6 +165,7 @@ L loops the clip that is shown, from its start: handy to hear one clip while you
 | Ctrl+N, O, S, Shift+S | New, open, save, save as |
 | Ctrl+R | Export to WAV |
 | File > Export stems... | One WAV for each track you hear |
+| File > Count-in before recording | A bar of clicks before R records from stopped |
 | F1 | Show the keys inside the program |
 | Ctrl+Q | Quit |
 
