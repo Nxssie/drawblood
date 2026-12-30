@@ -91,6 +91,8 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - `.vein` 4 solo si se usa algo nuevo; si no, se escribe la 3, que abre la 0.1.
 - `src/tools.blood`: lo que otro programa puede hacer con la canción. Se comprueba todo antes de cambiar nada, y cada cambio es un paso de deshacer. `src/remix.blood` guarda la mezcla y el instrumento para eso; los mandos que mueve el usuario siguen fuera de deshacer.
 - `drawblood mcp` (`src/mcp.blood`) habla MCP por la entrada estándar y pasa cada llamada a la ventana por `$XDG_RUNTIME_DIR/drawblood/PID.sock` (`src/port.blood`, un hilo). `Files.attend_calls` las hace de una en una, y espera si el usuario arrastra, escribe o tiene un menú abierto (`Roll.at_rest`); a los 29 s caducan sin hacerse. `drive` y `bench` no abren el puerto.
+- `checks/run.sh APPIMAGE` usa la app de verdad en un contenedor (ratón, teclado, sonido, diálogo de archivos y MCP) sin abrir ventanas aquí; `checks/sound.py` mide `Drive`, `Duck` y swing. Pasar los dos antes de publicar.
+- `Drive` iguala la potencia de salida a la de entrada: con una compensación fija, el bajo subía 13 dB.
 - `yabridge` 5.1.1 con Wine 11.23 funciona sin cambios: Dexed para Windows suena. Su ventana, sin probar.
 
 ## Entorno (2026-12-28)
