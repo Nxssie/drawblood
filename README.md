@@ -34,7 +34,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - The tracks are played on several cores.
 - A recovery copy every minute, in case something goes wrong.
 
-This is version 0.3.1. It is young: it only runs on Linux. Each plugin runs in a helper process, so
+This is version 0.3.2. It is young: it only runs on Linux. Each plugin runs in a helper process, so
 a crash no longer takes drawblood down. Keep copies of what matters to you.
 
 ![Copying and splitting clips, and the mixer](docs/drawblood.webp)
@@ -241,7 +241,8 @@ Settings are kept in `~/.config/drawblood/settings`, one per line.
   bypassed, with a notice in the bar; the plugin's path and last state stay in the song, so picking
   it again reloads it. A hung helper is killed when its plugin is unloaded. The helper adds 128
   frames (2 blocks of 64, 2.7 ms at 48 kHz) to the plugin's reported latency, compensated between
-  tracks and trimmed in exports like any other plugin latency.
+  tracks and trimmed in exports like any other plugin latency. It works with every audio buffer
+  size from 64 to 1024 samples.
 - VST3 instruments, and up to two VST3 insert effects per track in a chain. No CLAP, no LV2.
   Plugin latency (the plugin's own plus the helper's) is compensated between tracks, clamped at
   65536 frames, and only when the plugin reports it through VST3; a change of latency takes effect
