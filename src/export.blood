@@ -6,6 +6,8 @@ pub enum Order {
     /// `whole` is from the start to the last note and until it has faded away; if not, exactly
     /// the loop, once.
     Render { song: daw.roll.Roll, path: str, whole: bool }
+    /// One WAV file for each track that can be heard, named after `base`.
+    Stems { song: daw.roll.Roll, base: str }
     Stop
     Quit
 }
@@ -109,6 +111,11 @@ pub fn render(r: daw.roll.Roll, path: str, whole: bool, asks: std.sync.Channel<d
     let from: u64 = if whole { 0 } else { r.loop_from.to_u64() }
     let to = if whole { last_tick(r) } else { from + r.loop_ticks.to_u64() }
     if whole && to == 0 { fail Error { why: "there is nothing to hear in this song" } }
+    render_to(r, from, to, whole, path, asks, loans, hands, mut missing, go)?
+}
+
+/// Renders `r` from tick `from` up to tick `to`, and the tail after it when `tail`.
+fn render_to(r: daw.roll.Roll, from: u64, to: u64, tail: bool, path: str, asks: std.sync.Channel<daw.host.Ask>, loans: std.sync.Channel<daw.host.Loan>, hands: u64, mut missing: str, go: u32 -> bool) -> Option<u64> needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, daw.vst3.Sys, daw.crew.Sys } fails { Error } {
     let tempo = r.tempo.to_u64()
     let body = daw.song.frames_of(to, tempo) - daw.song.frames_of(from, tempo)
     if body + TAIL > MOST { fail Error { why: "it is too long for a WAV file" } }
@@ -120,7 +127,7 @@ pub fn render(r: daw.roll.Roll, path: str, whole: bool, asks: std.sync.Channel<d
     let lead = crew.lead()
     defer lead.drop()
     let part = "$path.part"
-    let done = try { Option.Some(write(mut v, mut lead, part, body, whole, go)?) } catch { std.sys.IoError { .. } => .None }
+    let done = try { Option.Some(write(mut v, mut lead, part, body, tail, go)?) } catch { std.sys.IoError { .. } => .None }
     // Nothing plays on them any more.
     for id in lent { let _ = asks.send(.Drop { id }) }
     let frames = done ?? .None
@@ -131,6 +138,98 @@ pub fn render(r: daw.roll.Roll, path: str, whole: bool, asks: std.sync.Channel<d
     if !moved || frames is .None { daw.files.remove(part) }
     if !moved { fail Error { why: "could not write $path" } }
     frames
+}
+
+/// What the stems of a song came to.
+pub struct Stems {
+    /// The files written, in the order of the tracks.
+    paths: Vec<str>
+    /// It was told to stop.
+    stopped: bool = false
+}
+
+/// The tracks that can be heard in `r`: not removed, and `level_of` is not 0.
+pub fn audible(r: daw.roll.Roll) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..r.tracks.len() {
+        if r.is_alive(i) && r.level_of(i) != 0 { out.push(i) }
+    }
+    out
+}
+
+/// A track's name as a file name: `/` and NUL become `_`, and spaces around it go. An empty one
+/// is `Track N`, with N counted from 1.
+pub fn stem_name(name: str, i: u64) -> str {
+    let b = std.bytes.of_str(name)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let raw = b.view_of()
+    for k in 0..raw.len() {
+        let c = raw[k]
+        out.push_byte(if c == 0 || c == 47 { 95 } else { c })
+    }
+    let text = out.to_str() catch { std.Malformed { .. } => return "Track ${i + 1}" }
+    let clean = text.trim().clone()
+    if clean.is_empty() { "Track ${i + 1}" } else { clean }
+}
+
+/// `base` without a `.wav` at the end.
+pub fn stem_prefix(base: str) -> str {
+    let low = std.text.ascii_lower_str(base)
+    if std.text.ends_with(low, ".wav") { base[0..base.len() - 4].clone() } else { base.clone() }
+}
+
+/// A name not yet in `used`, numbering it from 2 when it is.
+fn stem_label(mut used: Vec<str>, name: str, i: u64) -> str {
+    let base = stem_name(name, i)
+    let label = base.clone()
+    let n: u64 = 1
+    while used.contains(label) {
+        n += 1
+        label = "$base $n"
+    }
+    used.push(label.clone())
+    label
+}
+
+/// Writes one WAV file for each track that can be heard, beside `base`: `base - name.wav`. Each
+/// one is the song with only that track unmuted, and the master and effects as they are, so its
+/// tail is included. Returns the files written, or `stopped` if `go` said no.
+pub fn stems(r: daw.roll.Roll, base: str, asks: std.sync.Channel<daw.host.Ask>, loans: std.sync.Channel<daw.host.Loan>, hands: u64, mut missing: str, go: u32 -> bool) -> Stems needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, daw.vst3.Sys, daw.crew.Sys } fails { Error } {
+    let all = audible(r)
+    if all.is_empty() { fail Error { why: "there are no audible tracks" } }
+    let to = last_tick(r)
+    if to == 0 { fail Error { why: "there is nothing to hear in this song" } }
+    let prefix = stem_prefix(base)
+    let used: Vec<str> = []
+    let paths: Vec<str> = []
+    let m = all.len()
+    for j in 0..m {
+        let i = all[j]
+        let label = stem_label(mut used, r.tracks[i].name, i)
+        let path = "$prefix - $label.wav"
+        let copy = r.clone()
+        for k in 0..copy.tracks.len() {
+            if copy.is_alive(k) { copy.tracks[k].mute = k != i }
+        }
+        // A level curve of another track would sound it again in spite of its mute.
+        let kept: Vec<daw.curve.Curve> = []
+        for c in copy.curves {
+            let t = c.target.to_u64()
+            if t < 96 && t / 6 != i && t % 6 == 0 { continue }
+            kept.push(c.clone())
+        }
+        copy.curves = kept
+        let gave_up = false
+        let n = render_to(copy, 0, to, true, path, asks, loans, hands, mut missing) { part =>
+            if !go(((j * 1000 + part.to_u64()) / m).to_u32()) {
+                gave_up = true
+                false
+            } else { true }
+        }?
+        if gave_up || n is .None { return Stems { paths, stopped: true } }
+        paths.push(path)
+    }
+    Stems { paths }
 }
 
 /// `body` frames from where the song is, and then the tail if there is one.
@@ -210,6 +309,29 @@ pub fn run(orders: std.sync.Channel<Order>, news: std.sync.Channel<daw.files.New
                     if n is .None { "stopped" } else { "" }
                 } catch { Error { why } => why }
                 let _ = news.send(.Rendered { path, why, missing })
+            }
+            .Stems { song, base } => {
+                let missing = ""
+                let said: u32 = 0
+                let n: u64 = 0
+                let why = try {
+                    let got = stems(song, base, asks, loans, hands, mut missing) { part =>
+                        if part != said {
+                            said = part
+                            let _ = news.send(.Rendering { part: std.num.min(part, 999) })
+                        }
+                        match orders.try_recv() {
+                            .Ok(o) => {
+                                if o is .Quit { quit = true }
+                                false
+                            }
+                            .Err(_) => true
+                        }
+                    }?
+                    n = got.paths.len()
+                    if got.stopped { "stopped" } else { "" }
+                } catch { Error { why } => why }
+                let _ = news.send(.Stems { base, n, why, missing })
             }
             .Stop => {}
             .Quit => quit = true

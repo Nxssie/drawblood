@@ -30,9 +30,9 @@ pub const MENU_W: f32 = 220.0
 pub const ITEM_H: f32 = 20.0
 
 /// The list under "File".
-const FILES: [(str, Msg); 13] = [
+const FILES: [(str, Msg); 14] = [
     ("New song   Ctrl+N", .Do { wish: .New }), ("Open...   Ctrl+O", .Do { wish: .Open }), ("Save   Ctrl+S", .Save), ("Save as...", .Do { wish: .SaveAs })
-    ("Export song...   Ctrl+R", .Do { wish: .Export }), ("Export loop...", .Do { wish: .ExportLoop })
+    ("Export song...   Ctrl+R", .Do { wish: .Export }), ("Export loop...", .Do { wish: .ExportLoop }), ("Export stems...", .Do { wish: .ExportStems })
     ("Import MIDI...", .Do { wish: .ImportMidi }), ("Export MIDI...", .Do { wish: .ExportMidi })
     ("Open the demo song", .Do { wish: .Demo }), ("Change layout   Ctrl+L", .Relayout), ("Audio buffer...", .Buffers)
     ("Keyboard shortcuts   F1", .Help), ("Quit   Ctrl+Q", .Quit)

@@ -5,7 +5,7 @@ namespace daw.files
 
 /// What a file is chosen for.
 @derive(Copy, Eq, Show)
-pub enum Want { Open, SaveAs, Song, Loop, MidiIn, MidiOut, Sample { track: u64 }, Folder }
+pub enum Want { Open, SaveAs, Song, Loop, Stems, MidiIn, MidiOut, Sample { track: u64 }, Folder }
 
 pub enum Pick {
     /// Opens the desktop's dialog at `start`, a file or a folder.
@@ -48,6 +48,8 @@ pub enum News {
     Folder { node: u64, path: str, listing: daw.roll.Listing }
     Rendering { part: u32 }
     Rendered { path: str, why: str, missing: str }
+    /// How many stem files were written beside `base`.
+    Stems { base: str, n: u64, why: str, missing: str }
 }
 
 /// What there was in a song's place.
@@ -241,6 +243,7 @@ fn about(w: Want) -> (str, str, str) {
         .SaveAs => (".vein", "drawblood songs", "Save the song")
         .Song => (".wav", "WAV files", "Export the song")
         .Loop => (".wav", "WAV files", "Export the loop")
+        .Stems => (".wav", "WAV files", "Export the stems")
         .MidiIn => (".mid", "MIDI files", "Import a MIDI file")
         .MidiOut => (".mid", "MIDI files", "Export a MIDI file")
         .Sample { .. } => (".wav", "WAV files", "Choose a WAV file")
@@ -248,7 +251,7 @@ fn about(w: Want) -> (str, str, str) {
     }
 }
 
-fn writes(w: Want) -> bool { w == .SaveAs || w == .Song || w == .Loop || w == .MidiOut }
+fn writes(w: Want) -> bool { w == .SaveAs || w == .Song || w == .Loop || w == .Stems || w == .MidiOut }
 
 /// How each desktop's program is asked. No shell ever sees the names.
 pub fn dialog(tool: str, w: Want, start: str) -> std.sys.Command {
@@ -364,6 +367,8 @@ pub struct Files {
     save_to: str = ""
     copy: bool = false
     render: Option<(str, bool)> = .None
+    /// The base path the stems are named after, once it is chosen.
+    stems: Option<str> = .None
     asked_at: u64 = 0
     /// A song is being written.
     saving: bool = false
@@ -542,6 +547,7 @@ fn Files.wished(mut f: Files, mut r: daw.roll.Roll, w: Wires) {
         .SaveAs => f.choose(r, .SaveAs, w)
         .Export => if r.exporting is .None { f.choose(r, .Song, w) }
         .ExportLoop => if r.exporting is .None { f.choose(r, .Loop, w) }
+        .ExportStems => if r.exporting is .None { f.choose(r, .Stems, w) }
         .ExportMidi => f.choose(r, .MidiOut, w)
         .Sample { track } => f.choose(r, .Sample { track }, w)
         .Folder => f.choose(r, .Folder, w)
@@ -571,7 +577,7 @@ fn Files.choose(mut f: Files, r: daw.roll.Roll, want: Want, w: Wires) {
 
 /// Goes on once the plugins have said how they sound, if something needed to know.
 fn Files.gather(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, now: u64, w: Wires) needs { std.sys.Stdio } {
-    if !f.check && !f.copy && f.save_to.is_empty() && f.render is .None { return }
+    if !f.check && !f.copy && f.save_to.is_empty() && f.render is .None && f.stems is .None { return }
     if f.asked_at == 0 {
         k.ask_states(w.asks)
         f.asked_at = now
@@ -593,6 +599,11 @@ fn Files.gather(mut f: Files, mut r: daw.roll.Roll, mut k: daw.host.Desk, now: u
         r.exporting = .Some(0)
         f.show = true
         let _ = w.orders.send(.Render { song: snapshot(mut r), path: what.0.clone(), whole: what.1 })
+    }
+    if std.mem.replace(mut f.stems, .None) is .Some(base) {
+        r.exporting = .Some(0)
+        f.show = true
+        let _ = w.orders.send(.Stems { song: snapshot(mut r), base })
     }
     if !f.save_to.is_empty() {
         let path = std.mem.take(mut f.save_to)
@@ -754,6 +765,7 @@ fn Files.chosen(mut f: Files, mut r: daw.roll.Roll, want: Want, path: str, w: Wi
         .SaveAs => f.save_to = path.clone()
         .Song => f.render = .Some((path.clone(), true))
         .Loop => f.render = .Some((path.clone(), false))
+        .Stems => f.stems = .Some(path.clone())
         .MidiOut => { let _ = w.jobs.send(.Write { song: snapshot(mut r), kind: .Midi, path: path.clone(), drop: "" }) }
         .Sample { track } => if track < r.tracks.len() { r.play_on(track, path, .None) }
         .Folder => {
@@ -809,6 +821,14 @@ fn Files.hear(mut f: Files, mut r: daw.roll.Roll, move n: News, w: Wires) {
             r.exporting = .None
             r.says = if why == "stopped" { "Export stopped" } else if !why.is_empty() { "Could not export: $why" }
                 else if !missing.is_empty() { "Exported ${name_of(path)}, but could not load $missing" } else { "Exported ${name_of(path)}" }
+        }
+        .Stems { base, n: count, why, missing } => {
+            r.exporting = .None
+            let dir = daw.vein.folder(base)
+            let where = if dir.is_empty() { "." } else { dir }
+            r.says = if why == "stopped" { "Export stopped" } else if !why.is_empty() { "Could not export stems: $why" }
+                else if !missing.is_empty() { "Exported $count stems in $where, but could not load $missing" }
+                else { "Exported $count stems in $where" }
         }
     }
 }
