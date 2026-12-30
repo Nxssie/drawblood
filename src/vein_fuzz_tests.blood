@@ -68,15 +68,20 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
         tune: daw.roll.Tune { root: fuzz_rnd(mut seed, 12).to_u32(), kind: fuzz_rnd(mut seed, 13).to_u32() }
         swing: daw.song.Swing { part: fuzz_range(mut seed, 50, 75).to_u32(), eighths: fuzz_rnd(mut seed, 2) == 1 }
         key: if fuzz_rnd(mut seed, 2) == 0 { .None } else { .Some(fuzz_rnd(mut seed, count)) }
-        curves: fuzz_curves(mut seed)
+        curves: fuzz_curves(mut seed, count)
     }
 }
 
-priv fn fuzz_curves(mut seed: u64) -> Vec<daw.curve.Curve> {
+priv fn fuzz_curves(mut seed: u64, tracks: u64) -> Vec<daw.curve.Curve> {
     let out: Vec<daw.curve.Curve> = []
     let count = fuzz_rnd(mut seed, 4)
     for _ in 0..count {
-        let target = fuzz_range(mut seed, 0, daw.song.CURVE_SLOTS - 1).to_u32()
+        let kind = fuzz_rnd(mut seed, 4)
+        let target = if kind == 0 { (96 + fuzz_rnd(mut seed, 7)).to_u32() } else {
+            let track = fuzz_range(mut seed, 0, tracks - 1)
+            if kind == 3 { (103 + track * 24 + fuzz_rnd(mut seed, 24)).to_u32() }
+            else { (track * 6 + fuzz_rnd(mut seed, 6)).to_u32() }
+        }
         if out.any({ c => c.target == target }) { continue }
         let c = daw.curve.Curve.new(target)
         let n = fuzz_range(mut seed, 1, 6)

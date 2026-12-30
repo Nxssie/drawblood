@@ -49,6 +49,25 @@ pub const MAX_TICK: u32 = 1_000_000_000
 @derive(Eq, Show)
 pub struct Bad { line: u64, why: str }
 
+/// The target a curve has in the file, where removed tracks are not written. Nothing if the
+/// curve belongs to one of them.
+fn live_target(r: daw.roll.Roll, target: u32) -> Option<u32> {
+    if target < 96 {
+        let k = (target / 6).to_u64()
+        if k >= r.tracks.len() || !r.is_alive(k) { return .None }
+        let before: u32 = 0
+        for i in 0..k { if r.is_alive(i) { before += 1 } }
+        return .Some(before * 6 + target % 6)
+    }
+    if target <= 102 { return .Some(target) }
+    let p = (target - 103).to_u64()
+    let (k, index) = (p / 24, p % 24)
+    if k >= r.tracks.len() || !r.is_alive(k) { return .None }
+    let before: u32 = 0
+    for i in 0..k { if r.is_alive(i) { before += 1 } }
+    .Some(103 + before * 24 + index.to_u32())
+}
+
 /// The plugin a track plays on, as its file says it. `state` is in base64.
 @derive(Eq)
 pub struct Sound { path: str = "", state: str = "", params: Vec<u32> = [] }
@@ -56,7 +75,7 @@ pub struct Sound { path: str = "", state: str = "", params: Vec<u32> = [] }
 pub fn write(r: daw.roll.Roll) -> str {
     let newer = r.tune.kind != 0 || r.swing.part != 50
     for i in 0..r.tracks.len() { if r.is_alive(i) && (r.tracks[i].drive > 0 || r.tracks[i].duck > 0 || r.key == .Some(i)) { newer = true } }
-    for c in r.curves { if !c.points.is_empty() { newer = true } }
+    for c in r.curves { if !c.points.is_empty() && live_target(r, c.target) is .Some(_) { newer = true } }
     let lines: Vec<str> = ["vein ${if newer { VERSION } else { 3 }}", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
     if r.loop_from > 0.0 { lines.push("from ${r.loop_from.to_u32()}") }
     lines.push("master ${r.master}")
@@ -69,7 +88,8 @@ pub fn write(r: daw.roll.Roll) -> str {
     if r.swing.part != 50 { lines.push("swing ${r.swing.part} ${if r.swing.eighths { "8" } else { "16" }}") }
     for c in r.curves {
         if c.points.is_empty() { continue }
-        let l = "curve ${c.target}"
+        let .Some(target) = live_target(r, c.target) else { continue }
+        let l = "curve $target"
         for p in c.points { l.push(" ${p.tick} ${p.value}") }
         lines.push(l)
     }

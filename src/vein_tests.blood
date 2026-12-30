@@ -113,3 +113,51 @@ test "clips are saved with their names, and those that cover each other refused"
     assert why("vein 3\nclip 0 960\nclip 480 960 B\n") == "3: this clip covers another one"
     assert why("vein 3\nclip 0 0\n") == "2: 0 is not between 1 and 1000000001"
 }
+
+test "curves of removed tracks are left out and the rest follow their track" {
+    let dead = daw.curve.Curve.new(0)
+    dead.points.push(daw.curve.Point { tick: 0, value: 100 })
+    let live = daw.curve.Curve.new(6)
+    live.points.push(daw.curve.Point { tick: 0, value: 500 })
+    let para = daw.curve.Curve.new(103 + 24 + 8)
+    para.points.push(daw.curve.Point { tick: 960, value: 750 })
+    let mast = daw.curve.Curve.new(96)
+    mast.points.push(daw.curve.Point { tick: 480, value: 250 })
+    let r = daw.roll.Roll { tracks: [daw.roll.Track { name: "Dead" }, daw.roll.Track { name: "Live" }], alive: 2, curves: [dead, live, para, mast] }
+    let text = write(r)
+    assert text.starts_with("vein 5") && text.contains("\ncurve 0 0 500\n") && text.contains("\ncurve 111 960 750\n") && text.contains("\ncurve 96 480 250\n")
+    assert !text.contains("curve 6 ") && !text.contains("curve 135 ") && !text.contains("curve 24 ")
+    let back = read(text)?
+    assert back.tracks.len() == 1 && back.tracks[0].name == "Live"
+    assert back.curves.len() == 3 && back.curves[0].target == 0 && back.curves[0].points[0].value == 500
+    assert back.curves[1].target == 111 && back.curves[2].target == 96
+    assert back.auto_name(0) == "Live · Level" && back.auto_name(111) == "Live · Cutoff"
+    assert write(back) == text
+    // A curve only for a removed track does not make the file version 5.
+    let dead_only = daw.roll.Roll { tracks: [daw.roll.Track { name: "Dead" }, daw.roll.Track { name: "Live" }], alive: 2, curves: [daw.curve.Curve { target: 0, points: [daw.curve.Point { tick: 0, value: 100 }] }] }
+    assert write(dead_only).starts_with("vein 3")
+}
+
+test "broken curves in a file are refused with their line" {
+    assert why("vein 5\ncurve 486 0 500\n") == "read"
+    assert why("vein 5\ncurve 487 0 500\n") == "2: 487 is not between 0 and 486"
+    assert why("vein 5\ncurve 6 0 1000\ncurve 6 1 500\n") == "3: \"curve 6 1 500\" repeats a curve"
+    assert why("vein 5\ncurve 6 0 1001\n") == "2: 1001 is not between 0 and 1000"
+    assert why("vein 5\ncurve 6 960 500 0 500\n") == "2: the points of a curve go in order"
+    assert why("vein 5\ncurve 6 0 500 0 600\n") == "2: the points of a curve go in order"
+    assert why("vein 5\ncurve 6 0 500 1000000001 500\n") == "2: 1000000001 is not between 0 and 1000000000"
+    assert why("vein 5\ncurve 6\n") != "read"
+    assert why("vein 5\ncurve 6 0\n") != "read"
+    let pts: Vec<str> = []
+    for i in 0..257u64 { pts.push("${i * 10} 500") }
+    let line = "vein 5\ncurve 6 ${std.text.join(pts, " ")}\n"
+    assert why(line).starts_with("2: a curve holds at most 256 points")
+    // The old files still open.
+    let three = read("vein 3\nbpm 120\nloop 30720\nmaster 700\neffects 500 400 700 4 450 700\ntrack A\nlevel 1000\n")?
+    assert three.curves.is_empty() && three.tracks.len() == 1
+    let four = read("vein 4\nbpm 120\nloop 30720\nmaster 700\neffects 500 400 700 4 450 700\ntrack A\nlevel 1000\ndrive 300\nduck 400\n")?
+    assert four.tracks[0].drive == 300 && four.tracks[0].duck == 400 && four.curves.is_empty()
+    // A version 5 file with nothing new is written as version 3 again.
+    let five = read("vein 5\nbpm 120\nloop 30720\n")?
+    assert write(five).starts_with("vein 3")
+}
