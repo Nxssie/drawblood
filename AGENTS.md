@@ -83,7 +83,7 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - PipeWire lee la tabla de eventos hasta que se destruye el stream, también si no pudo conectar (`errdefer keep(events)`).
 - El banco dice cuándo fue cada frame lento (`slow:`).
 
-## La 0.2.0 (en curso, rama `v0.2`)
+## La 0.2.0 (2026-12-30)
 
 - `src/tune.blood`: escala, acordes, humanizar y los botones sobre las notas. Solo se ajustan a la escala las notas nuevas o que cambian de altura; las escritas no se tocan solas y Alt la ignora. El kit de batería no tiene escala. El acorde elegido no se guarda en la canción.
 - El swing (`Swing` en `src/song.blood`) no cambia las notas, solo cuándo suenan. Lo que mire cuándo suena una nota tiene que pasar por `Swing.at`; lo que se graba, por `Swing.undo`. En el MIDI exportado va aplicado.
