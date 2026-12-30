@@ -77,6 +77,17 @@ test "the list chooses the master and the controls of any track" {
     assert r.auto == .Some(10)
 }
 
+test "the list of Duck automates it, and the rest picks the track it gives way to" {
+    let r = board()
+    r.focus(1)
+    let _ = r.menu_pick(.Key, 0)
+    assert r.auto == .Some(11) && r.view == .Song
+    let _ = r.menu_pick(.Key, 1)
+    assert r.key is .None && !r.dirty
+    let _ = r.menu_pick(.Key, 2)
+    assert r.key == .Some(0) && r.dirty
+}
+
 test "curves are saved in the song, with the version that understands them" {
     let r = board()
     r.put_curve(6, [daw.curve.Point { tick: 0, value: 1000 }, daw.curve.Point { tick: 3840, value: 400 }])

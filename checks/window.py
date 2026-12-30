@@ -33,6 +33,11 @@ key('space'); ok('Space stops',not song()['playing'])
 # What is chosen is silent, so whatever is left after the echoes is another track.
 m.call('set_track',track=1,volume_db=-100); key('shift+space'); r=rec('alone',8); r.wait(); l=levels('alone'); ok('Shift+Space plays only the chosen track',len(l)>15 and max(l[-8:])==0 and song()['playing'] and song()['selected_track']==1,f'levels {l}')
 key('Next'); r=rec('next',3); r.wait(); l=levels('next'); ok('and goes along with the choice',max(l,default=0)>300,f'peak {max(l,default=0)}'); key('space'); ok('Space stops it',not song()['playing']); m.call('undo')
+# Automation through the AI, heard in the sound: the pad's level at zero by beat 2 then back up.
+m.call('set_track',track=3,volume_db=0)
+err,txt=m.call('set_automation',target='track 3 level',points=[[0,1],[2,0],[4,1]]); ok('AI draws automation',not err,txt)
+s2=song(); ok('and it is in the song',s2['automation'][0]['target']=='track 3 level' and len(s2['automation'][0]['points'])==3)
+m.call('undo'); ok('undo takes the curve away',song()['automation']==[])
 # the AI waits for the mouse
 S.run('import -window root /out/a.png',shell=True)
 sh('xdotool mousemove 700 650 mousedown 1'); sh('xdotool mousemove_relative 30 0'); time.sleep(.3)

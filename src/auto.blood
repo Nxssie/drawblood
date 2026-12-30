@@ -86,6 +86,8 @@ pub fn Roll.show_auto(mut r: Roll, target: u32) {
     r.auto_at = target
     if target < 96 { r.focus((target / 6).to_u64()) }
     else if target >= 103 && ((target - 103) / 24).to_u64() < r.tracks.len() { r.focus(((target - 103) / 24).to_u64()) }
+    // If the mixer had the room, the song does now.
+    if r.view == .Mixer { r.view = .Song }
     r.song.y = std.f32.INFINITY
     r.song_fit()
 }
