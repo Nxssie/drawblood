@@ -1,8 +1,11 @@
-vein 4
+vein 5
 bpm 122
 loop 184320
 master 700
 scale A Minor
+curve 18 0 140 30720 470
+curve 21 122880 180 130560 820 153600 180
+curve 0 122880 820 130560 560 149760 560 153600 820
 track Drums
 level 820
 reverb 120

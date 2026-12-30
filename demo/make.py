@@ -47,6 +47,17 @@ CHORDS = [
 ]
 ROOTS = [33, 29, 36, 31, 33, 29, 38, 28]
 
+# Automation curves, in the numbering of src/curve.blood: six controls for each track in order
+# Level, Pan, Rev, Dly, Drive, Duck. Values from 0 to 1000. A level curve is the gain itself: 470 is
+# the Pad's fader, 820 the Drums'.
+# Pad (track 3, base 18) rises out of the intro; its echo opens in the break; the Drums (base 0)
+# make room in the break and come back with the final.
+AUTOMATION = [
+    (18, [(0, 140), (8 * BAR, 470)]),
+    (21, [(32 * BAR, 180), (34 * BAR, 820), (40 * BAR, 180)]),
+    (0, [(32 * BAR, 820), (34 * BAR, 560), (39 * BAR, 560), (40 * BAR, 820)]),
+]
+
 SECTIONS = [
     ("intro", 0, 8),
     ("build", 8, 16),
@@ -379,9 +390,24 @@ def build():
     return tracks
 
 
+def check_automation():
+    for target, pts in AUTOMATION:
+        assert 0 <= target < 96 and target // 6 < len(TRACK_NAMES), target
+        assert 1 <= len(pts) <= 256
+        assert pts[0][0] >= 0
+        for (a, va), (b, vb) in zip(pts, pts[1:]):
+            assert b > a
+        for _, v in pts:
+            assert 0 <= v <= 1000
+
+
+TRACK_NAMES = ["Drums", "Bass", "Chords", "Pad", "Pluck", "Lead", "Arp", "Bell"]
+
+
 def check(tracks):
     assert 120 <= BPM <= 124
     assert BARS == 48 and TOTAL == 48 * 4 * PPQ
+    check_automation()
     assert MASTER == 700
     assert [t.name for t in tracks] == ["Drums", "Bass", "Chords", "Pad", "Pluck", "Lead", "Arp", "Bell"]
 
@@ -443,7 +469,9 @@ def check(tracks):
 
 
 def write(tracks, path):
-    lines = ["vein 4", f"bpm {BPM}", f"loop {TOTAL}", f"master {MASTER}", "scale A Minor"]
+    lines = ["vein 5", f"bpm {BPM}", f"loop {TOTAL}", f"master {MASTER}", "scale A Minor"]
+    for target, pts in AUTOMATION:
+        lines.append(f"curve {target} " + " ".join(f"{t} {v}" for t, v in pts))
     for t in tracks:
         lines.append(f"track {t.name}")
         lines.append(f"level {t.level}")
@@ -479,7 +507,7 @@ def read_back(text, tracks):
             continue
         w = line.split(" ")
         if w[0] == "vein":
-            assert len(w) == 2 and w[1] == "4"
+            assert len(w) == 2 and w[1] == "5"
         elif w[0] == "bpm":
             head["bpm"] = float(w[1])
         elif w[0] == "loop":
@@ -488,6 +516,12 @@ def read_back(text, tracks):
             head["master"] = int(w[1])
         elif w[0] == "scale":
             assert line == "scale A Minor"
+        elif w[0] == "curve":
+            assert len(w) >= 4 and len(w) % 2 == 0
+            target = int(w[1])
+            want = dict(AUTOMATION)[target]
+            got = [(int(w[k]), int(w[k + 1])) for k in range(2, len(w), 2)]
+            assert got == want, (target, got)
         elif w[0] == "track":
             seen.append({"name": line[6:], "notes": [], "params": None, "plugin": None})
         elif w[0] == "params":
