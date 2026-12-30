@@ -41,7 +41,7 @@ priv fn why(text: str) -> str {
 test "broken files say what is wrong and where" {
     assert why("") == "1: the file is empty"
     assert why("hello\n") == "1: this is not a .vein file"
-    assert why("vein 7\n") == "1: a newer drawblood wrote this file"
+    assert why("vein 9\n") == "1: a newer drawblood wrote this file"
     assert why("vein 1\nbpm 9\n") == "2: the tempo must be between 20 and 999"
     assert why("vein 1\nbpm nan\n") != "read" && why("vein 2\nbpm 90.5\n") == "read"
     assert why("vein 1\n\nnote 0 240 128 100\n") == "3: 128 is not between 0 and 127"
@@ -147,7 +147,7 @@ test "audio lines that do not make sense are refused" {
     assert read(many)?.tracks[0].audio_clips.len() == 64
     many.push("audio_clip 700 5 0\n")
     assert why(many) == "67: more than 64 audio clips in a track"
-    assert why("vein 7\n") == "1: a newer drawblood wrote this file"
+    assert why("vein 9\n") == "1: a newer drawblood wrote this file"
 }
 
 test "curves of removed tracks are left out and the rest follow their track" {
@@ -196,4 +196,44 @@ test "broken curves in a file are refused with their line" {
     // A version 5 file with nothing new is written as version 3 again.
     let five = read("vein 5\nbpm 120\nloop 30720\n")?
     assert write(five).starts_with("vein 3")
+}
+
+test "markers are saved with their ticks and names, and broken ones refused" {
+    let r = daw.roll.Roll {}
+    r.markers = [daw.roll.Marker { tick: 0, name: "Intro" }, daw.roll.Marker { tick: 3840, name: "Verse  one" }, daw.roll.Marker { tick: 7680, name: "Coro ñ" }]
+    let text = write(r)
+    assert text.starts_with("vein 8\n") && text.contains("\nmarker 0 Intro\n") && text.contains("\nmarker 3840 Verse  one\n") && text.contains("\nmarker 7680 Coro ñ\n")
+    let back = read(text)?
+    assert back.markers == r.markers && !back.dirty && write(back) == text
+    // A marker without a name takes the next default; names are trimmed.
+    let bare = read("vein 8\nmarker 0   Chorus   \nmarker 960\n")?
+    assert bare.markers.len() == 2 && bare.markers[0].name == "Chorus" && bare.markers[1].name == "Marker 2"
+    assert write(bare).contains("\nmarker 960 Marker 2\n")
+    // Audio and markers together are still version 8.
+    let audio = daw.roll.Roll {}
+    audio.tracks[0].audio = true
+    audio.tracks[0].sound = Sound { path: "/a.wav" }
+    audio.markers = [daw.roll.Marker { tick: 0, name: "A" }]
+    assert write(audio).starts_with("vein 8\n")
+    // Bad marker lines.
+    assert why("vein 8\nmarker -1 A\n") == "2: \"-1\" is not a whole number"
+    assert why("vein 8\nmarker x A\n") == "2: \"x\" is not a whole number"
+    assert why("vein 8\nmarker 0\nmarker 0 B\n") == "3: the markers go in order, one tick apart"
+    assert why("vein 8\nmarker 960 A\nmarker 0 B\n") == "3: the markers go in order, one tick apart"
+    assert why("vein 8\nmarker 1000000001 A\n") == "2: 1000000001 is not between 0 and 1000000000"
+    assert why("vein 8\nmarker\n") != "read"
+    let long_name = "a"
+    for _ in 0..60u64 { long_name.push("b") }
+    assert why("vein 8\nmarker 0 $long_name\n") == "2: a marker name holds at most 60 letters"
+    let exactly = "a"
+    for _ in 0..59u64 { exactly.push("b") }
+    assert read("vein 8\nmarker 0 $exactly\n")?.markers[0].name.len() == 60
+    // 64 fit; the 65th is refused.
+    let many = "vein 8\n"
+    for i in 0..64u64 { many.push("marker ${i * 10} M\n") }
+    assert read(many)?.markers.len() == 64
+    many.push("marker 700 M\n")
+    assert why(many) == "66: more than 64 markers"
+    // A version 8 file with nothing new is written as version 3.
+    assert write(read("vein 8\nbpm 120\nloop 30720\n")?).starts_with("vein 3")
 }

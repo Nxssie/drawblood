@@ -17,7 +17,7 @@ fn schema(fields: str, needed: str) -> str { "{\"type\":\"object\",\"properties\
 
 pub fn list() -> Vec<Tool> {
     [
-        Tool { name: "get_song", about: "The song that is open in drawblood (a volume_db of null is silence): tempo, loop, scale, swing, its tracks with how they are mixed, and the instruments there are. Look at it before changing anything.", schema: schema("", "") }
+        Tool { name: "get_song", about: "The song that is open in drawblood (a volume_db of null is silence): tempo, loop, scale, swing, its markers, its tracks with how they are mixed, and the instruments there are. Look at it before changing anything.", schema: schema("", "") }
         Tool { name: "get_notes", about: "The notes of a track, in order, each as [start, length, pitch, velocity]. Give from and to for only those that start in between.", schema: schema("$TRACK,$FROM_TO", "\"track\"") }
         Tool { name: "write_notes", about: "Adds notes to a track. With replace, it first erases the notes of the track that start between from and to, which are then needed. One step of undo.", schema: schema("$TRACK,$NOTES,\"replace\":{\"type\":\"boolean\"},$FROM_TO", "\"track\",\"notes\"") }
         Tool { name: "erase_notes", about: "Erases the notes of a track that start between from and to, or only those at one pitch. One step of undo.", schema: schema("$TRACK,$FROM_TO,\"pitch\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":127}", "\"track\",\"from\",\"to\"") }
@@ -44,11 +44,14 @@ struct SeenInstrument { name: str, presets: Vec<str> }
 struct SeenCurve { target: str, points: Vec<Vec<f64>> }
 
 @derive(std.Json)
+struct SeenMarker { beat: f64, name: str }
+
+@derive(std.Json)
 struct Seen {
     tempo: f64, beats_in_a_bar: u64 = 4, loop_start: f64, loop_beats: f64, scale: str, swing: u32, swing_of: str
     playing: bool, playhead: f64, selected_track: u64, gives_way_to_track: Option<u64>
     tracks: Vec<SeenTrack>, instruments: Vec<SeenInstrument>, scales: Vec<str>, drum_kit: str
-    automation: Vec<SeenCurve>
+    automation: Vec<SeenCurve>, markers: Vec<SeenMarker>
 }
 
 @derive(Copy, std.Json) @std.Json(deny_unknown_fields)
@@ -206,11 +209,13 @@ fn look(r: daw.roll.Roll) -> str {
         for p in c.points { pts.push([beats(p.tick.to_f64()), p.value.to_f64() / 1000.0]) }
         automation.push(SeenCurve { target: target_text(r, c.target), points: pts })
     }
+    let markers: Vec<SeenMarker> = []
+    for m in r.markers { markers.push(SeenMarker { beat: beats(m.tick.to_f64()), name: m.name.clone() }) }
     std.json.encode(Seen {
         tempo: r.tempo.to_f64() / 100.0, loop_start: beats(r.loop_from.to_f64()), loop_beats: beats(r.loop_ticks.to_f64()), scale: scale_text(r.tune)
         swing: r.swing.part, swing_of: if r.swing.eighths { "1/8" } else { "1/16" }, playing: r.playing, playhead: beats(r.head.to_f64()), selected_track: number_of(r, r.cur)
         gives_way_to_track: if r.key_track() is .Some(k) { .Some(number_of(r, k)) } else { .None }
-        tracks, instruments, scales: daw.roll.scale_names()[1..daw.roll.scale_names().len()].to_vec(), drum_kit: std.text.join(kit, ", "), automation
+        tracks, instruments, scales: daw.roll.scale_names()[1..daw.roll.scale_names().len()].to_vec(), drum_kit: std.text.join(kit, ", "), automation, markers
     })
 }
 
