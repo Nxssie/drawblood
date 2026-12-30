@@ -311,3 +311,49 @@ test "controls say what they do" {
     assert text_of(LFO_AMT, 500) == "Off" && text_of(LFO_AMT, 0) == "Vib 100.0 ct" && text_of(GLIDE, 0) == "Off"
     assert text_of(LEVEL, 0) == "-inf dB" && text_of(LEVEL, 800) == "0.0 dB" && text_of(RESO, 500) == "50%"
 }
+
+/// How much high up there is in a sound, against how loud it is: what its steps carry, over it.
+priv fn bright(x: [f32]) -> f32 {
+    let step: f64 = 0.0
+    let body: f64 = 0.0
+    for i in 1..x.len {
+        let d = x[i] - x[i - 1]
+        step += d.to_f64() * d.to_f64()
+        body += x[i].to_f64() * x[i].to_f64()
+    }
+    (step / body).sqrt().to_f32()
+}
+
+test "playing softer makes a note darker" {
+    let soft = bare([(SHAPE1, 500), (CUTOFF, 450), (VELOCITY, 1000), (ATTACK, 0), (DECAY, 900), (SUSTAIN, 1000)])
+    soft.note(45, 0.25, true)
+    let _ = heard(mut soft, 4800)
+    let hard = bare([(SHAPE1, 500), (CUTOFF, 450), (VELOCITY, 1000), (ATTACK, 0), (DECAY, 900), (SUSTAIN, 1000)])
+    hard.note(45, 1.0, true)
+    let _ = heard(mut hard, 4800)
+    assert bright(heard(mut hard, 4800)) > bright(heard(mut soft, 4800)) * 1.15
+}
+
+test "the pulse breathes, and the copies drift, slowly and without a click" {
+    let s = bare([(SHAPE1, 750), (UNISON, 250), (ATTACK, 0), (SUSTAIN, 1000)])
+    s.note(57, 0.8, true)
+    let quiet = bend(heard(mut s, 9600))
+    let a = heard(mut s, 2400)
+    let pwm1 = s.tone.pwm
+    let d1 = s.tone.drift[0]
+    let b = heard(mut s, 2400)
+    let pwm2 = s.tone.pwm
+    let d2 = s.tone.drift[0]
+    assert pwm1 != pwm2 && d1 != d2
+    // The tone is still smooth: the width and the drift move only a little each step.
+    assert (pwm2 - pwm1).abs() > 0.0005 && (pwm2 - pwm1).abs() < 0.3
+    assert (d2 - d1).abs() < 0.01
+    assert bend(a) < quiet * 4.0 + 0.01 && bend(b) < quiet * 4.0 + 0.01
+    // A voice that has no copies has nothing to drift.
+    let t = bare([(UNISON, 0)])
+    t.note(57, 0.8, true)
+    let _ = heard(mut t, 4800)
+    for c in 0..COPIES { assert t.tone.drift[c] == 1.0 }
+    // A pulse and a square differ as it breathes.
+    assert bright(heard(mut t, 4800)) > 0.0
+}

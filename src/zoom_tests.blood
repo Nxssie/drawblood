@@ -1,0 +1,54 @@
+/// Framing what is shown with Z.
+namespace daw.roll
+
+const NO_MODS_Z: ui.Mods = ui.Mods {}
+
+priv fn zf_tell(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+priv fn zf_note(start: u32, pitch: u8) -> daw.song.Note { daw.song.Note { start, len: 480, pitch } }
+
+test "Z frames the notes of the clip in the piano roll" {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Full, view: .Notes, detail: .Closed }
+    r.tracks[0].notes.push(zf_note(0, 48))
+    r.tracks[0].notes.push(zf_note(1200, 84))
+    r.tracks[0].notes.push(zf_note(2400, 72))
+    r.settle()
+    r.cam = Camera { x: 9000.0, y: 0.0, per_tick: 0.9, row: 40.0 }
+    let c = r.tracks[0].clips[0].clone()
+    r.on_song = false
+    zf_tell(mut r, .Fit)
+    // Its whole length fits between the keys and the right side.
+    assert r.cam.x_of(c.start.to_f32()) >= KEYS_W - 1.0
+    assert r.cam.x_of(c.end().to_f32()) <= r.w + 1.0
+    // Its highest and lowest notes are in the grid.
+    assert r.cam.y_of(84) >= TOP - 1.0 && r.cam.y_of(48) + r.cam.row <= r.grid_h() + TOP + 1.0
+}
+
+test "Z frames the whole song in the arrangement" {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Closed }
+    r.tracks.push(Track { name: "Two" })
+    r.alive = 3
+    r.tracks[0].notes.push(zf_note(0, 60))
+    r.tracks[0].notes.push(zf_note(3840 * 31, 64))
+    r.tracks[1].notes.push(zf_note(3840 * 20, 50))
+    r.settle()
+    r.song = SongCam { x: 90000.0, y: 200.0, per_tick: 0.5 }
+    r.on_song = true
+    zf_tell(mut r, .Fit)
+    let lo: f32 = 0.0
+    let hi: f32 = 3840.0 * 32.0
+    assert r.song.x_of(lo) >= 0.0 && r.song.x_of(lo) < SONG_L + 20.0
+    assert r.song.x_of(hi) <= r.song_w() + 1.0 && r.song.x_of(hi) > r.song_w() - 80.0
+    assert r.song.y == 0.0
+}
+
+test "Z frames the loop when there are no clips" {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Closed, loop_from: 0.0, loop_ticks: 9600.0 }
+    r.song = SongCam { x: 500.0, y: 0.0, per_tick: 0.5 }
+    r.on_song = true
+    zf_tell(mut r, .Fit)
+    assert r.song.x_of(0.0) >= 0.0 && r.song.x_of(9600.0) <= r.song_w() + 1.0
+}

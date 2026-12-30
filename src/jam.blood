@@ -1,0 +1,90 @@
+/// Jam: a pattern on repeat for trying out a sound. It plays short preview notes on the track it
+/// started on, so the song, its undo and what the track plays do not change. J starts and stops it.
+namespace daw.roll
+
+@derive(Copy)
+pub struct Jam {
+    on: bool = false
+    /// The track it plays on, which is the one in front when it starts.
+    track: u64 = 0
+    /// Which step of the pattern comes next.
+    step: u64 = 0
+    /// Seconds until the next step.
+    left: f32 = 0.0
+}
+
+const STEPS: u64 = 8
+const DRUM_PITCH: [u8; 8] = [36, 42, 38, 42, 36, 42, 38, 42]
+const DRUM_VEL: [u8; 8] = [108, 78, 96, 78, 100, 78, 100, 70]
+const SYNTH_OFF: [i64; 8] = [0, 7, 12, 7, 3, 7, 10, 7]
+const SYNTH_VEL: [u8; 8] = [104, 78, 92, 78, 88, 78, 92, 78]
+
+/// What can be jammed: our own synth and drum kit, not plugins or the sampler.
+fn jam_kind(path: str) -> Option<daw.inst.Kind> {
+    if daw.inst.is_plugin(path) { return .None }
+    let k = daw.inst.Kind.of(path)
+    if k == .Sampler { .None } else { .Some(k) }
+}
+
+/// Seconds between steps: an eighth note at the song's tempo.
+fn Roll.jam_period(r: Roll) -> f32 {
+    std.num.clamp(3000.0 / std.num.max(r.tempo.to_f32(), 1.0), 0.05, 1.0)
+}
+
+/// The pitch of step `step` on a synth: an arpeggio around the root of the key, in its scale.
+fn jam_pitch(r: Roll, step: u64) -> u8 {
+    let want = 60 + r.tune.root.to_i64() + SYNTH_OFF[step % STEPS]
+    let clamped = std.num.clamp(want, 0, 127)
+    if r.tune.kind == 0 { return clamped.to_u8() }
+    let l = r.tune.ladder()
+    std.num.clamp(l.pitch(l.step(clamped.to_u64())), 0, 127).to_u8()
+}
+
+/// Starts or stops the jam on the track in front.
+pub fn Roll.toggle_jam(mut r: Roll) {
+    if r.jam.on {
+        r.jam.on = false
+        r.jam.left = 0.0
+        r.says = "Jam stopped"
+        return
+    }
+    if r.busy() { return }
+    if r.playing {
+        r.says = "Stop the song before jamming"
+        return
+    }
+    if r.level_of(r.cur) == 0 {
+        r.says = "That track is silent: check M and S"
+        return
+    }
+    let path = r.tracks[r.cur].sound.path.clone()
+    let .Some(kind) = jam_kind(path) else {
+        r.says = "Jam plays on our synth or a drum kit"
+        return
+    }
+    r.jam = Jam { on: true, track: r.cur, step: 0, left: 0.0 }
+    r.says = if kind == .Drums { "Jam on: J stops" } else { "Jam on: J stops, in the scale" }
+}
+
+/// Sends the next step when its time comes. Called every frame from the window's loop.
+pub fn Roll.tick_jam(mut r: Roll, dt: f32) {
+    if !r.jam.on { return }
+    if r.playing || !r.is_alive(r.jam.track) {
+        r.jam.on = false
+        r.jam.left = 0.0
+        return
+    }
+    let path = r.tracks[r.jam.track].sound.path.clone()
+    let .Some(kind) = jam_kind(path) else {
+        r.jam.on = false
+        return
+    }
+    r.jam.left -= dt
+    if r.jam.left > 0.0 { return }
+    r.jam.left = r.jam_period()
+    let step = r.jam.step
+    r.jam.step = (step + 1) % STEPS
+    let track = r.jam.track.to_u8()
+    if kind == .Drums { r.outbox.push(.Preview { track, pitch: DRUM_PITCH[step], vel: DRUM_VEL[step] }) }
+    else { r.outbox.push(.Preview { track, pitch: jam_pitch(r, step), vel: SYNTH_VEL[step] }) }
+}

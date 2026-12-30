@@ -90,6 +90,7 @@ pub fn Roll.preset_of(r: Roll, track: u64) -> Option<(u64, bool)> {
 }
 
 pub fn Roll.set_preset(mut r: Roll, track: u64, i: u64) {
+    r.finish_preview()
     let all = presets_of(r, track)
     if i >= all.len() { return }
     for k in 0..all[i].params.len() { r.set_param(track, k, all[i].params[k]) }

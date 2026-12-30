@@ -259,6 +259,10 @@ pub struct Roll {
     browser: Browser = Browser {}
     /// Instruments chosen that are still being loaded.
     coming: Vec<Coming> = []
+    /// What is being heard before it is put on a track: `src/preview.blood`.
+    preview: Preview = Preview {}
+    /// A pattern on repeat for trying out a sound: `src/jam.blood`.
+    jam: Jam = Jam {}
 }
 
 pub fn Roll.grid_h(r: Roll) -> f32 { std.num.max(r.place(.Notes).h - TOP, 1.0) }
@@ -341,6 +345,8 @@ pub fn Roll.param(r: Roll, i: u64, k: u64) -> u32 {
 pub fn Roll.set_param(mut r: Roll, i: u64, k: u64, value: u32) {
     let v = std.num.min(value, 1000)
     if k >= daw.inst.PARAMS || r.param(i, k) == v { return }
+    // A control moved now is newer than a preview sounding: its old value must not come back later.
+    r.finish_preview()
     // The ones before it keep what they had.
     for j in r.tracks[i].sound.params.len()..=k {
         let was = r.param(i, j)
@@ -438,6 +444,10 @@ pub enum Msg {
     /// Turns the computer keyboard into a piano, or back.
     Piano
     Do { wish: Wish }
+    /// Frames what is in view: the clip of the notes, or the whole song.
+    Fit
+    /// Starts or stops a pattern on repeat on the track in front.
+    Jam
     Help
     /// The list of buffers, where that of "File" was.
     Buffers
@@ -479,6 +489,7 @@ fn Roll.loop_clip(mut r: Roll) {
 /// Starts or stops the loop.
 pub fn play(mut r: Roll) {
     r.playing = !r.playing
+    if r.playing { r.jam.on = false }
     // Stopping also ends the recording.
     if !r.playing {
         r.record = false
@@ -640,6 +651,8 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Humanise => r.humanise()
         .Piano => r.toggle_piano()
         .Do { wish } => r.wish = .Some(wish)
+        .Fit => r.fit_view()
+        .Jam => r.toggle_jam()
         .Help => r.show_help()
         .Buffers => {
             let p = r.place(.Bar)

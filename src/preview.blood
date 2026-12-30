@@ -1,0 +1,95 @@
+/// Hearing a preset from the browser before it is put on a track. The track's own instrument plays
+/// it, with its controls moved for a moment; the song, its undo and what the track is set to do not
+/// change. The controls are put back after the note, or as soon as another preset is asked for or a
+/// control moves.
+namespace daw.roll
+
+struct Held { track: u64, params: Vec<u32> }
+
+pub struct Preview {
+    /// The track that is sounding the preset, and its controls as they were.
+    held: Option<Held> = .None
+    /// Seconds until they are put back.
+    left: f32 = 0.0
+}
+
+/// How long a preset is heard before the track is as it was. A preview note lasts 200 ms.
+const HEARD_S: f32 = 0.26
+
+/// Whether a track playing `path` can sound one of its presets.
+fn playable_preset(path: str) -> Option<daw.inst.Kind> {
+    if daw.inst.is_plugin(path) { return .None }
+    let kind = daw.inst.Kind.of(path)
+    if kind == .Sampler { .None } else { .Some(kind) }
+}
+
+/// The track that will sound it: the one in front if it plays that instrument, else the first that
+/// does. Tracks that are muted, or out of a solo, give way to ones that can be heard.
+fn Roll.preview_track(r: Roll, kind: daw.inst.Kind) -> Option<u64> {
+    let (loud, quiet): (Option<u64>, Option<u64>) = (.None, .None)
+    for i in 0..r.tracks.len() {
+        if !r.is_alive(i) { continue }
+        let path = r.tracks[i].sound.path.clone()
+        if daw.inst.is_plugin(path) || daw.inst.Kind.of(path) != kind { continue }
+        if r.level_of(i) > 0 {
+            if i == r.cur { return .Some(i) }
+            if loud is .None { loud = .Some(i) }
+        } else if quiet is .None { quiet = .Some(i) }
+    }
+    match loud {
+        .Some(i) => .Some(i)
+        .None => quiet
+    }
+}
+
+/// Hears the preset of a browser line, if the line is one.
+pub fn Roll.audition(mut r: Roll, node: u64) {
+    if node >= r.browser.nodes.len() { return }
+    let .Preset { index } = r.browser.nodes[node].item else { return }
+    let path = r.browser.nodes[node].path.clone()
+    let .Some(kind) = playable_preset(path) else { return }
+    let all = daw.inst.presets(kind)
+    if index >= all.len() { return }
+    let .Some(track) = r.preview_track(kind) else {
+        r.says = if kind == .Drums { "A track playing a drum kit is needed to hear this" } else { "A track playing our synth is needed to hear this" }
+        return
+    }
+    let wanted = all[index].params.clone()
+    r.finish_preview()
+    let prev: Vec<u32> = []
+    for k in 0..wanted.len() { prev.push(r.param(track, k)) }
+    for k in 0..wanted.len() {
+        if wanted[k] != prev[k] { r.outbox.push(.Param { track: track.to_u8(), index: k.to_u8(), value: wanted[k] }) }
+    }
+    if kind == .Drums {
+        r.outbox.push(.Preview { track: track.to_u8(), pitch: 36, vel: 100 })
+        r.outbox.push(.Preview { track: track.to_u8(), pitch: 38, vel: 90 })
+    } else {
+        let low = std.text.lower(all[index].name)
+        let root: u8 = if std.text.contains(low, "bass") { 48 } else { 60 }
+        r.outbox.push(.Preview { track: track.to_u8(), pitch: root, vel: 100 })
+        r.outbox.push(.Preview { track: track.to_u8(), pitch: root + 7, vel: 80 })
+    }
+    r.preview.held = .Some(Held { track, params: prev })
+    r.preview.left = HEARD_S
+}
+
+/// Puts the controls of the track back, if a preset is sounding.
+pub fn Roll.finish_preview(mut r: Roll) {
+    let held: Option<Held> = std.mem.replace(mut r.preview.held, Option.None)
+    let .Some(h) = held else { return }
+    r.preview.left = 0.0
+    for k in 0..h.params.len() {
+        r.outbox.push(.Param { track: h.track.to_u8(), index: k.to_u8(), value: h.params[k] })
+    }
+}
+
+/// Whether a preset is sounding on a track now.
+pub fn Roll.preview_sounding(r: Roll) -> bool { r.preview.held is .Some(_) }
+
+/// Counts down the note. Called from the window's loop every frame.
+pub fn Roll.tick_preview(mut r: Roll, dt: f32) {
+    if r.preview.held is .None { return }
+    r.preview.left -= dt
+    if r.preview.left <= 0.0 { r.finish_preview() }
+}

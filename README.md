@@ -17,7 +17,8 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - Automation for any knob, of a track, the master, the effects or the instrument.
 - An AI can write in the open song through MCP, if you set it up. Every change can be undone.
 - Songs are `.vein` files: plain text that you can read and compare.
-- A browser with instruments, presets, plugins and samples to drag onto a track.
+- A browser with instruments, presets, plugins and samples to drag onto a track. Click a preset to
+  hear it before you keep it.
 - MIDI keyboards, or the computer's own, to play and to record. Metronome and quantise.
 - Export to 24-bit WAV, from the window or the command line. `.mid` files in and out.
 - The tracks are played on several cores.
@@ -101,6 +102,11 @@ With several windows open, it works on the last one opened.
 On the piano roll, click to draw a note, drag it to move it, drag its end to stretch it and right
 click to erase it.
 
+Click a preset in the browser to hear it for a moment on a track that plays that instrument; nothing
+in the song changes. Double click to keep it. Z fits the clip of the notes, or the whole song in the
+arrangement, in the window. J plays a short pattern on the track that is shown, in the key and scale,
+until you press it again or play the song.
+
 The key, the scale, the chords and the swing are over the piano roll. What is already written never
 moves by itself: "Move the notes to it", in the list of scales, does that. Turn up "Duck" in the mixer
 and the track gives way each time the kick plays; right click on it to choose another track.
@@ -124,6 +130,7 @@ L loops the clip that is shown, from its start: handy to hear one clip while you
 | Arrows, Shift+Up or Down | Move the selection, by an octave |
 | Ctrl+E, F2 | Split a clip, name it or its track |
 | R | Record |
+| J | Jam on this track |
 | Q, H | Move to the grid, make it less exact |
 | A, L | Show or hide the automation band, loop the clip shown |
 | Ctrl+K | Play with the letters: A to P are notes, Z and X change the octave, C and V how hard |
@@ -131,6 +138,7 @@ L loops the clip that is shown, from its start: handy to hear one clip while you
 | Alt | Ignore the grid and the scale |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+wheel | Zoom |
+| Z | Fit what is shown |
 | E | The instrument's window or controls |
 | Page Up, Page Down | Previous or next track |
 | Tab, Ctrl+M | Change view, mixer |

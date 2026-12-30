@@ -375,7 +375,10 @@ fn Roll.browser_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
         if r.clicks == 1 || arrow { r.browser.turn(i, !r.browser.nodes[i].open) }
         let _ = r.browser_ready()
     } else if r.clicks == 2 { r.use_node(i, r.cur) }
-    else { r.browser.carry = .Some(Carry { node: i, x, y }) }
+    else {
+        if r.browser.nodes[i].item is .Preset { r.audition(i) } else { r.finish_preview() }
+        r.browser.carry = .Some(Carry { node: i, x, y })
+    }
 }
 
 /// The pointer moved, with that button still down.
@@ -467,6 +470,7 @@ fn Roll.use_node(mut r: Roll, i: u64, track: u64) {
 /// Has a track play on an instrument, with one of its presets if there is one. When it has to be
 /// loaded first, `Roll.arrived` does the rest.
 pub fn Roll.play_on(mut r: Roll, track: u64, path: str, preset: Option<u64>) {
+    r.finish_preview()
     let already = r.coming.any({ c => c.track == track && c.path == path })
     let other = !already && r.coming.any({ c => c.track == track })
     r.coming.retain() { c => c.track != track }

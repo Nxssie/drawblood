@@ -111,3 +111,13 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - Usa la skill `blood` antes de tocar `.blood`.
 - El callback de audio no aloca, no bloquea y no hace I/O.
 - Pregunta antes de instalar paquetes del sistema.
+
+## Sonido, escucha y jam (2026-12-30, rama `v0.2-sound`)
+
+- `src/synth.blood`: un LFO lento (`life`) mueve el ancho de pulso y la deriva de cada copia (`tone.pwm`, `tone.drift` por voz); la velocidad además oscurece el filtro. Presets retocados: Warm Keys, Round Bass, Saw Lead, Pluck, Muted Pluck, Bell y Air Pad. Sus números están también en `demo/make.py`: si cambian en `presets()`, regenera `demo/demo.vein`.
+- `src/preview.blood`: clic simple en un preset del navegador lo suena en una pista que use ese instrumento (la actual si vale; si no, la primera viva y audible). Manda los `Cmd.Param` del preset y un `Cmd.Preview`, y devuelve los mandos a los 0,26 s (`Roll.tick_preview` se llama desde `daw.win.sync`), al elegir otro preset, al cambiar de instrumento o al mover un control (`Roll.set_param`). No toca `Roll.tracks`, ni `undo`, ni `dirty`. `drive` `say` muestra `dirty=` y `preview=`; `engine` muestra `sounding=`.
+- `src/zoom.blood`: `Z` (sin Ctrl) encuadra lo que se ve: en el piano roll el clip mostrado (`Roll.frame_notes`, ahora público) y en la canción todos los clips (o el bucle si no hay clips). En el mezclador no hace nada. `Msg.Fit` en `src/roll.blood`.
+- `src/jam.blood`: `J` enciende o apaga un patrón de corcheas con `Cmd.Preview` en la pista actual: en nuestro sinte sigue la raíz y la escala de la canción; en la batería alterna bombo, caja y charles. No toca notas, undo ni `dirty`, y se apaga al darle a Play, al sonar la canción, si la pista se calla (M/S/solo) o se quita. `Msg.Jam` y campo `Roll.jam`; `tick_jam` va junto a `tick_preview` en `daw.win.sync`. No toca `vein`: no añade líneas ni versiones (la v5 con `curve` es de otra rama; esto sigue igual si llega una v6).
+- Cambios mínimos en `src/roll.blood`: campos `preview` y `jam`; `Msg.Fit` y `Msg.Jam`; `set_param` cancela la escucha; `play` apaga el jam. En `src/paint.blood` las teclas `z`, `Z` y `j` van dentro de `if !r.piano.on` para no pisar el piano de letras. `src/drive.blood` añade `dirty=`, `preview=`, `jam=` a `say` y `sounding=` a `engine`.
+- Las probé con `drive` (capturas y `say`/`engine`): el preset no cambia `dirty` ni crea undo; `Z` encuadra clip y canción; el jam suena y se apaga. El sinte nuevo sonó en la demo a -18,1 LUFS (antes -18,5), sin clipping.
+

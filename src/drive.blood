@@ -160,7 +160,7 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
         else if o[0] == "say" {
             let n: u64 = 0
             for k in r.tracks[r.cur].notes { if k.len > 0 { n += 1 } }
-            std.sys.Stdio.eprintln("track=${r.cur}/${r.tracks.len()} notes=$n selected=${r.selected()} tempo=${r.tempo} loop=${r.loop_from}+${r.loop_ticks} head=${r.head} undo=${r.undo.len()} says='${r.says}'")
+            std.sys.Stdio.eprintln("track=${r.cur}/${r.tracks.len()} notes=$n selected=${r.selected()} tempo=${r.tempo} loop=${r.loop_from}+${r.loop_ticks} head=${r.head} undo=${r.undo.len()} dirty=${r.dirty} preview=${r.preview_sounding()} jam=${r.jam.on} says='${r.says}'")
         } else if o[0] == "wait" {
             let until = std.perf.now_ns() + x.to_u64() * 1_000_000
             while std.perf.now_ns() < until {
@@ -183,7 +183,9 @@ pub fn run(script: str, mut r: daw.roll.Roll, mut f: daw.files.Files, wires: daw
                 for note in p.notes { if note.len > 0 { n += 1 } }
                 if p.plugin is .Some(_) { plugins += 1 }
             }
-            std.sys.Stdio.eprintln("engine notes=$n plugins=$plugins playing=${voice.song.playing} tempo=${voice.song.tempo} title='${f.title(k)}' slowest_us=${slowest / 1000}")
+            let sounding: u64 = 0
+            for p in voice.song.parts { if p.synth.own.active() { sounding += 1 } }
+            std.sys.Stdio.eprintln("engine notes=$n plugins=$plugins sounding=$sounding playing=${voice.song.playing} tempo=${voice.song.tempo} title='${f.title(k)}' slowest_us=${slowest / 1000}")
             slowest = 0
         } else if o[0] == "time" {
             let _ = r.song_ready(1)

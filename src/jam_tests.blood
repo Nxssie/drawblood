@@ -1,0 +1,90 @@
+/// The pattern on repeat for trying out a sound.
+namespace daw.roll
+
+priv fn jm_hey(mut r: Roll, m: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut r, m, mut cmds)
+}
+
+/// The pitches of `n` steps from now.
+priv fn jm_pitches(mut r: Roll, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n {
+        r.outbox = []
+        r.tick_jam(r.jam_period())
+        assert r.outbox.len() == 1
+        match r.outbox[0] {
+            .Preview { pitch, .. } => out.push(pitch)
+            _ => assert false
+        }
+    }
+    out
+}
+
+test "J starts a jam of preview notes and J stops it, with nothing changed in the song" {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Full, view: .Notes }
+    jm_hey(mut r, .Jam)
+    assert r.jam.on && r.jam.track == 0 && !r.dirty && r.undo.is_empty() && r.outbox.is_empty()
+    r.tick_jam(0.0)
+    assert r.outbox.len() == 1 && r.outbox[0] is .Preview { track: 0, .. }
+    r.outbox = []
+    r.tick_jam(0.01)
+    assert r.outbox.is_empty()
+    r.tick_jam(r.jam_period())
+    assert r.outbox.len() == 1
+    assert r.undo.is_empty() && !r.dirty
+    // It starts over after eight steps.
+    let pitches = jm_pitches(mut r, STEPS * 2)
+    assert pitches.len() == STEPS * 2 && pitches[0] == pitches[STEPS] && pitches[3] == pitches[STEPS + 3]
+    jm_hey(mut r, .Jam)
+    assert !r.jam.on
+    r.outbox = []
+    r.tick_jam(1.0)
+    assert r.outbox.is_empty() && !r.dirty && r.undo.is_empty()
+}
+
+test "a synth jam follows the scale and the root of the song" {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Full, view: .Notes, tune: Tune { root: 2, kind: 2 } }
+    jm_hey(mut r, .Jam)
+    let pitches = jm_pitches(mut r, STEPS)
+    let l = r.tune.ladder()
+    assert pitches[0] == 62 && !pitches.contains(63)
+    for p in pitches {
+        assert l.has(p.to_u64()) && p >= 48 && p <= 84
+    }
+}
+
+test "a drum jam plays the kick, snare and hat in turn" {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Full, view: .Notes }
+    r.tracks[0].sound.path = daw.inst.DRUMS.clone()
+    jm_hey(mut r, .Jam)
+    let pitches = jm_pitches(mut r, STEPS)
+    assert pitches == [36, 42, 38, 42, 36, 42, 38, 42]
+    assert !r.dirty && r.undo.is_empty()
+}
+
+test "a jam stops when the song plays, and does not start on plugins or samples" {
+    let r = Roll { w: 1280.0, h: 800.0 }
+    jm_hey(mut r, .Jam)
+    assert r.jam.on
+    r.playing = true
+    r.outbox = []
+    r.tick_jam(0.0)
+    assert !r.jam.on && r.outbox.is_empty()
+    r.playing = false
+    r.tracks[0].sound.path = "/v/Zeta.vst3"
+    jm_hey(mut r, .Jam)
+    assert !r.jam.on && !r.says.is_empty() && r.undo.is_empty()
+    r.tracks[0].sound.path = "/music/a.wav"
+    jm_hey(mut r, .Jam)
+    assert !r.jam.on
+    jm_hey(mut r, .PlayStop)
+    assert r.playing && !r.jam.on
+}
+
+test "a muted track does not start a jam" {
+    let r = Roll { w: 1280.0, h: 800.0 }
+    r.tracks[0].mute = true
+    jm_hey(mut r, .Jam)
+    assert !r.jam.on && !r.says.is_empty()
+}
