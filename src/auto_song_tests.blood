@@ -30,12 +30,12 @@ test "a level curve moves a track along the song, and taking it away gives it ba
         assert peaks[4] > 0.005 && peaks[95] * 3.0 < peaks[4]
         s.apply(.Stop)
         s.apply(.ClearCurve { target: 0 })
+        assert s.parts[0].strip.auto < 0.0
         s.apply(.Level { track: 0, level: 800 })
         s.apply(.Play)
         let again = run(mut s, 10)
         assert again[5] > peaks[95] * 2.0
-    }
-}
+    }}
 
 test "master, effects and the instrument follow their curves too" {
     provide { std.Unsafe } {
@@ -64,4 +64,127 @@ test "curves come out of the queue as they went in" {
     assert l.push(.ClearCurve { target: 486 }) && l.push(.Set { track: 15, slot: 16383, note: Note { start: 1_000_000_000, len: 2, pitch: 1, vel: 2 } })
     assert l.pop() == .Some(.ClearCurve { target: 486 })
     assert l.pop() == .Some(.Set { track: 15, slot: 16383, note: Note { start: 1_000_000_000, len: 2, pitch: 1, vel: 2 } })
+}
+
+test "the engine's curve has nothing before the first point, and keeps the last after it" {
+    let s = Song.new(TEMPO, 30720)
+    put(mut s, 0, [(960, 1000)])
+    assert s.curves[0].at(0) is .None && s.curves[0].at(959) is .None
+    assert s.curves[0].at(960) == .Some(1.0) && s.curves[0].at(90_000) == .Some(1.0)
+}
+
+test "before the first point the knobs stay, after the last the curve keeps its last value" {
+    provide { std.Unsafe } {
+        let s = Song.new(TEMPO, 30720)
+        s.apply(.Level { track: 0, level: 800 })
+        s.apply(.Pan { track: 0, pan: 1200 })
+        s.apply(.Reverb { track: 0, send: 200 })
+        s.apply(.Delay { track: 0, send: 100 })
+        s.apply(.Drive { track: 0, value: 300 })
+        s.apply(.Duck { track: 0, value: 300 })
+        s.apply(.Master { level: 600 })
+        s.apply(.Effect { index: 2, value: 250 })
+        s.apply(.Param { track: 0, index: 8, value: 400 })
+        put(mut s, 0, [(960, 1000)])
+        put(mut s, 1, [(960, 0)])
+        put(mut s, 2, [(960, 500)])
+        put(mut s, 3, [(960, 800)])
+        put(mut s, 4, [(960, 1000)])
+        put(mut s, 5, [(960, 400)])
+        put(mut s, 96, [(960, 1000)])
+        put(mut s, 99, [(960, 1000)])
+        put(mut s, 103 + 8, [(960, 1000)])
+        s.apply(.Play)
+        // One cycle is 128 frames, 5.12 ticks: still before 960.
+        let _ = run(mut s, 1)
+        assert s.parts[0].strip.auto < 0.0 && (s.parts[0].now.level - 0.8).abs() < 0.001
+        assert (s.parts[0].now.pan - 0.2).abs() < 0.001 && (s.parts[0].grit.to - 0.3).abs() < 0.001
+        assert (s.parts[0].now.reverb - 0.2).abs() < 0.001 && (s.parts[0].now.delay - 0.1).abs() < 0.001 && (s.parts[0].now.duck - 0.3).abs() < 0.001
+        assert (s.bus.level - 0.6).abs() < 0.001 && s.bus.effects.reverb_level == 250
+        assert (s.parts[0].synth.own.synth.goal[8] - 0.4).abs() < 0.001
+        // Past the only point, all of them hold its value.
+        let _ = run(mut s, 400)
+        assert s.parts[0].strip.auto > 0.99 && s.parts[0].now.pan < -0.99 && s.parts[0].grit.to > 0.99
+        assert (s.parts[0].now.reverb - 0.5).abs() < 0.001 && (s.parts[0].now.delay - 0.8).abs() < 0.001 && (s.parts[0].now.duck - 0.4).abs() < 0.001
+        assert s.bus.level > 0.99 && s.bus.effects.reverb_level == 1000
+        assert s.parts[0].synth.own.synth.goal[8] > 0.99
+        // Back at the start, the knobs are back.
+        s.apply(.Stop)
+        s.apply(.Seek { tick: 0 })
+        s.apply(.Play)
+        let _ = run(mut s, 1)
+        assert s.parts[0].strip.auto < 0.0 && (s.parts[0].now.level - 0.8).abs() < 0.001
+        assert (s.parts[0].now.pan - 0.2).abs() < 0.001 && (s.parts[0].grit.to - 0.3).abs() < 0.001
+        assert (s.parts[0].now.reverb - 0.2).abs() < 0.001 && (s.parts[0].now.delay - 0.1).abs() < 0.001 && (s.parts[0].now.duck - 0.3).abs() < 0.001
+        assert (s.bus.level - 0.6).abs() < 0.001 && s.bus.effects.reverb_level == 250
+        assert (s.parts[0].synth.own.synth.goal[8] - 0.4).abs() < 0.001
+    }
+}
+
+test "taking a curve away puts the knobs back, and params_used forgets the instrument" {
+    provide { std.Unsafe } {
+        let s = Song.new(TEMPO, 30720)
+        s.apply(.Pan { track: 0, pan: 1000 })
+        s.apply(.Drive { track: 0, value: 200 })
+        s.apply(.Master { level: 500 })
+        s.apply(.Effect { index: 2, value: 100 })
+        s.apply(.Param { track: 0, index: 8, value: 350 })
+        put(mut s, 1, [(0, 0)])
+        put(mut s, 4, [(0, 1000)])
+        put(mut s, 96, [(0, 1000)])
+        put(mut s, 99, [(0, 1000)])
+        put(mut s, 103 + 8, [(0, 1000)])
+        assert s.params_used
+        s.apply(.Play)
+        let _ = run(mut s, 2)
+        assert s.parts[0].now.pan < -0.99 && s.parts[0].grit.to > 0.99
+        assert s.bus.level > 0.999 && s.bus.effects.reverb_level == 1000
+        assert s.parts[0].synth.own.synth.goal[8] > 0.99
+        s.apply(.Stop)
+        for t in [1u16, 4, 96, 99, 103 + 8] { s.apply(.ClearCurve { target: t }) }
+        assert !s.params_used
+        assert (s.parts[0].grit.to - 0.2).abs() < 0.001
+        assert (s.bus.level - 0.5).abs() < 0.001 && s.bus.effects.reverb_level == 100
+        assert (s.parts[0].synth.own.synth.goal[8] - 0.35).abs() < 0.001
+        // A curve of another instrument control keeps the flag; clearing it clears the flag.
+        put(mut s, 103, [(0, 500)])
+        assert s.params_used
+        s.apply(.ClearCurve { target: 103 + 8 })
+        assert s.params_used
+        s.apply(.ClearCurve { target: 103 })
+        assert !s.params_used
+    }
+}
+
+test "a curve batch only takes points in order from slot zero" {
+    let s = Song.new(TEMPO, 30720)
+    s.apply(.Curve { target: 0, slot: 1, tick: 10, value: 500 })
+    assert s.curves[0].count == 0
+    s.apply(.Curve { target: 0, slot: 0, tick: 0, value: 100 })
+    s.apply(.Curve { target: 0, slot: 1, tick: 10, value: 500 })
+    assert s.curves[0].count == 2 && s.curves[0].points[1].value == 500
+    s.apply(.Curve { target: 0, slot: 3, tick: 30, value: 700 })
+    assert s.curves[0].count == 2
+    s.apply(.ClearCurve { target: 0 })
+    assert s.curves[0].count == 0
+    s.apply(.Curve { target: 600, slot: 0, tick: 0, value: 500 })
+    assert s.curves[0].count == 0
+}
+
+test "every command crosses the three-word queue" {
+    let l = Link.new()
+    let n = Note { start: 1234, len: 567, pitch: 60, vel: 90 }
+    let sw = Swing { part: 67, eighths: true }
+    let all: Vec<Cmd> = [
+        .Set { track: 15, slot: 16383, note: n }, .Play, .Stop, .Seek { tick: 1234567 }, .Preview { track: 7, pitch: 127, vel: 1 }
+        .Tempo { tempo: 99900 }, .Swing { swing: sw }, .Loop { from: 3840, ticks: 9_984_000 }, .Level { track: 15, level: 1234 }
+        .Pan { track: 2, pan: 2000 }, .Reverb { track: 3, send: 10 }, .Delay { track: 4, send: 999 }, .Drive { track: 5, value: 321 }
+        .Duck { track: 6, value: 654 }, .KeyTrack { track: 9, kick: true }, .Master { level: 700 }, .Param { track: 15, index: 23, value: 1000 }
+        .Host { track: 7 }, .Click { on: true }, .Arm { track: 9 }, .Key { pitch: 127, vel: 1, on: false }, .Effect { index: 5, value: 1000 }
+        .Load, .Curve { target: 486, slot: 255, tick: 1_000_000_000, value: 1000 }, .ClearCurve { target: 486 }
+    ]
+    for c in all {
+        assert l.push(c) && l.pop() == .Some(c)
+    }
+    assert l.pop() is .None && l.idle()
 }

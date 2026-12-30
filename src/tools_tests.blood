@@ -169,3 +169,67 @@ test "an audio track is seen as audio, and its instrument stays" {
     assert good(mut r, "get_notes", r#"{"track":2}"#) == "[]"
     assert good(mut r, "erase_notes", r#"{"track":2,"from":0,"to":8}"#).starts_with("0 notes erased")
 }
+
+test "automation talks about every target the same way it listens" {
+    let r = song()
+    let _ = good(mut r, "add_track", r#"{"name":"Lead"}"#)
+    let names = [
+        "master", "reverb size", "reverb damp", "reverb level", "delay time", "delay repeat", "delay level"
+        "track 1 level", "track 1 pan", "track 1 rev", "track 1 dly", "track 1 drive", "track 1 duck"
+        "track 1 reverb", "track 1 delay", "delay feedback", "track 1 cutoff", "track 2 shape 1"
+    ]
+    for name in names {
+        let said = good(mut r, "set_automation", "{\"target\":\"$name\",\"points\":[[0,0.5]]}")
+        assert said.starts_with("Automation of ") && said.ends_with("1 note")
+    }
+    assert r.curves.len() == 15
+    let seen = good(mut r, "get_song", "{}")
+    for name in ["master", "reverb size", "reverb damp", "reverb level", "delay time", "delay repeat", "delay level", "track 1 level", "track 1 pan", "track 1 rev", "track 1 dly", "track 1 drive", "track 1 duck", "track 1 cutoff", "track 2 shape 1"] {
+        assert seen.contains("\"target\":\"$name\"")
+    }
+    assert !seen.contains("delay size") && !seen.contains("delay damp")
+    // Every name get_song gives is one set_automation takes again.
+    for name in ["delay time", "delay repeat", "delay level", "track 2 shape 1", "track 1 cutoff"] {
+        let said = good(mut r, "set_automation", "{\"target\":\"$name\",\"points\":[[0,1]]}")
+        assert said.starts_with("Automation of $name: ")
+    }
+    assert r.curves.len() == 15
+    // A curve of a track that is not alive is not in get_song, and does not crash it.
+    r.curves.push(daw.curve.Curve { target: 6, points: [daw.curve.Point { tick: 0, value: 500 }] })
+    r.curves.push(daw.curve.Curve { target: 103 + 24 * 5, points: [daw.curve.Point { tick: 0, value: 500 }] })
+    let seen = good(mut r, "get_song", "{}")
+    assert !seen.contains("track 3") && !seen.contains("track 6")
+}
+
+test "automation takes back an empty list and refuses what it cannot draw" {
+    let r = song()
+    let _ = good(mut r, "set_automation", r#"{"target":"master","points":[[0,0.5],[4,1]]}"#)
+    assert r.curves.len() == 1
+    r.outbox = []
+    assert good(mut r, "set_automation", r#"{"target":"master","points":[]}"#) == "Automation of master taken away"
+    assert r.curves.is_empty()
+    assert r.outbox.any({ c => c == .ClearCurve { target: 96 } }) && r.outbox.any({ c => c == .Master { level: 700 } })
+    assert good(mut r, "get_song", "{}").contains("\"automation\":[]")
+    for bad in [
+        r#"{"target":"track 1 drive","points":[[4,0.5],[0,0.6]]}"#
+        r#"{"target":"track 1 drive","points":[[0,0.5],[0,0.5]]}"#
+        r#"{"target":"master","points":[[0,0.5,1]]}"#
+        r#"{"target":"master","points":[[0,1.1]]}"#
+        r#"{"target":"master","points":[[0,-0.1]]}"#
+        r#"{"target":"reverb nope","points":[[0,0.5]]}"#
+    ] {
+        let (ok, said) = run(mut r, "set_automation", bad)
+        if !ok { assert !said.is_empty() }
+    }
+    assert r.curves.is_empty()
+    let pts: Vec<str> = []
+    for i in 0..257u64 { pts.push("[${i},0.5]") }
+    let (ok, said) = run(mut r, "set_automation", "{\"target\":\"track 1 pan\",\"points\":[${std.text.join(pts, ",")}]}")
+    assert !ok && said.contains("256")
+    assert r.curves.is_empty()
+    let ok_pts: Vec<str> = []
+    for i in 0..256u64 { ok_pts.push("[${i},0.5]") }
+    let said = good(mut r, "set_automation", "{\"target\":\"track 1 pan\",\"points\":[${std.text.join(ok_pts, ",")}]}")
+    assert said == "Automation of track 1 pan: 256 notes"
+    assert r.curves.len() == 1 && r.curves[0].points.len() == 256
+}
