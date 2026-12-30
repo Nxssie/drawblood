@@ -20,7 +20,7 @@ priv fn Program.new(path: str) -> Program {
 }
 
 /// Some frames, with the realtime thread between them. Returns whether the window is still open.
-priv fn Program.frames(mut p: Program, d: Desktop) -> bool needs { std.sys.Stdio } {
+priv fn Program.frames(mut p: Program, d: Desktop) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     for _ in 0..8u64 {
         if !step(mut p.f, mut p.r, mut p.k, d.link, d.w) { return false }
         let _ = daw.win.sync(mut p.r, d.link, 1000.0, 0.007)

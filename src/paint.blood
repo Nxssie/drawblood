@@ -260,8 +260,9 @@ fn bar_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32) {
                 marks.push(mark_in(at, .Stop, TEXT))
             }
             .Record => {
-                switch(mut v, "", at, lit_if(r.record, RECORD), hot)
-                marks.push(mark_in(at, .Record, if r.record { DARK } else { RECORD }))
+                let lit = r.record || r.recording_audio()
+                switch(mut v, "", at, lit_if(lit, RECORD), hot)
+                marks.push(mark_in(at, .Record, if lit { DARK } else { RECORD }))
             }
             .LoopFrom => {
                 marks.push(Mark { icon: .Loop, x: at.x - 11.0, y: at.y + at.h * 0.5, color: FAINT })

@@ -14,6 +14,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - A session view like a clip launcher: launch the arrangement's clips from a grid of scenes and
   tracks, looping live until stopped.
 - Audio tracks play a WAV file laid on the timeline as a clip, at its own pitch and length.
+- Record the default input onto an audio track: R makes a new take clip where playback starts.
 - Scales: new and moved notes land on the one you choose, and one click can draw a whole chord.
 - Swing, and a key that makes notes a little less exact.
 - A mixer with volume, pan, reverb, delay, distortion, compression, and tracks that give way to the kick.
@@ -100,6 +101,13 @@ track is silent. Its volume, pan, sends, distortion, compression, duck, mute, so
 track's. Notes cannot be drawn on it, and its instrument is the file: `.vein` files keep its path,
 relative to the song's folder when the file is inside it. If the file is missing the song opens with
 that track silent and says so.
+
+On an audio track, R records the default input (whatever PipeWire uses as its default source,
+usually the microphone or line input) as a new take. From stopped it counts a bar in first as for
+notes; R again, Space or Stop finishes the take. The WAV is 24-bit stereo 48 kHz, saved next to the
+song as `<song> - take N.wav`, or under `~/.local/state/drawblood/takes/take-<time>.wav` if the song
+has no name yet, and becomes one clip from where playback started. There is no input monitoring
+while recording, and the take is not latency-compensated.
 
 VST3 plugins are looked for in `~/.vst3`, `/usr/lib/vst3` and `/usr/local/lib/vst3`.
 
@@ -220,6 +228,8 @@ Settings are kept in `~/.config/drawblood/settings`, one per line.
 - Audio tracks play one WAV file per track, without time-stretching: changing the tempo moves where
   its clips start and end in time, it does not stretch the sound. Audio clips are moved, trimmed,
   split and erased in the arrangement, but not copied or pasted yet.
+- Recording audio has no input monitoring and no latency compensation; it captures the default
+  PipeWire source.
 - A plugin with random parts may not export exactly the same twice.
 
 ## Contributing

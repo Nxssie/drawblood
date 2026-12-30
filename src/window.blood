@@ -81,6 +81,7 @@ pub fn sync(mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, w: f32, 
     r.tick_preview(dt)
     r.tick_jam(dt)
     r.tick_countin(dt)
+    r.audio_go()
     let sent = link.with() { l =>
         let n: u64 = 0
         while n < r.outbox.len() && l.push(r.outbox[n]) { n += 1 }
@@ -116,7 +117,7 @@ fn Strain.broke(mut s: Strain, stats: std.sync.Shared<daw.out.Stats>, now: u64, 
 
 /// `keys` is from `daw.wl.prepare`. Runs the window until `f` says it can close, or for `m.secs` seconds when measuring. Returns 2
 /// if it could not open.
-pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires, hits: std.sync.Channel<daw.midi.Hit>, keys: u64, out: daw.out.Output) -> u8 needs { ui.WindowHost, daw.pw.Client, std.sys.Stdio, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } {
+pub fn run(mut r: daw.roll.Roll, mut m: Bench, mut f: daw.files.Files, mut k: daw.host.Desk, link: std.sync.Shared<daw.song.Link>, w: daw.files.Wires, hits: std.sync.Channel<daw.midi.Hit>, keys: u64, out: daw.out.Output) -> u8 needs { ui.WindowHost, daw.pw.Client, std.sys.Stdio, std.sys.Fs, std.sys.Clock, daw.wl.Wl, daw.vst3.Sys, std.Unsafe } {
     // The desktop knows the program, and its icon, by the first title.
     let title = "drawblood"
     let sh = ui.Window.open(r.w, r.h, title, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})

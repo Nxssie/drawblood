@@ -174,6 +174,12 @@ pub struct Roll {
     count_left: f32 = 0.0
     /// What is being recorded: `src/record.blood`.
     tape: Tape = Tape {}
+    /// Audio recording from the input, when the current track is an audio track.
+    rec_audio: Option<RecAudio> = .None
+    /// Orders for the capture thread that the window's loop has yet to send.
+    rec_audio_steps: Vec<RecStep> = []
+    /// A recorded take waiting for its WAV file to be loaded onto its track.
+    take: Option<TakeClip> = .None
     /// The computer keyboard as a piano: `src/piano.blood`.
     piano: Piano = Piano {}
     /// How loud each track is, and last the master: 1 is as loud as it goes.
@@ -555,6 +561,7 @@ pub fn play(mut r: Roll) {
     if r.counting() {
         r.count_left = 0.0
         if !r.playing { r.record = false }
+        r.cancel_armed_audio()
         r.says = "Count-in cancelled"
     }
     r.playing = !r.playing
@@ -562,6 +569,7 @@ pub fn play(mut r: Roll) {
     // Stopping also ends the recording.
     if !r.playing {
         r.record = false
+        r.stop_audio()
         r.set_alone(false)
         r.clear_session()
     }
