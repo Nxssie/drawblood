@@ -160,6 +160,10 @@ pub struct Roll {
     click: bool = false
     /// Keys played while the song plays become notes.
     record: bool = false
+    /// Plays a bar of clicks before recording, when recording starts from stopped.
+    count_in: bool = true
+    /// Seconds of that bar left, or 0 when it is not running.
+    count_left: f32 = 0.0
     /// What is being recorded: `src/record.blood`.
     tape: Tape = Tape {}
     /// The computer keyboard as a piano: `src/piano.blood`.
@@ -484,6 +488,8 @@ pub enum Msg {
     Jam
     /// Puts a marker at the playhead.
     Mark
+    /// Turns the count-in before recording on or off.
+    CountIn
     Help
     /// The list of buffers, where that of "File" was.
     Buffers
@@ -524,6 +530,12 @@ fn Roll.loop_clip(mut r: Roll) {
 
 /// Starts or stops the loop.
 pub fn play(mut r: Roll) {
+    // Playing or stopping now gives up a count-in that is still running.
+    if r.counting() {
+        r.count_left = 0.0
+        if !r.playing { r.record = false }
+        r.says = "Count-in cancelled"
+    }
     r.playing = !r.playing
     if r.playing { r.jam.on = false }
     // Stopping also ends the recording.
@@ -552,6 +564,7 @@ fn Roll.set_alone(mut r: Roll, on: bool) {
 }
 
 fn Roll.seek(mut r: Roll, tick: f32) {
+    r.drop_count_in()
     r.tape.takes = []
     r.head = std.num.clamp(tick, 0.0, r.loop_from + r.loop_ticks - 1.0)
     r.outbox.push(.Seek { tick: r.head.to_u32() })
@@ -640,6 +653,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Escape => {
             if r.typing is .Some(_) { r.typing = .None }
             else if r.menu is .Some(_) { r.menu = .None }
+            else if r.counting() { r.cancel_count_in() }
             else if r.selected() > 0 { r.sel = [] }
         }
         .All => r.select_all()
@@ -658,7 +672,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Redo => r.step_back(true)
         .Save => r.save = true
         .Editor => r.editor = true
-        .PlayStop => play(mut r)
+        .PlayStop => if r.counting() { r.cancel_count_in() } else { play(mut r) }
         .PlayAlone => r.play_alone()
         .Automate => r.toggle_auto()
         .LoopClip => r.loop_clip()
@@ -693,6 +707,11 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fit => r.fit_view()
         .Jam => r.toggle_jam()
         .Mark => r.mark_head()
+        .CountIn => {
+            r.count_in = !r.count_in
+            if !r.count_in && r.counting() { r.cancel_count_in() }
+            r.says = if r.count_in { "Count-in on" } else { "Count-in off" }
+        }
         .Help => r.show_help()
         .Buffers => {
             let p = r.place(.Bar)

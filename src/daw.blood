@@ -272,7 +272,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.F
         split: f.settings.browser, full: f.settings.browser_full, width: f.settings.browser_w, added: f.settings.folders.clone()
         home: std.sys.Env.var("HOME") ?? ""
     }
-    let r = daw.roll.Roll { layout: f.settings.layout, detail_h: f.settings.detail_h, velocity: true, instruments: [daw.inst.DRUMS.clone()], w: f.settings.w, h: f.settings.h, browser }
+    let r = daw.roll.Roll { layout: f.settings.layout, detail_h: f.settings.detail_h, velocity: true, instruments: [daw.inst.DRUMS.clone()], w: f.settings.w, h: f.settings.h, browser, count_in: f.settings.count_in }
     if r.layout == .Split {
         r.view = .Song
         r.detail = .Notes

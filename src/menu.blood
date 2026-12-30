@@ -29,12 +29,15 @@ pub struct Menu { what: Menus, x: f32, y: f32, skip: u64 = 0 }
 pub const MENU_W: f32 = 220.0
 pub const ITEM_H: f32 = 20.0
 
+/// The name of the line in "File" that turns the count-in on or off.
+const COUNT_IN: str = "Count-in before recording"
+
 /// The list under "File".
-const FILES: [(str, Msg); 14] = [
+const FILES: [(str, Msg); 15] = [
     ("New song   Ctrl+N", .Do { wish: .New }), ("Open...   Ctrl+O", .Do { wish: .Open }), ("Save   Ctrl+S", .Save), ("Save as...", .Do { wish: .SaveAs })
     ("Export song...   Ctrl+R", .Do { wish: .Export }), ("Export loop...", .Do { wish: .ExportLoop }), ("Export stems...", .Do { wish: .ExportStems })
     ("Import MIDI...", .Do { wish: .ImportMidi }), ("Export MIDI...", .Do { wish: .ExportMidi })
-    ("Open the demo song", .Do { wish: .Demo }), ("Change layout   Ctrl+L", .Relayout), ("Audio buffer...", .Buffers)
+    ("Open the demo song", .Do { wish: .Demo }), (COUNT_IN, .CountIn), ("Change layout   Ctrl+L", .Relayout), ("Audio buffer...", .Buffers)
     ("Keyboard shortcuts   F1", .Help), ("Quit   Ctrl+Q", .Quit)
 ]
 
@@ -49,7 +52,10 @@ pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
     let out: Vec<(str, bool)> = []
     match what {
         .Files => {
-            for f in FILES { out.push((f.0.clone(), false)) }
+            for f in FILES {
+                if f.0 == COUNT_IN { out.push(("$COUNT_IN   ${if r.count_in { "on" } else { "off" }}", r.count_in)) }
+                else { out.push((f.0.clone(), false)) }
+            }
             for path in r.recent { out.push((song_label(path), false)) }
         }
         .Instrument { track } => {

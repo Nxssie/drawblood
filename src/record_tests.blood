@@ -5,7 +5,7 @@ priv fn hit(pitch: u8, on: bool) -> daw.midi.Hit { daw.midi.Hit { pitch, vel: if
 
 /// Recording, with one bar of loop.
 priv fn tape() -> Roll {
-    let r = Roll { loop_ticks: 3840.0 }
+    let r = Roll { loop_ticks: 3840.0, count_in: false }
     r.toggle_record()
     assert r.playing && r.record
     r
@@ -131,7 +131,7 @@ test "quantise moves what is selected, or everything, in one step" {
 /// looks at it every `frame` cycles. The card says its cycles started `skew` frames before they did. Plays the keys of `keys`, each from one frame of the song to
 /// another, and returns the frames at which the track started a note, by a key or by itself.
 priv fn session(delay: u64, skew: u64, frame: u64, keys: [(u64, u64)], cycles: u64) -> (Vec<(u64, bool)>, Vec<daw.song.Note>) needs { std.Unsafe } {
-    let r = Roll { loop_ticks: 960.0 }
+    let r = Roll { loop_ticks: 960.0, count_in: false }
     let s = daw.song.Song.new(12000, 960)
     s.parts[0].synth.hosted = true
     let l = daw.song.Link.new()

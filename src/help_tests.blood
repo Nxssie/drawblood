@@ -31,6 +31,7 @@ test "every line of File does what it says" {
         assert (m is .Some(.Help)) == std.text.starts_with(name, "Keyboard")
         assert (m is .Some(.Buffers)) == std.text.starts_with(name, "Audio")
         assert (m is .Some(.Relayout)) == std.text.starts_with(name, "Change")
+        assert (m is .Some(.CountIn)) == std.text.starts_with(name, "Count-in")
     }
 }
 

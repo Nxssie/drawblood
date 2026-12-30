@@ -410,6 +410,7 @@ fn carry(mut r: daw.roll.Roll, move song: daw.roll.Roll) {
     song.detail_h = r.detail_h
     song.velocity = r.velocity
     song.click = r.click
+    song.count_in = r.count_in
     song.help = r.help
     song.buffer = r.buffer
     song.chord = r.chord
@@ -655,6 +656,8 @@ fn Files.come(mut f: Files, mut r: daw.roll.Roll, move song: daw.roll.Roll, move
     f.coming = .Some(song)
     f.quiet_at = 0
     r.playing = false
+    r.record = false
+    r.count_left = 0.0
     // The old song's last edits do not matter any more, but its volume does: it slides to
     // nothing during a cycle, so what was sounding does not click.
     r.outbox = [daw.song.Cmd.Stop, .Master { level: 0 }]
@@ -746,6 +749,7 @@ pub fn Files.close(mut f: Files, r: daw.roll.Roll, w: Wires) {
     f.settings.detail_h = r.detail_h
     f.settings.w = r.w
     f.settings.h = r.h
+    f.settings.count_in = r.count_in
     f.take_browser(r)
     f.keep(w)
 }
