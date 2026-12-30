@@ -122,10 +122,13 @@ fn look(r: daw.roll.Roll) -> str {
         let t: view daw.roll.Track = r.tracks[i]
         let (n, clips) = (0u64, Vec.new<Vec<f64>>())
         for one in t.notes { if one.len > 0 { n += 1 } }
-        for c in t.clips { clips.push([beats(c.start.to_f64()), beats(c.end().to_f64())]) }
+        if t.audio {
+            for c in t.audio_clips { if c.len > 0 { clips.push([beats(c.start.to_f64()), beats((c.start + c.len).to_f64())]) } }
+        } else { for c in t.clips { clips.push([beats(c.start.to_f64()), beats(c.end().to_f64())]) } }
         let preset: Option<str> = if r.preset_of(i) is .Some(p) { .Some(presets_of(t.sound.path)[p.0].clone()) } else { .None }
+        let instrument = if t.audio { "Audio ${daw.roll.label(t.sound.path)}" } else { daw.roll.label(t.sound.path) }
         tracks.push(SeenTrack {
-            track: tracks.len() + 1, name: t.name.clone(), instrument: daw.roll.label(t.sound.path), preset, notes: n, clips
+            track: tracks.len() + 1, name: t.name.clone(), instrument, preset, notes: n, clips
             volume_db: if t.level == 0 { .None } else { .Some(std.f64.floor(std.f64.log10(t.level.to_f64() / 1000.0) * 200.0 + 0.5) / 10.0) }, pan: part(t.pan) - 1.0, reverb: part(t.reverb), delay: part(t.delay), drive: part(t.drive), duck: part(t.duck), mute: t.mute, solo: t.solo
         })
     }
@@ -171,6 +174,7 @@ fn wipe(mut r: daw.roll.Roll, i: u64, from: u32, to: u32, pitch: Option<u64>) ->
 
 fn write(mut r: daw.roll.Roll, a: Write) -> str fails { Bad } {
     let i = seen(r, a.track)?
+    if r.tracks[i].audio { fail Bad { why: "${r.tracks[i].name} is an audio track: it plays a WAV file and has no notes" } }
     let notes: Vec<daw.song.Note> = []
     for n in a.notes {
         if n.pitch > 127 { fail Bad { why: "pitch ${n.pitch} is not between 0 and 127" } }
@@ -228,6 +232,9 @@ fn portion(what: str, v: f64) -> u32 fails { Bad } {
 
 fn change(mut r: daw.roll.Roll, a: Changed) -> str fails { Bad } {
     let i = seen(r, a.track)?
+    if r.tracks[i].audio && (a.instrument is .Some(_) || a.preset is .Some(_)) {
+        fail Bad { why: "${r.tracks[i].name} is an audio track: it plays a WAV file and has no instrument or preset" }
+    }
     let name = if a.name is .Some(n) { clean(n)? } else { r.tracks[i].name.clone() }
     let m = r.mixed(i)
     let had = m.path.clone()
