@@ -109,7 +109,10 @@ For automation, right click a knob in the mixer, or press A: a band appears unde
 song view. Click in it to add a point, drag a point to move it and right click one to take it away.
 Click the name in its head to draw another curve: the controls of the track being shown, the master
 and the effects. Before the first point a knob stays where you left it; after the last it keeps the
-last one. It is saved in the `.vein` file and an AI can draw it with MCP.
+last one. It is saved in the `.vein` file and an AI can draw it with MCP. With the band showing its
+REC on and the song playing, turning that knob writes the curve at the playhead.
+
+L loops the clip that is shown, from its start: handy to hear one clip while you shape it.
 
 | Keys | |
 |---|---|
@@ -122,7 +125,7 @@ last one. It is saved in the `.vein` file and an AI can draw it with MCP.
 | Ctrl+E, F2 | Split a clip, name it or its track |
 | R | Record |
 | Q, H | Move to the grid, make it less exact |
-| A | Show or hide the automation band |
+| A, L | Show or hide the automation band, loop the clip shown |
 | Ctrl+K | Play with the letters: A to P are notes, Z and X change the octave, C and V how hard |
 | Ctrl+Alt+B, Ctrl+F | Show the browser, search in it |
 | Alt | Ignore the grid and the scale |

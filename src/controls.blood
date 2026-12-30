@@ -47,6 +47,7 @@ pub fn Roll.aim_value(r: Roll, a: Aim) -> u32 {
 }
 
 pub fn Roll.set_aim(mut r: Roll, a: Aim, value: u32) {
+    r.hear_aim(a, value)
     match a {
         .Level { track } => r.set_level(track, value.to_f32())
         .Pan { track } => r.set_pan(track, value)

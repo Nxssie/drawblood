@@ -191,6 +191,13 @@ fn Roll.song_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
     let more = mods.shift || mods.cmd
     let hold = Hold { grip: .Box, track: r.cur, x, y, tick, from: y + r.song.y, mods }
     if at is .AutoHead {
+        let rec_x = x - r.song_w() - (HEAD_W - 50.0)
+        let rec_y = y - (SONG_TOP - r.song.y + r.tracks_h()) - 6.0
+        if !right && rec_x >= 0.0 && rec_x < 44.0 && rec_y >= 0.0 && rec_y < 16.0 {
+            r.auto_rec = !r.auto_rec
+            r.says = if r.auto_rec { "Automation armed: turn the knob of ${r.auto_name(r.auto ?? 0)} while the song plays" } else { "Automation disarmed" }
+            return
+        }
         if !right { let p = r.place(.Song); r.open_menu(.Auto, p.x + x, p.y + y) }
         return
     }

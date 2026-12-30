@@ -252,6 +252,8 @@ pub struct Roll {
     /// Which curve the band under the lanes shows, and the last one shown.
     auto: Option<u32> = .None
     auto_at: u32 = 0
+    /// Turning a knob while the song plays writes its curve at the playhead.
+    auto_rec: bool = false
     /// Clips and not notes get the keys, because that was the last part clicked.
     on_song: bool = true
     browser: Browser = Browser {}
@@ -420,6 +422,8 @@ pub enum Msg {
     PlayAlone
     /// Shows or hides the automation band.
     Automate
+    /// Loops the clip that is shown.
+    LoopClip
     Rewind
     Show { view: View }
     Open { detail: Detail }
@@ -455,6 +459,21 @@ fn input(e: ui.InputEvent) -> ui.Reply<Msg> {
         .Cancel => .Send(.Release)
         _ => .Pass
     }
+}
+
+/// Loops the clip that is shown, and plays it from its start. Undo puts the loop back.
+fn Roll.loop_clip(mut r: Roll) {
+    let .Some(i) = r.clip_shown() else {
+        r.says = "This track has no clips: draw a note to make one"
+        return
+    }
+    let c = r.tracks[r.cur].clips[i].clone()
+    r.set_loop(c.start.to_f32(), c.len.to_f32())
+    r.seek(c.start.to_f32())
+    if !r.playing { play(mut r) }
+    let name = if c.name.is_empty() { r.tracks[r.cur].name.clone() } else { c.name.clone() }
+    r.says = "Looping $name. L again starts it over"
+    r.finish()
 }
 
 /// Starts or stops the loop.
@@ -595,6 +614,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PlayStop => play(mut r)
         .PlayAlone => r.play_alone()
         .Automate => r.toggle_auto()
+        .LoopClip => r.loop_clip()
         .Rewind => {
             r.seek(0.0)
             r.cam.x = 0.0

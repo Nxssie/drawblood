@@ -20,16 +20,17 @@ fn Roll.curve_idx(r: Roll, target: u32) -> Option<u64> {
     r.curves.find_index({ c => c.target == target })
 }
 
-/// What the control at `target` is in the mixer now, from 0 to 1000.
+/// What the control at `target` is in the mixer now, from 0 to 1000. Level and master go no
+/// higher than 1000: that is full scale, the end of a curve.
 pub fn Roll.auto_static(r: Roll, target: u32) -> u32 {
     if target < 96 {
         let k = target / 6
         if k >= r.tracks.len() { return 0 }
         let c = target % 6
         let t = r.tracks[k]
-        if c == 0 { return t.level } else if c == 1 { return t.pan / 2 } else if c == 2 { return t.reverb } else if c == 3 { return t.delay } else if c == 4 { return t.drive } else { return t.duck }
+        if c == 0 { return std.num.min(t.level, 1000) } else if c == 1 { return t.pan / 2 } else if c == 2 { return t.reverb } else if c == 3 { return t.delay } else if c == 4 { return t.drive } else { return t.duck }
     }
-    if target == 96 { return r.master }
+    if target == 96 { return std.num.min(r.master, 1000) }
     if target <= 102 {
         let k = (target - 97).to_u64()
         return r.effects[k] * 1000 / daw.mix.most(k)
@@ -82,6 +83,7 @@ fn default_auto(r: Roll) -> u32 { (r.cur * 6).to_u32() }
 
 /// Shows the band with this curve, and brings it into view.
 pub fn Roll.show_auto(mut r: Roll, target: u32) {
+    if r.auto != .Some(target) { r.auto_rec = false }
     r.auto = .Some(target)
     r.auto_at = target
     if target < 96 { r.focus((target / 6).to_u64()) }
@@ -94,7 +96,8 @@ pub fn Roll.show_auto(mut r: Roll, target: u32) {
 
 /// The band, or away. Remembers which curve was showing.
 fn Roll.toggle_auto(mut r: Roll) {
-    if r.auto is .Some(_) { r.auto = .None } else { r.show_auto(r.auto_at) }
+    if r.auto is .Some(_) { r.auto = .None
+        r.auto_rec = false } else { r.show_auto(r.auto_at) }
 }
 
 /// Every target the list offers: the controls of the track being shown and of its instrument, the
@@ -241,6 +244,28 @@ fn Roll.static_cmds(r: Roll, target: u32) -> Vec<daw.song.Cmd> {
     let (k, index) = (p / 24, p % 24)
     if k < r.tracks.len() && index < 24 { return [.Param { track: k.to_u8(), index: index.to_u8(), value: r.param(k, index) }] }
     []
+}
+
+/// What a knob's value is as a curve's point, from 0 to 1000.
+fn aim_curve_value(r: Roll, a: Aim, value: u32) -> u16 {
+    match a {
+        .Level { .. } | .Master => std.num.min(value, 1000).to_u16()
+        .Pan { .. } => (value / 2).to_u16()
+        .Effect { index } => (value * 1000 / std.num.max(daw.mix.most(index), 1)).to_u16()
+        _ => std.num.min(value, 1000).to_u16()
+    }
+}
+
+/// A knob being turned while the song plays, with the band armed: it writes its curve at the
+/// playhead. Points go on a small grid of the loop, so a pass writes over the one before.
+fn Roll.hear_aim(mut r: Roll, a: Aim, value: u32) {
+    if !r.auto_rec || !r.playing { return }
+    let .Some(t) = r.auto else { return }
+    if aim_target(a) != t { return }
+    let step = std.num.max(std.f32.floor(r.loop_ticks / 200.0), 15.0)
+    let rel = std.num.max(r.head - r.loop_from, 0.0)
+    let tick = (r.loop_from + std.f32.floor(rel / step) * step).to_u32()
+    if r.curve_put(t, tick, aim_curve_value(r, a, value)) { r.send_curve(t) }
 }
 
 /// Puts the curves as they were, as undo and redo ask, and tells the realtime thread only what
@@ -410,7 +435,11 @@ fn auto_head_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, at: Place) {
     fill(mut v, 0.0, top, 1.0, AUTO_H - 1.0, rgb(LINE))
     words(mut v, "Automation", 6.0, top + 4.0, w - 12.0, 15.0, SMALL, if hot { STRONG } else { FAINT }, .Left)
     words(mut v, r.auto_name(target).clone(), 6.0, top + 20.0, w - 12.0, 18.0, BIG, if hot { STRONG } else { TEXT }, .Left)
-    words(mut v, "${r.curve_at(target, r.head.to_u32())} at the playhead · click to choose", 6.0, top + 40.0, w - 12.0, 15.0, TINY, FAINT, .Left)
+    words(mut v, "${r.curve_at(target, r.head.to_u32())} at the playhead", 6.0, top + 40.0, w - 56.0, 15.0, TINY, FAINT, .Left)
+    let rec = ui.Rect.new(w - 50.0, top + 6.0, 44.0, 16.0)
+    let (px, py) = r.pointer(.Song)
+    let hover = r.free() && px - r.song_w() >= rec.x && px - r.song_w() < rec.right() && py - SONG_TOP + r.song.y - r.tracks_h() >= 6.0 && py - SONG_TOP + r.song.y - r.tracks_h() < 22.0
+    switch(mut v, if r.auto_rec { "WRITE" } else { "REC" }, rec, lit_if(r.auto_rec, RECORD), hover)
 }
 
 /// Puts a curve whole, as the MCP tool does: the one there was for this target is replaced, and

@@ -143,3 +143,51 @@ test "the band is clicked, dragged and erased through the window's messages" {
     tell(mut r, .Redo)
     assert r.curves.is_empty() && r.outbox.any({ c => c == .ClearCurve { target: 0 } }) && r.outbox.any({ c => c is .Level { track: 0, .. } })
 }
+
+test "turning the knob the band shows, while playing and armed, writes its curve" {
+    let r = board()
+    r.show_auto(4)
+    r.auto_rec = true
+    r.playing = true
+    r.head = 1000.0
+    r.outbox = []
+    // Not armed yet: nothing is written.
+    r.set_aim(Aim.Drive { track: 0 }, 500)
+    assert r.curves.len() == 1 && r.curves[0].target == 4 && r.curves[0].points.len() == 1
+    let p = r.curves[0].points[0]
+    assert p.value == 500 && p.tick == 918
+    assert r.outbox.any({ c => c is .Curve { target: 4, .. } })
+    // Within the same step of the grid, the point follows the knob.
+    r.set_aim(Aim.Drive { track: 0 }, 800)
+    assert r.curves[0].points.len() == 1 && r.curves[0].points[0].value == 800
+    // Another step further on is another point.
+    r.head = 2000.0
+    r.set_aim(Aim.Drive { track: 0 }, 200)
+    assert r.curves[0].points.len() == 2 && r.curves[0].points[1].value == 200
+    // Stopped, or another knob, writes nothing.
+    r.playing = false
+    r.head = 5000.0
+    r.set_aim(Aim.Drive { track: 0 }, 900)
+    r.playing = true
+    r.set_aim(Aim.Pan { track: 0 }, 1500)
+    assert r.curves[0].points.len() == 2
+    // All of it was one gesture of undo.
+    r.finish()
+    assert r.undo.len() == 1
+    r.step_back(false)
+    assert r.curves.is_empty()
+    // Pan and level fit a curve: pan is halved, level stops at full scale.
+    assert aim_curve_value(r, Aim.Pan { track: 0 }, 1500) == 750 && aim_curve_value(r, Aim.Level { track: 0 }, 1250) == 1000
+    assert r.auto_static(0) == 1000
+}
+
+test "L loops the clip shown and plays it from its start; undo puts the loop back" {
+    let r = Roll { w: 1280.0, h: 800.0 }
+    tell(mut r, .LoopClip)
+    assert !r.playing && r.says.contains("no clips")
+    r.tracks[0].clips.push(Clip { start: 3840, len: 1920 })
+    tell(mut r, .LoopClip)
+    assert r.playing && r.loop_from == 3840.0 && r.loop_ticks == 1920.0 && r.head == 3840.0
+    tell(mut r, .Undo)
+    assert r.loop_from == 0.0 && r.loop_ticks == 30720.0
+}
