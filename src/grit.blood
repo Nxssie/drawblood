@@ -1,4 +1,5 @@
-/// The distortion of a track: from a little warmth to a square wave, about as loud all the way. The
+/// The distortion of a track: from a little warmth to a square wave, as loud all the way: what
+/// comes out is brought to the power of what came in, over the last fifth of a second. The
 /// curve is `x / sqrt(1 + x²)`, and each sample is its mean between the last input and this one, which
 /// is `(a + b) / (sqrt(1 + a²) + sqrt(1 + b²))`: far less of what is over half the sample rate folds
 /// back than with the curve alone.
@@ -9,18 +10,28 @@ pub struct Grit {
     /// The gain into the curve and the one after it, now and wanted. 0 leaves the sound as it is.
     drive: f32 = 0.0
     to: f32 = 0.0
+    /// The power that came in and that left the curve, lately, and what the last frame was turned by.
+    came: f32 = 0.0
+    bent: f32 = 0.0
+    gain: f32 = 4.0
     /// The last frame that came in.
     left: f32 = 0.0
     right: f32 = 0.0
 }
 
-/// The gain into the curve: 44 dB from end to end.
+/// The gain into the curve: 50 dB from end to end.
 @budget(max_heap_allocs: 0)
-fn into(v: f32) -> f32 { 0.25 * audio.fast_exp2(v * 7.31) }
+fn into(v: f32) -> f32 { 0.25 * audio.fast_exp2(v * 8.32) }
 
-/// What brings a sound that peaks at 0.3 back to where it was.
+/// Frames over which the powers are compared.
+const LATELY: f32 = 9600.0
+
 @budget(max_heap_allocs: 0)
-fn after(g: f32) -> f32 { std.f32.sqrt(1.0 + 0.09 * g * g) / g }
+fn power(one: [f32], frames: u64) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..frames * 2 { sum += one[i] * one[i] }
+    sum
+}
 
 @budget(max_heap_allocs: 0)
 pub fn Grit.set(mut g: Grit, value: u32) { g.to = std.num.min(value, 1000).to_f32() / 1000.0 }
@@ -30,17 +41,25 @@ pub fn Grit.set(mut g: Grit, value: u32) { g.to = std.num.min(value, 1000).to_f3
 pub fn Grit.render(mut g: Grit, mut one: [f32], frames: u64) {
     if frames == 0 { return }
     let (l, r) = (one[frames * 2 - 2], one[frames * 2 - 1])
-    if g.drive > 0.0 || g.to > 0.0 { g.bend(mut one, frames) }
-    g.drive = g.to
+    // A jump of the knob takes a few cycles: 50 ms from end to end.
+    let most = 0.05 * frames.to_f32() / 128.0
+    let next = std.num.clamp(g.to, g.drive - most, g.drive + most)
+    if g.drive > 0.0 || next > 0.0 { g.bend(mut one, frames, next) } else {
+        g.came = 0.0
+        g.bent = 0.0
+        g.gain = 1.0 / into(0.0)
+    }
+    g.drive = next
     g.left = l
     g.right = r
 }
 
 @budget(max_heap_allocs: 0)
-fn Grit.bend(g: Grit, mut one: [f32], frames: u64) {
-    let (a, b) = (into(g.drive), into(g.to))
-    let (from, to) = (after(a), after(b))
-    let (up, down) = ((b - a) / frames.to_f32(), (to - from) / frames.to_f32())
+fn Grit.bend(mut g: Grit, mut one: [f32], frames: u64, next: f32) {
+    let (a, b) = (into(g.drive), into(next))
+    let up = (b - a) / frames.to_f32()
+    let keep = std.num.max(1.0 - frames.to_f32() / LATELY, 0.0)
+    g.came = g.came * keep + power(one, frames)
     let unit = std.simd.f32x8.splat(1.0)
     let steps = std.simd.f32x8.from_array([0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0])
     // Backwards, so the sample before each one is still as it came.
@@ -52,16 +71,28 @@ fn Grit.bend(g: Grit, mut one: [f32], frames: u64) {
         let x = std.simd.f32x8.load_slice(one, i * 2) * gain
         let y = std.simd.f32x8.load_slice(one, i * 2 - 2) * gain
         let under = std.simd.f32x8.sqrt(unit + x * x) + std.simd.f32x8.sqrt(unit + y * y)
-        std.simd.f32x8.store_slice((x + y) / under * (std.simd.f32x8.splat(from) + std.simd.f32x8.splat(down) * n), mut one, i * 2)
+        std.simd.f32x8.store_slice((x + y) / under, mut one, i * 2)
     }
     while i > 0 {
         i -= 1
         let gain = a + up * i.to_f32()
-        let out = from + down * i.to_f32()
         for c in 0..2u64 {
             let x = one[i * 2 + c] * gain
             let y = gain * if i > 0 { one[i * 2 + c - 2] } else if c == 0 { g.left } else { g.right }
-            one[i * 2 + c] = (x + y) / (std.f32.sqrt(1.0 + x * x) + std.f32.sqrt(1.0 + y * y)) * out
+            one[i * 2 + c] = (x + y) / (std.f32.sqrt(1.0 + x * x) + std.f32.sqrt(1.0 + y * y))
         }
+    }
+    let before = g.bent * keep
+    g.bent = before + power(one, frames)
+    // Both weigh the same moments, so it is right from the first cycle of a note. Silence keeps the last.
+    let from = g.gain
+    if g.bent > 1.0e-9 { g.gain = std.num.clamp(std.f32.sqrt(g.came / g.bent), 1.0 / b, 1.0 / into(0.0)) }
+    // After a silence there is nothing to slide from.
+    if g.drive > 0.0 && before <= 1.0e-9 { from = g.gain }
+    let by = (g.gain - from) / frames.to_f32()
+    for i in 0..frames {
+        let out = from + by * i.to_f32()
+        one[i * 2] = one[i * 2] * out
+        one[i * 2 + 1] = one[i * 2 + 1] * out
     }
 }

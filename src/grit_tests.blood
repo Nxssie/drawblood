@@ -37,14 +37,16 @@ test "at 0 it touches nothing" {
 }
 
 test "it keeps the loudness, stays in range and does not mind the size of the cycles" {
-    let xs = wave(0.004583, 0.3, 9600)
-    for value in [1u32, 200, 500, 800, 1000] {
-        let ys = bent(xs, value, 128)
-        let by = loud(ys) / loud(xs)
-        assert by > 0.7 && by < 1.6
-        for y in ys { assert y.abs() < 1.0 }
-        let zs = bent(xs, value, 37)
-        for i in 0..ys.len() { assert (ys[i] - zs[i]).abs() < 0.00001 }
+    // Soft tracks too: a bass comes in around 0.1.
+    for level in [0.02f32, 0.1, 0.3, 0.9] {
+        let xs = wave(0.004583, level, 9600)
+        for value in [1u32, 200, 500, 800, 1000] {
+            let ys = bent(xs, value, 128)
+            let by = loud(ys) / loud(xs)
+            assert by > 0.89 && by < 1.12
+            for y in ys { assert y.abs() < 1.0 }
+            assert (loud(bent(xs, value, 37)) / loud(ys) - 1.0).abs() < 0.02
+        }
     }
 }
 
