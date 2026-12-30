@@ -173,6 +173,9 @@ pub enum Cmd {
     SessionStop { track: u8, at: u32 }
     /// Session view: every track returns to the arrangement. Code 42.
     SessionClear
+    /// Session view: the audio clip `[start, start + len)` of audio track `track`, starting at
+    /// `offset` frames in its file, loops over the arrangement from absolute tick `at`. Code 43.
+    SessionAudio { track: u8, start: u32, len: u32, offset: u32, at: u32 }
     /// The track's effect plays on what was left in `Link.fxhosts`. Code 28.
     FxHost { track: u8 }
     /// Turns its effect on or off without unloading it. Code 29.
@@ -223,17 +226,22 @@ struct Hit { at: u64, slot: u64, note: Note }
 
 /// A session clip looping over the arrangement, or a launch or stop waiting for its tick.
 /// `wait` counts frames down to the frame of `at`; `phase` counts frames into the clip, apart
-/// from the song loop so that wrapping never breaks it.
+/// from the song loop so that wrapping never breaks it. `audio` says the clip is a stretch of an
+/// audio track's sample, starting at `offset` frames in it, instead of notes.
 @derive(Copy)
 pub struct SessionPlay {
     on: bool = false,
     start: u64 = 0,
     len: u64 = 0,
+    offset: u64 = 0,
+    audio: bool = false,
     phase: u64 = 0,
     armed: bool = false,
     arm_on: bool = false,
     arm_start: u64 = 0,
     arm_len: u64 = 0,
+    arm_offset: u64 = 0,
+    arm_audio: bool = false,
     wait: u64 = 0,
 }
 
@@ -621,6 +629,20 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
             s.parts[k].session.arm_on = true
             s.parts[k].session.arm_start = start.to_u64()
             s.parts[k].session.arm_len = len.to_u64()
+            s.parts[k].session.arm_offset = 0
+            s.parts[k].session.arm_audio = false
+            s.parts[k].session.wait = wait
+        }
+        .SessionAudio { track, start, len, offset, at } => {
+            let k = track.to_u64()
+            if k >= MAX_TRACKS || len == 0 || !s.parts[k].audio { return }
+            let wait = s.session_wait(at)
+            s.parts[k].session.armed = true
+            s.parts[k].session.arm_on = true
+            s.parts[k].session.arm_start = start.to_u64()
+            s.parts[k].session.arm_len = len.to_u64()
+            s.parts[k].session.arm_offset = offset.to_u64()
+            s.parts[k].session.arm_audio = true
             s.parts[k].session.wait = wait
         }
         .SessionStop { track, at } => {
@@ -852,6 +874,51 @@ fn Part.session_sound(mut p: Part, start: Walk, done: u64, span: u64, mut mix: [
     p.play(count, from, span, start.tempo, start.swing, done, mut mix)
 }
 
+/// Frames of the session clip before it loops: the ticks `[start, start + len)` of an audio clip,
+/// or `len` ticks of notes.
+@budget(max_heap_allocs: 0)
+fn Part.session_frames(p: Part, tempo: u64) -> u64 {
+    if p.session.audio { frames_of(p.session.start + p.session.len, tempo) - frames_of(p.session.start, tempo) }
+    else { frames_of(p.session.len, tempo) }
+}
+
+/// Sounds a stretch of `span` frames of a session audio clip, `done` frames into this cycle. The
+/// sample plays from `offset + phase`, and silence lies past the end of the file.
+@budget(max_heap_allocs: 0)
+fn Part.session_audio(mut p: Part, done: u64, span: u64) needs { std.Unsafe } {
+    let base = daw.sampler.data(p.sample)
+    if base == 0 || p.sample.frames == 0 { return }
+    let out = std.ffi.Ptr.from_raw<f32>(base)
+    let at = p.session.offset + p.session.phase
+    if at >= p.sample.frames { return }
+    let n = std.num.min(span, p.sample.frames - at)
+    for j in 0..n {
+        let i = (done + j) * 2
+        let s = (at + j) * 2
+        p.one[i] = out.read_at(s)
+        p.one[i + 1] = out.read_at(s + 1)
+        p.silent = 0
+    }
+}
+
+/// Sounds a stretch of `span` frames of the arrangement's audio clips, `done` frames into this
+/// cycle, splitting at the end of the song loop as `Walk.span` does.
+@budget(max_heap_allocs: 0)
+fn Part.arrange_audio(mut p: Part, start: Walk, done: u64, span: u64) needs { std.Unsafe } {
+    if !start.playing || p.sample.frames == 0 { return }
+    let w = start
+    w.from = start.from + done
+    w.next = tick_from(w.turned(w.from), w.tempo)
+    let moved: u64 = 0
+    while moved < span {
+        let (from, n, _hi, next) = w.span(span - moved)
+        p.audio_span(from, n, w.tempo, done + moved)
+        w.next = next
+        w.from = from + n
+        moved += n
+    }
+}
+
 /// Sounds a stretch of `span` frames of the arrangement, `done` frames into this cycle, from
 /// `start` of it. Splits at the end of the song loop as `Walk.span` does.
 @budget(max_heap_allocs: 0)
@@ -885,6 +952,8 @@ fn Part.walk_session(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe }
             if p.session.arm_on {
                 p.session.start = p.session.arm_start
                 p.session.len = p.session.arm_len
+                p.session.offset = p.session.arm_offset
+                p.session.audio = p.session.arm_audio
                 p.session.phase = 0
             }
         }
@@ -892,7 +961,7 @@ fn Part.walk_session(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe }
         let len = span
         if p.session.armed { len = std.num.min(len, p.session.wait) }
         if p.session.on {
-            let cf = frames_of(p.session.len, start.tempo)
+            let cf = p.session_frames(start.tempo)
             if cf == 0 {
                 p.session.on = false
             } else if p.session.phase >= cf {
@@ -900,7 +969,7 @@ fn Part.walk_session(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe }
             }
         }
         if p.session.on {
-            let cf = frames_of(p.session.len, start.tempo)
+            let cf = p.session_frames(start.tempo)
             len = std.num.min(len, cf - p.session.phase)
         }
         if len == 0 {
@@ -908,15 +977,23 @@ fn Part.walk_session(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe }
             p.session.on = false
             continue
         }
-        let one = std.mem.take(mut p.one)
-        if p.session.on {
-            p.session_sound(start, done, len, mut one[done * 2..(done + len) * 2])
+        if p.session.on && p.session.audio {
+            if start.playing { p.session_audio(done, len) }
             p.session.phase += len
-            if p.session.phase >= frames_of(p.session.len, start.tempo) { p.session.phase = 0 }
+            if p.session.phase >= p.session_frames(start.tempo) { p.session.phase = 0 }
+        } else if p.session.on {
+            let one = std.mem.take(mut p.one)
+            p.session_sound(start, done, len, mut one[done * 2..(done + len) * 2])
+            p.one = move one
+            p.session.phase += len
+            if p.session.phase >= p.session_frames(start.tempo) { p.session.phase = 0 }
+        } else if p.audio {
+            p.arrange_audio(start, done, len)
         } else {
+            let one = std.mem.take(mut p.one)
             p.arrange_sound(start, done, len, mut one[done * 2..(done + len) * 2])
+            p.one = move one
         }
-        p.one = move one
         if p.session.armed { p.session.wait -= len }
         done += len
     }
@@ -1219,6 +1296,7 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
         .Session { track, start, len, at } => (40 | track.to_u64() << 8 | at.to_u64() << 16, start.to_u64() | len.to_u64() << 32, 0)
         .SessionStop { track, at } => (41 | track.to_u64() << 8 | at.to_u64() << 16, 0, 0)
         .SessionClear => (42, 0, 0)
+        .SessionAudio { track, start, len, offset, at } => (43 | track.to_u64() << 8 | at.to_u64() << 16, start.to_u64() | len.to_u64() << 32, offset.to_u64())
         .FxHost { track } => (28, track.to_u64(), 0)
         .FxOn { track, on } => (29, track.to_u64(), if on { 1 } else { 0 })
     }
@@ -1273,6 +1351,7 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         40 => .Session { track: (a >> 8 & 0xff).to_u8(), start: (b & 0xffff_ffff).to_u32(), len: (b >> 32).to_u32(), at: ((a >> 16) & 0xffff_ffff).to_u32() }
         41 => .SessionStop { track: (a >> 8 & 0xff).to_u8(), at: ((a >> 16) & 0xffff_ffff).to_u32() }
         42 => .SessionClear
+        43 => .SessionAudio { track: (a >> 8 & 0xff).to_u8(), start: (b & 0xffff_ffff).to_u32(), len: (b >> 32).to_u32(), offset: d.to_u32(), at: ((a >> 16) & 0xffff_ffff).to_u32() }
         28 => .FxHost { track: b.to_u8() }
         29 => .FxOn { track: b.to_u8(), on: d == 1 }
         _ => .Host { track: b.to_u8() }

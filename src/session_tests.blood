@@ -372,3 +372,273 @@ test "the Session tab is among the bar's tabs and shows the view" {
         }
     }
 }
+
+/// A session view in a small window: `rows` tracks, each with one clip in every column of
+/// `cols` scenes.
+priv fn sess_tall(w: f32, h: f32, rows: u64, cols: u64) -> Roll {
+    let r = Roll { w, h, layout: .Split, view: .Session, detail: .Closed }
+    for i in 0..rows {
+        let clips: Vec<Clip> = []
+        for c in 0..cols { clips.push(Clip { start: (c * 3840).to_u32(), len: 3840, name: "C" }) }
+        r.tracks.push(Track { name: "T${i}", clips })
+    }
+    r.alive = (1u32 << rows.to_u32()) - 1
+    r
+}
+
+priv fn sess_wheel(mut r: Roll, x: f32, y: f32, dx: f32, dy: f32, mods: ui.Mods) {
+    sess_tell(mut r, .Wheel { x, y, dx, dy, mods })
+}
+
+/// A WAV of `n` frames as float, each frame a different value: left `i + 1`, right `-(i + 1)`.
+priv fn sess_wav(n: u64) -> (Vec<u8>, Vec<f32>) {
+    let xs: Vec<f32> = []
+    for i in 0..n {
+        xs.push((i + 1).to_f32())
+        xs.push(-(i + 1).to_f32())
+    }
+    (audio.encode_wav_f32(audio.Buffer { sample_rate: 48000, samples: xs.clone() }) ?? [], xs)
+}
+
+test "the session grid scrolls its rows and scenes and clamps at its ends" {
+    let r = sess_tall(260.0, 200.0, 12, 10)
+    let area = r.place(.Song)
+    assert r.session_most_y() > 0.0 && r.session_most_x() > 0.0
+    let top = r.session_cell(0, 0)
+    let head = r.session_head(1)
+    let scene = r.session_scene(1)
+    // The wheel over the session part scrolls the rows, not the arrangement.
+    sess_wheel(mut r, area.x + 100.0, area.y + 80.0, 0.0, 40.0, ui.Mods {})
+    assert r.session.scroll_y == 80.0 && r.session.scroll_x == 0.0
+    assert r.song.x == 0.0 && r.song.y == 0.0
+    assert r.session_cell(0, 0).y == top.y - 80.0
+    assert r.session_head(1).y == head.y - 80.0
+    assert r.session_scene(1).x == scene.x && r.session_scene(1).y == 0.0
+    // The cell under a point is the scrolled one.
+    assert r.session_at(10.0, SESSION_TOP + 2.0) == .Head { track: 2 }
+    // Huge wheels stop at the ends, and the scene row stays at the top.
+    sess_wheel(mut r, area.x + 100.0, area.y + 80.0, 0.0, 100000.0, ui.Mods {})
+    assert r.session.scroll_y == r.session_most_y()
+    assert r.session_cell(11, 0).y + SESSION_ROW_H <= area.h + 0.01
+    assert r.session_scene(0).y == 0.0 && r.session_scene(0).h == SESSION_TOP
+    // Shift+wheel scrolls the scenes, and the other way stops at zero.
+    sess_wheel(mut r, area.x + 100.0, area.y + 80.0, 0.0, -100000.0, ui.Mods { shift: true })
+    assert r.session.scroll_x == 0.0
+    sess_wheel(mut r, area.x + 100.0, area.y + 80.0, 0.0, 100000.0, ui.Mods { shift: true })
+    assert r.session.scroll_x == r.session_most_x()
+    assert r.session_cell(0, 9).x + r.session_cw() <= area.w + 0.01
+    assert r.session_cell(0, 9).x >= SESSION_HEAD_W
+    // The horizontal wheel does the same, and the vertical position is kept.
+    sess_wheel(mut r, area.x + 100.0, area.y + 80.0, -100000.0, 0.0, ui.Mods {})
+    assert r.session.scroll_x == 0.0 && r.session.scroll_y == r.session_most_y()
+    let cell = r.session_cell(9, 0)
+    assert r.session_at(cell.x + 2.0, cell.y + 2.0) == .Cell { track: 9, col: 0 }
+    // The arrow keys scroll the chosen cell into view and Enter launches it.
+    let q = sess_tall(260.0, 200.0, 12, 3)
+    assert q.session.pick is .None
+    for _ in 0..11u64 { sess_tell(mut q, .Nudge { ticks: 0, pitch: -1 }) }
+    assert q.session.pick == .Some(CellPick { track: 11, col: 0 })
+    assert q.session.scroll_y > 0.0
+    let picked = q.session_cell(11, 0)
+    assert picked.y >= SESSION_TOP && picked.y + SESSION_ROW_H <= q.place(.Song).h + 0.01
+    sess_tell(mut q, .Enter)
+    assert q.playing && q.session_lane(11) == .Playing { clip: 0 }
+    assert q.outbox.len() == 3 && q.outbox[2] == .Session { track: 11, start: 0, len: 3840, at: 0 }
+    // Stopping clears the lanes but leaves the grid where it was scrolled.
+    let at = q.session.scroll_y
+    play(mut q)
+    assert !q.playing && q.session_lane(11) == .Idle
+    assert q.session.scroll_y == at && q.session.pick == .Some(CellPick { track: 11, col: 0 })
+}
+
+test "audio tracks show their clips in the session and launch them there" {
+    let r = sess_stage()
+    r.tracks.push(Track { name: "Wav", audio: true })
+    r.alive = 7
+    r.tracks[2].audio_clips = [daw.song.AudioClip { start: 0, len: 1920, offset: 100 }, daw.song.AudioClip { start: 3840, len: 1920, offset: 500 }]
+    assert r.session_any()
+    assert r.session_has_clip(2, 0) && r.session_has_clip(2, 1) && !r.session_has_clip(2, 2)
+    let c0 = r.session_cell(2, 0)
+    sess_click(mut r, c0.x + 2.0, c0.y + 2.0)
+    assert r.playing && r.head == 0.0
+    assert r.session_lane(2) == .Playing { clip: 0 }
+    assert r.outbox.len() == 3
+    assert r.outbox[0] == .Seek { tick: 0 } && r.outbox[1] == .Play
+    assert r.outbox[2] == .SessionAudio { track: 2, start: 0, len: 1920, offset: 100, at: 0 }
+    // While playing, another audio clip waits for the bar.
+    r.head = 500.0
+    r.outbox.clear()
+    let c1 = r.session_cell(2, 1)
+    sess_click(mut r, c1.x + 2.0, c1.y + 2.0)
+    assert r.session_lane(2) == .Pending { clip: 1, at: 3840 }
+    assert r.outbox.len() == 1 && r.outbox[0] == .SessionAudio { track: 2, start: 3840, len: 1920, offset: 500, at: 3840 }
+    // The queued cell clicked again stops the track.
+    r.outbox.clear()
+    sess_click(mut r, c1.x + 2.0, c1.y + 2.0)
+    assert r.outbox.len() == 1 && r.outbox[0] == .SessionStop { track: 2, at: 3840 }
+    assert r.session_lane(2) == .Stopping { clip: 1, at: 3840 }
+    // An audio track has no clip in a column beyond its clips.
+    r.outbox.clear()
+    let empty = r.session_cell(2, 5)
+    sess_click(mut r, empty.x + 2.0, empty.y + 2.0)
+    assert r.outbox.is_empty() && r.session_lane(2) == .Stopping { clip: 1, at: 3840 }
+}
+
+test "a scene launches the audio clips in its column and stops the ones without one" {
+    let r = sess_stage()
+    r.tracks.push(Track { name: "Wav", audio: true })
+    r.alive = 7
+    r.tracks[2].audio_clips = [daw.song.AudioClip { start: 0, len: 1920, offset: 300 }]
+    r.playing = true
+    r.head = 100.0
+    let header0 = r.session_scene(0)
+    sess_click(mut r, header0.x + 2.0, 4.0)
+    assert r.outbox.len() == 3
+    assert r.outbox[0] == .Session { track: 0, start: 0, len: 3840, at: 3840 }
+    assert r.outbox[1] == .Session { track: 1, start: 3840, len: 3840, at: 3840 }
+    assert r.outbox[2] == .SessionAudio { track: 2, start: 0, len: 1920, offset: 300, at: 3840 }
+    assert r.session_lane(2) == .Pending { clip: 0, at: 3840 }
+    // Column 1: the audio track has no second clip, so it stops with the others that have none.
+    r.outbox.clear()
+    let header1 = r.session_scene(1)
+    sess_click(mut r, header1.x + 2.0, 4.0)
+    assert r.outbox.len() == 3
+    assert r.outbox[0] == .Session { track: 0, start: 7680, len: 3840, at: 3840 }
+    assert r.outbox[1] == .SessionStop { track: 1, at: 3840 }
+    assert r.outbox[2] == .SessionStop { track: 2, at: 3840 }
+    assert r.session_lane(2) == .Stopping { clip: 0, at: 3840 }
+}
+
+test "number keys launch scenes and 0 stops all, but only in the session view" {
+    let r = sess_stage()
+    r.view = .Song
+    sess_tell(mut r, .Type { ch: '1' })
+    assert r.outbox.is_empty() && !r.playing
+    r.view = .Session
+    sess_tell(mut r, .Type { ch: '2' })
+    assert r.playing && r.head == 0.0
+    assert r.session_lane(0) == .Playing { clip: 1 }
+    assert r.outbox.len() == 3
+    assert r.outbox[0] == .Seek { tick: 0 } && r.outbox[1] == .Play
+    assert r.outbox[2] == .Session { track: 0, start: 7680, len: 3840, at: 0 }
+    // A number being typed into a field is not a scene.
+    r.outbox.clear()
+    r.head = 500.0
+    r.typing = .Some(Typing { field: .Tempo, text: "" })
+    sess_tell(mut r, .Type { ch: '3' })
+    assert r.outbox.is_empty() && r.session_lane(0) == .Playing { clip: 1 }
+    r.typing = .None
+    // 0 is Stop all.
+    r.outbox.clear()
+    sess_tell(mut r, .Type { ch: '0' })
+    assert r.outbox.len() == 1 && r.outbox[0] == .SessionStop { track: 0, at: 3840 }
+    assert r.session_lane(0) == .Stopping { clip: 1, at: 3840 }
+    // In piano letter mode numbers are nothing.
+    let q = sess_stage()
+    q.piano.on = true
+    sess_tell(mut q, .Type { ch: '1' })
+    assert q.outbox.is_empty() && !q.playing
+}
+
+test "a session audio clip loops its samples at its offset, across the song loop" {
+    provide { std.Unsafe } { provide { daw.vst3.Sys, std.sys.MemFs } {
+        let (bytes, xs) = sess_wav(400)
+        std.sys.Fs.write("/sess-a.wav", bytes)?
+        let sample = daw.sampler.open("/sess-a.wav")?
+        defer daw.sampler.close(sample.at)
+        // An 8-tick clip is 200 frames at 120 bpm; the song loop is 480 ticks = 12,000 frames.
+        let s = daw.song.Song.new(12000, 480)
+        s.parts[0].audio = true
+        s.parts[0].sample = sample
+        s.apply(.Play)
+        s.apply(.SessionAudio { track: 0, start: 0, len: 8, offset: 20, at: 0 })
+        let mix: Vec<f32> = Vec.filled(256, 0.0)
+        let at: u64 = 0
+        while at < 12500 {
+            let m = std.num.min(128, 12500 - at)
+            s.render(mut mix, m)
+            for i in 0..m * 2 {
+                let f = at + i / 2
+                let src = 20 + f % 200
+                assert s.parts[0].one[i] == xs[src * 2 + i % 2]
+            }
+            at += m
+        }
+        assert s.parts[0].session.on && s.parts[0].session.audio
+        assert s.parts[0].session.phase == 12500 % 200
+    } }
+}
+
+test "a session audio clip switches and stops on its exact frame, back to the arrangement" {
+    provide { std.Unsafe } { provide { daw.vst3.Sys, std.sys.MemFs } {
+        let (bytes, xs) = sess_wav(400)
+        std.sys.Fs.write("/sess-b.wav", bytes)?
+        let sample = daw.sampler.open("/sess-b.wav")?
+        defer daw.sampler.close(sample.at)
+        let s = daw.song.Song.new(12000, 1920)
+        s.parts[0].audio = true
+        s.parts[0].sample = sample
+        // Arrangement: a 4-tick clip at tick 60 (frames 1500..1599), from the start of the file.
+        s.apply(.Clip { track: 0, slot: 0, start: 60, len: 4, offset: 0 })
+        s.apply(.Play)
+        s.apply(.SessionAudio { track: 0, start: 0, len: 8, offset: 20, at: 0 })
+        let mix: Vec<f32> = Vec.filled(256, 0.0)
+        let at: u64 = 0
+        while at < 900 {
+            let m = std.num.min(128, 900 - at)
+            s.render(mut mix, m)
+            for i in 0..m * 2 {
+                let f = at + i / 2
+                assert s.parts[0].one[i] == xs[(20 + f % 200) * 2 + i % 2]
+            }
+            at += m
+        }
+        // B arms for tick 40 = frame 1000: 100 frames of A still sound first.
+        s.apply(.SessionAudio { track: 0, start: 0, len: 4, offset: 300, at: 40 })
+        while at < 1200 {
+            let m = std.num.min(64, 1200 - at)
+            s.render(mut mix, m)
+            for i in 0..m * 2 {
+                let f = at + i / 2
+                let want = if f < 1000 { xs[(20 + f % 200) * 2 + i % 2] } else { xs[(300 + (f - 1000) % 100) * 2 + i % 2] }
+                assert s.parts[0].one[i] == want
+            }
+            at += m
+        }
+        // Stop arms for tick 50 = frame 1250; the arrangement takes over from there.
+        s.apply(.SessionStop { track: 0, at: 50 })
+        while at < 1610 {
+            let m = std.num.min(64, 1610 - at)
+            s.render(mut mix, m)
+            for i in 0..m * 2 {
+                let f = at + i / 2
+                let want: f32 = if f < 1250 { xs[(300 + (f - 1000) % 100) * 2 + i % 2] }
+                    else if f >= 1500 && f < 1600 { xs[(f - 1500) * 2 + i % 2] }
+                    else { 0.0 }
+                assert s.parts[0].one[i] == want
+            }
+            at += m
+        }
+        assert !s.parts[0].session.on && !s.parts[0].session.armed
+    } }
+}
+
+test "session audio commands check the track kind, travel the queue and clear" {
+    let l = daw.song.Link.new()
+    let c: daw.song.Cmd = .SessionAudio { track: 5, start: 7680, len: 3840, offset: 12345, at: 11520 }
+    assert l.push(c) && l.pop() == .Some(c)
+    let s = daw.song.Song.new(daw.song.TEMPO, 15360)
+    // A note track refuses an audio session clip.
+    s.apply(.SessionAudio { track: 0, start: 0, len: 480, offset: 10, at: 0 })
+    assert !s.parts[0].session.armed && !s.parts[0].session.on
+    // An audio track refuses a note session clip and takes its own.
+    s.parts[1].audio = true
+    s.apply(.Session { track: 1, start: 0, len: 480, at: 0 })
+    assert !s.parts[1].session.armed && !s.parts[1].session.on
+    s.apply(.SessionAudio { track: 1, start: 0, len: 480, offset: 10, at: 3840 })
+    assert s.parts[1].session.armed && s.parts[1].session.arm_audio && s.parts[1].session.arm_offset == 10
+    assert !s.parts[1].quiet(s.here(), 128)
+    s.apply(.SessionClear)
+    assert !s.parts[1].session.on && !s.parts[1].session.armed
+    assert s.parts[1].quiet(s.here(), 128)
+}

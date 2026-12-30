@@ -645,7 +645,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         r.ask_hear(msg)
         return
     }
-    if r.help_hear(msg) || r.browser_key(msg) || r.song_key(msg) { return }
+    if r.help_hear(msg) || r.browser_key(msg) || r.session_key(msg) || r.song_key(msg) { return }
     match msg {
         .Wheel { x, y, dx, dy, mods } => {
             if r.menu is .Some(m) { r.menu_wheel(m, dy) } else {
@@ -678,7 +678,10 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             r.cursor = if r.menu is .Some(_) { .Default } else if under == .Notes { r.cursor_at(x - r.place(.Notes).x, y - r.place(.Notes).y) } else if under == .Song { if r.view == .Session { r.session_cursor(x - r.place(.Song).x, y - r.place(.Song).y) } else { r.song_cursor(x - r.place(.Song).x, y - r.place(.Song).y) } } else if under == .Split { .ResizeNS } else if under == .Browser { r.browser_cursor(x, y - r.place(.Browser).y) } else { .Default }
         }
         .Release => r.let_loose()
-        .Type { ch } => r.type_in(ch)
+        .Type { ch } => if r.typing is .Some(_) { r.type_in(ch) } else if r.view == .Session && !r.piano.on && r.menu is .None {
+            if ch >= '1' && ch <= '8' { r.session_scene_pick((ch - '1').to_u64()) }
+            else if ch == '0' { r.session_stop_all() }
+        }
         .Enter => r.commit()
         .Delete => if r.typing is .Some(_) { r.type_in(8) } else { r.delete_selected() }
         .Escape => {

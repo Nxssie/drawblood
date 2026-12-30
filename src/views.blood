@@ -228,7 +228,7 @@ fn Roll.area_wheel(mut r: Roll, a: Area, x: f32, y: f32, dx: f32, dy: f32, mods:
         .Bar => r.spin(x, y, dy, mods.opt)
         .Browser => r.browser_wheel(x, y, dx, dy, mods)
         .Rack => r.rack_spin(x, y, dy)
-        .Song => if r.view != .Session { r.song_wheel(x, y, dx, dy, mods) }
+        .Song => if r.view == .Session { r.session_wheel(x, y, dx, dy, mods) } else { r.song_wheel(x, y, dx, dy, mods) }
         .Mixer => r.mixer_wheel(x, y, dx, dy, mods)
         .Split | .Title => {}
         .Notes => r.notes_wheel(x, y, dx, dy, mods)
