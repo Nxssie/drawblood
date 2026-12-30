@@ -42,7 +42,7 @@ for n,v in [('Pad',700),('Bass',500),('Pad',1000)]:
         s0=int(k/960*fr)
         if s0+15000>m: continue
         xa=a[s0:s0+int(fr*.9)]; xb=b[s0:s0+int(fr*.9)]
-        nb=len(xa)//B
+        nb=len(xa)//BLK
         ra=np.sqrt((xa[:nb*BLK].reshape(nb,BLK)**2).mean(axis=1)); rb=np.sqrt((xb[:nb*BLK].reshape(nb,BLK)**2).mean(axis=1))
         good=ra>0.002
         if good.sum()<20: continue
