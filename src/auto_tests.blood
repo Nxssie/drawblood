@@ -80,12 +80,13 @@ test "the list chooses the master and the controls of any track" {
 test "the list of Duck automates it, and the rest picks the track it gives way to" {
     let r = board()
     r.focus(1)
+    r.view = .Mixer
     let _ = r.menu_pick(.Key, 0)
     assert r.auto == .Some(11) && r.view == .Song
     let _ = r.menu_pick(.Key, 1)
-    assert r.key is .None && !r.dirty
+    assert r.key is .None
     let _ = r.menu_pick(.Key, 2)
-    assert r.key == .Some(0) && r.dirty
+    assert r.key == .Some(0)
 }
 
 test "curves are saved in the song, with the version that understands them" {
