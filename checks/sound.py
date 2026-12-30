@@ -36,14 +36,14 @@ for n,v in [('Pad',700),('Bass',500),('Pad',1000)]:
     a,_=song([n],{},name='a'); b,_=song([n],{n:{'duck':v}},name='b')
     m=min(len(a),len(b)); a,b=a[:m,0],b[:m,0]
     # RMS in blocks of 1 ms: the ratio is the gain the duck applied, away from zeros.
-    B=48
+    BLK=48
     lows=[];back=[];step=[]
     for k in kicks:
         s0=int(k/960*fr)
         if s0+15000>m: continue
         xa=a[s0:s0+int(fr*.9)]; xb=b[s0:s0+int(fr*.9)]
         nb=len(xa)//B
-        ra=np.sqrt((xa[:nb*B].reshape(nb,B)**2).mean(axis=1)); rb=np.sqrt((xb[:nb*B].reshape(nb,B)**2).mean(axis=1))
+        ra=np.sqrt((xa[:nb*BLK].reshape(nb,BLK)**2).mean(axis=1)); rb=np.sqrt((xb[:nb*BLK].reshape(nb,BLK)**2).mean(axis=1))
         good=ra>0.002
         if good.sum()<20: continue
         g=np.where(good, rb/np.where(good,ra,1), np.nan)
