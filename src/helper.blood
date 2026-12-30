@@ -450,8 +450,9 @@ pub fn host(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, Threading, daw.v
                 let own = e
                 if own.pump() {
                     editor = .Some(own)
+                    let until = std.perf.now_ns() + 1_000_000
                     let busy = true
-                    while busy && std.perf.now_ns() < std.perf.now_ns() + 1_000_000 { busy = daw.editor.serve(plugin.mem + daw.vst3.UI) }
+                    while busy && std.perf.now_ns() < until { busy = daw.editor.serve(plugin.mem + daw.vst3.UI) }
                 } else {
                     own.close()
                     editor = .None
@@ -507,6 +508,7 @@ pub fn host(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, Threading, daw.v
                 let ids: Vec<u64> = [0, 0]
                 if !start_audio(base, loaded_p, mut ids) {
                     p = .None
+                    loaded_p.close()
                     out("failed ${b64(std.bytes.of_str("it could not start its audio thread"))}")
                     continue
                 }

@@ -42,13 +42,23 @@ pub fn run(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw
 }
 
 /// Loads a VST3 and renders ten seconds of chords without a sound card: `drawblood vst PATH`.
-pub fn plugin(path: str) -> u8 needs { std.sys.Stdio, daw.vst3.Sys, daw.editor.X, std.Unsafe } fails { std.sys.IoError } {
-    let p = try { daw.vst3.Plugin.load(path)? } catch {
-        e => {
-            std.sys.Stdio.eprintln("could not load $path: ${e}")
+pub fn plugin(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError } {
+    let h = match daw.helper.Helper.spawn() {
+        .Ok(h) => h,
+        .Err(_) => {
+            std.sys.Stdio.eprintln("could not load $path: its helper process could not start")
             return 1
         }
     }
+    let lat: u32 = match h.load(daw.helper.KIND_INST, path, "", false) {
+        .Ok((lat, _, _)) => lat,
+        .Err(why) => {
+            daw.helper.Helper.close(move h)
+            std.sys.Stdio.eprintln("could not load $path: $why")
+            return 1
+        }
+    }
+    let p = daw.vst3.Plugin.proxy(h.base, lat.to_u64() + daw.vst3.PROXY_LATENCY, true)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
     let notes: Vec<daw.vst3.Note> = []
     let max: u64 = 0
@@ -74,7 +84,7 @@ pub fn plugin(path: str) -> u8 needs { std.sys.Stdio, daw.vst3.Sys, daw.editor.X
             peak = std.num.max(peak, mix[i].abs())
         }
     }
-    p.close()
+    daw.helper.Helper.close(move h)
     std.sys.Stdio.write_out("cycles=3750 avg_us=${sum / 3750 / 1000} max_us=${max / 1000} late=$late peak=$peak first_sound=$first\n")?
     0
 }
@@ -113,7 +123,7 @@ pub fn midi(secs: u64) -> u8 needs { std.sys.Stdio, daw.midi.Seq, std.tasks.Task
 /// Loads a song of `tracks` tracks that play chords of `chord` notes, on a plugin each if there is
 /// a path: `drawblood load TRACKS NOTES_PER_CHORD SECONDS [PLUGIN.vst3]`. It keeps the pace of a sound
 /// card with cycles of 128 frames, first on one core and then with `hands` more.
-pub fn busy(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, daw.crew.Sys, daw.vst3.Sys, daw.editor.X, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+pub fn busy(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, daw.crew.Sys, daw.vst3.Sys, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     if a.len < 3 {
         std.sys.Stdio.eprintln("usage: drawblood load TRACKS NOTES_PER_CHORD SECONDS [PLUGIN.vst3]")
         return 2
@@ -122,14 +132,29 @@ pub fn busy(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, da
     let chord = std.num.parse_u64(a[1])?
     let cycles = std.num.max(std.num.parse_u64(a[2])? * 375, 1)
     let plugins: Vec<daw.vst3.Plugin> = []
+    let helpers: Vec<daw.helper.Helper> = Vec.new_linear<daw.helper.Helper>()
     if a.len > 3 {
         for _ in 0..tracks {
-            plugins.push(try { daw.vst3.Plugin.load(a[3])? } catch {
-                e => {
-                    std.sys.Stdio.eprintln("could not load ${a[3]}: ${e}")
+            let h = match daw.helper.Helper.spawn() {
+                .Ok(h) => h,
+                .Err(_) => {
+                    helpers.drain_with() { move x => daw.helper.Helper.close(move x) }
+                    std.sys.Stdio.eprintln("could not load ${a[3]}: its helper process could not start")
                     return 1
                 }
-            })
+            }
+            match h.load(daw.helper.KIND_INST, a[3], "", false) {
+                .Ok((lat, _, _)) => {
+                    plugins.push(daw.vst3.Plugin.proxy(h.base, lat.to_u64() + daw.vst3.PROXY_LATENCY, false))
+                    helpers.push_linear(move h)
+                }
+                .Err(why) => {
+                    daw.helper.Helper.close(move h)
+                    helpers.drain_with() { move x => daw.helper.Helper.close(move x) }
+                    std.sys.Stdio.eprintln("could not load ${a[3]}: $why")
+                    return 1
+                }
+            }
         }
     }
     if !daw.crew.hurry() { std.sys.Stdio.eprintln("no realtime priority: the times will be worse than they should") }
@@ -139,9 +164,9 @@ pub fn busy(a: [str], hands: u64) -> u8 needs { std.sys.Stdio, std.sys.Clock, da
         let v = daw.out.Voice.playing(.Song, 1.0, chords(tracks, chord))
         for i in 0..plugins.len() { v.rehost(i, .Some(plugins[i]), .Synth, daw.inst.Sample {}) }
         let line = pace(mut v, n, cycles)
-        std.sys.Stdio.write_out("tracks=$tracks notes=$chord threads=${n + 1} $line\n")?
+        let _ = try { std.sys.Stdio.write_out("tracks=$tracks notes=$chord threads=${n + 1} $line\n")?; true } catch { std.sys.IoError { .. } => false }
     }
-    for p in plugins { p.close() }
+    helpers.drain_with() { move h => daw.helper.Helper.close(move h) }
     0
 }
 

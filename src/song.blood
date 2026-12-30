@@ -1061,6 +1061,7 @@ pub fn Part.walk(mut p: Part, start: Walk, frames: u64) needs { std.Unsafe } {
 @budget(max_heap_allocs: 0)
 pub fn Part.latency(p: Part) -> u64 {
     let l: u64 = 0
+    if p.plugin is .Some(v) { l += v.proxy_latency().to_u64() }
     if p.fx_on { l += p.fx_lat.to_u64() }
     if p.fx2_on { l += p.fx2_lat.to_u64() }
     std.num.min(l, MAX_PDC - 1)

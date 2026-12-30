@@ -1,9 +1,9 @@
-/// Where the plugins live. Everything but their sound happens on one thread of their own, because
-/// a plugin may take a third of a second to change its preset and our window must not wait for it.
+/// Where the plugins live. Each real VST3 plugin runs in a helper process of its own; this thread
+/// speaks to all of them, so that a plugin that crashes or hangs cannot take drawblood with it.
 /// The window sends it an `Ask` and later finds a `Told`; `Desk` is the window's side of that.
 namespace daw.host
 
-/// `id` is the plugin's `mem`, which nothing else ever has.
+/// `id` is the plugin's `mem`, which nothing else ever has. For a proxy it is the shared memory.
 pub enum Ask {
     /// Loads what `track` should play on, or nothing for an empty path, and gives it back `state`.
     /// `audio` says whether a WAV file is an audio track or a sampler.
@@ -41,66 +41,46 @@ pub enum Told {
 /// What an export plays a track on.
 pub enum Loan { Ready { plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample, latency: u32 }, Failed { why: str } }
 
-@derive(Copy)
-struct Guest { plugin: daw.vst3.Plugin, editor: Option<daw.editor.Editor> = .None, edits: u64 = 0 }
+fn find_helper(helpers: Vec<daw.helper.Helper>, id: u64) -> Option<u64> {
+    for i in 0..helpers.len() { if helpers[i].base == id { return .Some(i) } }
+    .None
+}
+
+fn close_at(mut helpers: Vec<daw.helper.Helper>, i: u64) needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys } {
+    let n = helpers.len()
+    if i >= n { return }
+    helpers.swap(i, n - 1)
+    let last = try { helpers.pop_linear()? } catch { std.NotFound { .. } => return }
+    daw.helper.Helper.close(move last)
+}
 
 /// The plugins' thread, until it is asked to quit.
-pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>, loans: std.sync.Channel<Loan>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
-    let guests: Vec<Guest> = []
-    let fds = daw.vst3.Sys.calloc(64 * daw.editor.MOST, 8)
+pub fn run(asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>, loans: std.sync.Channel<Loan>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, daw.vst3.Sys, std.Unsafe } {
+    let helpers: Vec<daw.helper.Helper> = Vec.new_linear<daw.helper.Helper>()
     loop {
-        // Asleep while there is nobody to attend to.
-        let first: Option<Ask> = if guests.is_empty() { asks.recv_timeout(200_000_000).ok() } else { asks.try_recv().ok() }
-        if first is .None && asks.is_closed() { break }
-        match move first {
-            .Some(ask) => {
-                if ask is .Quit { break }
-                attend(move ask, mut guests, told, loans)
-                continue
-            }
-            .None => {}
+        let wait = if helpers.len() == 0 { 200_000_000 } else { 2_000_000 }
+        let first: Option<Ask> = match asks.recv_timeout(wait) { .Ok(a) => Option.Some(a), .Err(_) => Option.None }
+        if first is .None && asks.is_closed() && helpers.len() == 0 { break }
+        if first is .Some(ask) {
+            if ask is .Quit { break }
+            attend(move ask, mut helpers, told, loans)
         }
-        if guests.is_empty() { continue }
-        let until = std.perf.now_ns() + 4_000_000
-        let busy = true
-        while busy && std.perf.now_ns() < until {
-            busy = false
-            for i in 0..guests.len() { if daw.editor.serve(guests[i].plugin.mem + daw.vst3.UI) { busy = true } }
-        }
-        for i in 0..guests.len() {
-            if guests[i].editor is .Some(e) {
-                let own = e
-                if own.pump() { guests[i].editor = .Some(own) } else {
-                    own.close()
-                    guests[i].editor = .None
-                }
-            }
-            let edits = guests[i].plugin.edits()
-            if edits != guests[i].edits {
-                guests[i].edits = edits
-                let _ = told.send(.Edited { id: guests[i].plugin.mem })
-            }
-        }
-        if busy { continue }
-        // Until one of them has something, its timer is due, or it is time to look at `asks`.
-        let n = std.num.min(guests.len(), 64)
-        let wake = std.perf.now_ns() + 4_000_000
-        for i in 0..n {
-            let _ = daw.editor.files(guests[i].plugin.mem + daw.vst3.UI, fds + i * daw.editor.MOST * 8)
-            wake = daw.editor.due(guests[i].plugin.mem + daw.vst3.UI, wake)
-        }
-        let now = std.perf.now_ns()
-        if wake > now { let _ = daw.editor.X.poll(fds, n * daw.editor.MOST, ((wake - now + 999_999) / 1_000_000).to_i32()) }
+        poll_helpers(mut helpers, told)
     }
-    for i in 0..guests.len() { guests[i].leave() }
+    helpers.drain_with() { move h => daw.helper.Helper.close(move h) }
 }
 
-fn Guest.leave(g: Guest) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe } {
-    if g.editor is .Some(e) { e.close() }
-    g.plugin.close()
+fn poll_helpers(mut helpers: Vec<daw.helper.Helper>, told: std.sync.Channel<Told>) needs { daw.vst3.Sys } {
+    for i in 0..helpers.len() {
+        helpers[i].pump()
+        if helpers[i].edits != helpers[i].edits_sent {
+            helpers[i].edits_sent = helpers[i].edits
+            let _ = told.send(.Edited { id: helpers[i].base })
+        }
+    }
 }
 
-fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>, loans: std.sync.Channel<Loan>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
+fn attend(move ask: Ask, mut helpers: Vec<daw.helper.Helper>, told: std.sync.Channel<Told>, loans: std.sync.Channel<Loan>) needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys, std.Unsafe } {
     match move ask {
         .Load { track, ticket, path, state, show, audio } => {
             if !daw.inst.is_plugin(path) {
@@ -116,110 +96,153 @@ fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>, l
                 let _ = told.send(.Loaded { track, ticket, path, plugin: .None, sample, heard: "", audio })
                 return
             }
-            let p = try { daw.vst3.Plugin.load(path)? } catch {
-                e => {
-                    let _ = told.send(.Failed { track, ticket, path, why: daw.vst3.reason(e) })
+            let h = match daw.helper.Helper.spawn() {
+                .Ok(h) => h,
+                .Err(_) => {
+                    let _ = told.send(.Failed { track, ticket, path, why: "its helper process could not start" })
                     return
                 }
             }
-            if !state.is_empty() {
-                let took = try { p.restore(daw.vein.bytes_of(state)?) } catch { std.Malformed { .. } => false }
-                // It still plays, with its first sound.
-                if !took { let _ = told.send(.Failed { track, ticket: 0, path: path.clone(), why: "it did not take back its sound" }) }
+            match h.load(daw.helper.KIND_INST, path, state, false) {
+                .Err(why) => {
+                    daw.helper.Helper.close(move h)
+                    let _ = told.send(.Failed { track, ticket, path, why })
+                }
+                .Ok((lat, restored, heard)) => {
+                    if !state.is_empty() && !restored {
+                        let _ = told.send(.Failed { track, ticket: 0, path: path.clone(), why: "it did not take back its sound" })
+                    }
+                    if show { let _ = h.toggle() }
+                    let base = h.base
+                    let plugin = daw.vst3.Plugin.proxy(base, lat.to_u64() + daw.vst3.PROXY_LATENCY, false)
+                    let _ = told.send(.Loaded { track, ticket, path, plugin: .Some(plugin), sample: daw.inst.Sample {}, heard, audio: false })
+                    helpers.push_linear(move h)
+                }
             }
-            let _ = told.send(.Loaded { track, ticket, path, plugin: .Some(p), sample: daw.inst.Sample {}, heard: daw.vein.text_of(p.state()), audio: false })
-            guests.push(Guest { plugin: p, editor: if show { daw.editor.Editor.open(p) } else { .None }, edits: p.edits() })
         }
         .LoadFx { track, slot, ticket, path, state, show } => {
             if path.is_empty() {
                 let _ = told.send(.LoadedFx { track, slot, ticket, path, plugin: .None, heard: "", latency: 0 })
                 return
             }
-            let p = try { daw.vst3.Plugin.load_fx(path)? } catch {
-                e => {
-                    let _ = told.send(.FxFailed { track, slot, ticket, path, why: daw.vst3.reason(e) })
+            let h = match daw.helper.Helper.spawn() {
+                .Ok(h) => h,
+                .Err(_) => {
+                    let _ = told.send(.FxFailed { track, slot, ticket, path, why: "its helper process could not start" })
                     return
                 }
             }
-            if !state.is_empty() {
-                let took = try { p.restore(daw.vein.bytes_of(state)?) } catch { std.Malformed { .. } => false }
-                // It still plays, with its first sound.
-                if !took { let _ = told.send(.Failed { track, ticket: 0, path: path.clone(), why: "it did not take back its sound" }) }
+            match h.load(daw.helper.KIND_FX, path, state, false) {
+                .Err(why) => {
+                    daw.helper.Helper.close(move h)
+                    let _ = told.send(.FxFailed { track, slot, ticket, path, why })
+                }
+                .Ok((lat, restored, heard)) => {
+                    if !state.is_empty() && !restored {
+                        let _ = told.send(.Failed { track, ticket: 0, path: path.clone(), why: "it did not take back its sound" })
+                    }
+                    if show { let _ = h.toggle() }
+                    let base = h.base
+                    let total = lat.to_u64() + daw.vst3.PROXY_LATENCY
+                    let plugin = daw.vst3.Plugin.proxy(base, total, false)
+                    let _ = told.send(.LoadedFx { track, slot, ticket, path, plugin: .Some(plugin), heard, latency: total.to_u32() })
+                    helpers.push_linear(move h)
+                }
             }
-            let _ = told.send(.LoadedFx { track, slot, ticket, path, plugin: .Some(p), heard: daw.vein.text_of(p.state()), latency: p.latency() })
-            guests.push(Guest { plugin: p, editor: if show { daw.editor.Editor.open(p) } else { .None }, edits: p.edits() })
         }
         .StateFx { id, track, slot } => {
             let state = ""
             let latency: u32 = 0
-            for i in 0..guests.len() {
-                if guests[i].plugin.mem != id { continue }
-                state = daw.vein.text_of(guests[i].plugin.state())
-                latency = guests[i].plugin.latency()
-                guests[i].edits = guests[i].plugin.edits()
+            match find_helper(helpers, id) {
+                .Some(i) => {
+                    match helpers[i].get_state(2_000_000_000) {
+                        .Some((lat, st)) => {
+                            state = st
+                            latency = lat + daw.vst3.PROXY_LATENCY.to_u32()
+                        }
+                        .None => { latency = helpers[i].raw_latency + daw.vst3.PROXY_LATENCY.to_u32() }
+                    }
+                }
+                .None => {}
             }
             let _ = told.send(.FxState { id, track, slot, state, latency })
         }
         .Drop { id } => {
             daw.sampler.close(id)
-            for i in 0..guests.len() {
-                if guests[i].plugin.mem != id { continue }
-                guests[i].leave()
-                guests[i] = guests[guests.len() - 1]
-                guests.truncate(guests.len() - 1)
-                break
-            }
+            if find_helper(helpers, id) is .Some(i) { close_at(mut helpers, i) }
         }
         .State { id, track, base } => {
             let state = ""
-            for i in 0..guests.len() {
-                if guests[i].plugin.mem != id { continue }
-                state = daw.vein.text_of(guests[i].plugin.state())
-                guests[i].edits = guests[i].plugin.edits()
+            match find_helper(helpers, id) {
+                .Some(i) => {
+                    match helpers[i].get_state(2_000_000_000) {
+                        .Some((_lat, st)) => { state = st }
+                        .None => {}
+                    }
+                }
+                .None => {}
             }
             let _ = told.send(.State { id, track, state, base })
         }
         .Toggle { id } => {
-            for i in 0..guests.len() {
-                if guests[i].plugin.mem != id { continue }
-                if guests[i].editor is .Some(e) {
-                    e.close()
-                    guests[i].editor = .None
-                } else {
-                    guests[i].editor = daw.editor.Editor.open(guests[i].plugin)
-                    if guests[i].editor is .None { let _ = told.send(.NoWindow) }
+            match find_helper(helpers, id) {
+                .Some(i) => {
+                    if !helpers[i].dead {
+                        let was = helpers[i].editor_open
+                        let open = helpers[i].toggle()
+                        if !was && !open { let _ = told.send(.NoWindow) }
+                    }
                 }
+                .None => {}
             }
         }
         .Lend { path, state } => {
-            let _ = loans.send(lend(path, state, mut guests))
+            let _ = loans.send(lend(path, state, mut helpers))
         }
         .LendFx { path, state } => {
-            let _ = loans.send(lend_fx(path, state, mut guests))
+            let _ = loans.send(lend_fx(path, state, mut helpers))
         }
         .Quit => {}
     }
 }
 
-fn lend(path: str, state: str, mut guests: Vec<Guest>) -> Loan needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
+fn lend(path: str, state: str, mut helpers: Vec<daw.helper.Helper>) -> Loan needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys, std.Unsafe } {
     if !daw.inst.is_plugin(path) {
         if daw.inst.Kind.of(path) != .Sampler { return .Ready { plugin: .None, sample: daw.inst.Sample {}, latency: 0 } }
         return try { .Ready { plugin: .None, sample: daw.sampler.open(path)?, latency: 0 } } catch { daw.sampler.Error { why } => .Failed { why } }
     }
-    let p = try { daw.vst3.Plugin.load(path)? } catch { e => return .Failed { why: daw.vst3.reason(e) } }
-    p.offline()
-    if !state.is_empty() { let _ = try { p.restore(daw.vein.bytes_of(state)?) } catch { std.Malformed { .. } => false } }
-    guests.push(Guest { plugin: p, edits: p.edits() })
-    .Ready { plugin: .Some(p), sample: daw.inst.Sample {}, latency: 0 }
+    let h = match daw.helper.Helper.spawn() {
+        .Ok(h) => h,
+        .Err(_) => return .Failed { why: "its helper process could not start" }
+    }
+    match h.load(daw.helper.KIND_INST, path, state, true) {
+        .Err(why) => { daw.helper.Helper.close(move h); .Failed { why } }
+        .Ok((lat, _restored, _heard)) => {
+            let base = h.base
+            let total = lat.to_u64() + daw.vst3.PROXY_LATENCY
+            let plugin = daw.vst3.Plugin.proxy(base, total, true)
+            helpers.push_linear(move h)
+            .Ready { plugin: .Some(plugin), sample: daw.inst.Sample {}, latency: total.to_u32() }
+        }
+    }
 }
 
-fn lend_fx(path: str, state: str, mut guests: Vec<Guest>) -> Loan needs { daw.vst3.Sys, daw.editor.X, std.Unsafe } {
+fn lend_fx(path: str, state: str, mut helpers: Vec<daw.helper.Helper>) -> Loan needs { std.sys.Fs, std.sys.Process, daw.vst3.Sys, std.Unsafe } {
     if !daw.inst.is_plugin(path) { return .Failed { why: "it is not a VST3 plugin" } }
-    let p = try { daw.vst3.Plugin.load_fx(path)? } catch { e => return .Failed { why: daw.vst3.reason(e) } }
-    p.offline()
-    if !state.is_empty() { let _ = try { p.restore(daw.vein.bytes_of(state)?) } catch { std.Malformed { .. } => false } }
-    guests.push(Guest { plugin: p, edits: p.edits() })
-    .Ready { plugin: .Some(p), sample: daw.inst.Sample {}, latency: p.latency() }
+    let h = match daw.helper.Helper.spawn() {
+        .Ok(h) => h,
+        .Err(_) => return .Failed { why: "its helper process could not start" }
+    }
+    match h.load(daw.helper.KIND_FX, path, state, true) {
+        .Err(why) => { daw.helper.Helper.close(move h); .Failed { why } }
+        .Ok((lat, _restored, _heard)) => {
+            let base = h.base
+            let total = lat.to_u64() + daw.vst3.PROXY_LATENCY
+            let plugin = daw.vst3.Plugin.proxy(base, total, true)
+            helpers.push_linear(move h)
+            .Ready { plugin: .Some(plugin), sample: daw.inst.Sample {}, latency: total.to_u32() }
+        }
+    }
 }
 
 /// What a track plays on, as the window sees it.

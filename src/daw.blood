@@ -85,7 +85,7 @@ priv fn app(mut r: daw.roll.Roll, mut f: daw.files.Files, secs: u64, sink: str, 
 }
 
 /// Writes a song to a WAV file from the command line.
-priv fn export(song: str, to: str, whole: bool, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.Unsafe, std.tasks.Tasks, daw.vst3.Sys, daw.editor.X } {
+priv fn export(song: str, to: str, whole: bool, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.Unsafe, std.tasks.Tasks, daw.vst3.Sys, daw.editor.X } {
     let found = daw.files.look(song, "")
     let .Some(r) = found.song else {
         std.sys.Stdio.eprintln(if found.absent { "there is no file $song" } else { "$song: ${found.why}" })
@@ -118,7 +118,7 @@ priv fn export(song: str, to: str, whole: bool, hands: u64) -> u8 needs { daw.cr
 }
 
 /// Writes one WAV file for each audible track of a song, from the command line.
-priv fn stems(song: str, base: str, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.Unsafe, std.tasks.Tasks, daw.vst3.Sys, daw.editor.X } fails { std.sys.IoError } {
+priv fn stems(song: str, base: str, hands: u64) -> u8 needs { daw.crew.Sys, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.Unsafe, std.tasks.Tasks, daw.vst3.Sys, daw.editor.X } fails { std.sys.IoError } {
     let found = daw.files.look(song, "")
     let .Some(r) = found.song else {
         std.sys.Stdio.eprintln(if found.absent { "there is no file $song" } else { "$song: ${found.why}" })
