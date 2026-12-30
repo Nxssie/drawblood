@@ -6,7 +6,8 @@ namespace daw.host
 /// `id` is the plugin's `mem`, which nothing else ever has.
 pub enum Ask {
     /// Loads what `track` should play on, or nothing for an empty path, and gives it back `state`.
-    Load { track: u64, ticket: u64, path: str, state: str, show: bool }
+    /// `audio` says whether a WAV file is an audio track or a sampler.
+    Load { track: u64, ticket: u64, path: str, state: str, show: bool, audio: bool }
     /// The realtime thread is done with this one.
     Drop { id: u64 }
     /// With `base`, only to know from now on what counts as a change.
@@ -20,7 +21,7 @@ pub enum Ask {
 
 pub enum Told {
     /// `heard` is its state right after loading, in base64.
-    Loaded { track: u64, ticket: u64, path: str, plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample, heard: str }
+    Loaded { track: u64, ticket: u64, path: str, plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample, heard: str, audio: bool }
     Failed { track: u64, ticket: u64, path: str, why: str }
     State { id: u64, track: u64, state: str, base: bool }
     /// Something changed in its window.
@@ -92,7 +93,7 @@ fn Guest.leave(g: Guest) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe } {
 
 fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>, loans: std.sync.Channel<Loan>) needs { daw.vst3.Sys, daw.editor.X, std.Unsafe, std.sys.Fs } {
     match move ask {
-        .Load { track, ticket, path, state, show } => {
+        .Load { track, ticket, path, state, show, audio } => {
             if !daw.inst.is_plugin(path) {
                 let sample = daw.inst.Sample {}
                 if daw.inst.Kind.of(path) == .Sampler {
@@ -103,7 +104,7 @@ fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>, l
                         }
                     }
                 }
-                let _ = told.send(.Loaded { track, ticket, path, plugin: .None, sample, heard: "" })
+                let _ = told.send(.Loaded { track, ticket, path, plugin: .None, sample, heard: "", audio })
                 return
             }
             let p = try { daw.vst3.Plugin.load(path)? } catch {
@@ -117,7 +118,7 @@ fn attend(move ask: Ask, mut guests: Vec<Guest>, told: std.sync.Channel<Told>, l
                 // It still plays, with its first sound.
                 if !took { let _ = told.send(.Failed { track, ticket: 0, path: path.clone(), why: "it did not take back its sound" }) }
             }
-            let _ = told.send(.Loaded { track, ticket, path, plugin: .Some(p), sample: daw.inst.Sample {}, heard: daw.vein.text_of(p.state()) })
+            let _ = told.send(.Loaded { track, ticket, path, plugin: .Some(p), sample: daw.inst.Sample {}, heard: daw.vein.text_of(p.state()), audio: false })
             guests.push(Guest { plugin: p, editor: if show { daw.editor.Editor.open(p) } else { .None }, edits: p.edits() })
         }
         .Drop { id } => {
@@ -186,7 +187,7 @@ struct Seat {
 
 /// An instrument on its way to the realtime thread.
 @derive(Copy)
-struct Move { track: u64, plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample, kind: daw.inst.Kind }
+struct Move { track: u64, plugin: Option<daw.vst3.Plugin>, sample: daw.inst.Sample, kind: daw.inst.Kind, audio: bool }
 
 pub struct Desk {
     seats: Vec<Seat> = []
@@ -211,16 +212,16 @@ pub fn Desk.touched(k: Desk) -> bool {
     false
 }
 
-fn Desk.load(mut k: Desk, track: u64, path: str, state: str, show: bool, asks: std.sync.Channel<Ask>) {
+priv fn Desk.load(mut k: Desk, track: u64, path: str, state: str, show: bool, asks: std.sync.Channel<Ask>, audio: bool) {
     k.tickets += 1
     k.seats[track].ticket = k.tickets
-    let _ = asks.send(.Load { track, ticket: k.tickets, path: path.clone(), state: state.clone(), show: show && !k.hidden })
+    let _ = asks.send(.Load { track, ticket: k.tickets, path: path.clone(), state: state.clone(), show: show && !k.hidden, audio })
 }
 
 /// Asks for every plugin of a song just opened. Only the current track's shows its window.
 pub fn Desk.start(mut k: Desk, r: daw.roll.Roll, asks: std.sync.Channel<Ask>) {
     for i in 0..r.tracks.len() {
-        if !r.tracks[i].sound.path.is_empty() { k.load(i, r.tracks[i].sound.path, r.tracks[i].sound.state, i == r.cur, asks) }
+        if !r.tracks[i].sound.path.is_empty() { k.load(i, r.tracks[i].sound.path, r.tracks[i].sound.state, i == r.cur, asks, r.tracks[i].audio) }
     }
 }
 
@@ -259,7 +260,7 @@ pub fn Desk.ask_states(mut k: Desk, asks: std.sync.Channel<Ask>) {
 /// Takes one answer.
 pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sys.Stdio } {
     match move t {
-        .Loaded { track, ticket, path, plugin, sample, heard } => {
+        .Loaded { track, ticket, path, plugin, sample, heard, audio } => {
             if ticket != k.seats[track].ticket {
                 // The user has already chosen something else.
                 if plugin is .Some(p) { k.leaving.push(p.mem) }
@@ -270,16 +271,30 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
             if path != r.tracks[track].sound.path {
                 let params: Vec<u32> = []
                 for s in r.tracks[track].past { if s.path == path { params = s.params.clone() } }
-                let kind = daw.inst.Kind.of(path)
+                let kind = if audio { daw.inst.Kind.Audio } else { daw.inst.Kind.of(path) }
                 let old = std.mem.replace(mut r.tracks[track].sound, daw.vein.Sound { path, params })
-                k.moves.push(Move { track, plugin, sample, kind })
+                k.moves.push(Move { track, plugin, sample, kind, audio })
                 if !old.path.is_empty() || !old.params.is_empty() {
                     r.tracks[track].past.retain() { s => s.path != old.path }
                     r.tracks[track].past.push(move old)
                 }
                 r.dirty = true
                 if track == r.cur && r.tracks[track].sound.path == daw.inst.DRUMS { r.show_pads() }
-            } else { k.moves.push(Move { track, plugin, sample, kind: daw.inst.Kind.of(path) }) }
+            } else {
+                k.moves.push(Move { track, plugin, sample, kind: if audio { daw.inst.Kind.Audio } else { daw.inst.Kind.of(path) }, audio })
+                if r.tracks[track].audio != audio { r.dirty = true }
+            }
+            r.tracks[track].audio = audio
+            if audio && sample.frames > 0 && r.tracks[track].audio_for != r.tracks[track].sound.path {
+                // A new file laid on the track: one clip from the start, as long as it lasts.
+                r.tracks[track].audio_clips = [daw.song.AudioClip { start: 0, len: daw.song.ticks_for(sample.frames, r.tempo.to_u64()), offset: 0 }]
+                r.tracks[track].audio_for = r.tracks[track].sound.path.clone()
+                r.push_audio_clips(track)
+                r.dirty = true
+            } else if !audio && r.tracks[track].audio_for != "" {
+                r.tracks[track].audio_clips = []
+                r.tracks[track].audio_for = ""
+            }
             if r.tracks[track].sound.state.is_empty() { r.tracks[track].sound.state = heard.clone() }
             r.tracks[track].heard = heard
             r.arrived(track)
@@ -318,13 +333,13 @@ fn Desk.fetch(mut k: Desk, mut r: daw.roll.Roll, s: daw.roll.Swap, asks: std.syn
     let state = if s.path == r.tracks[s.track].sound.path { r.tracks[s.track].sound.state.clone() } else { "" }
     for old in r.tracks[s.track].past { if old.path == s.path { state = old.state.clone() } }
     if !s.path.is_empty() { r.says = "Loading ${daw.roll.label(s.path)}..." }
-    k.load(s.track, s.path, state, true, asks)
+    k.load(s.track, s.path, state, true, asks, s.audio)
 }
 
 /// Runs once per frame and never waits.
 pub fn Desk.step(mut k: Desk, mut r: daw.roll.Roll, link: std.sync.Shared<daw.song.Link>, asks: std.sync.Channel<Ask>, told: std.sync.Channel<Told>) needs { std.sys.Stdio } {
     if std.mem.replace(mut r.swap, .None) is .Some(s) {
-        if s.path == r.tracks[s.track].sound.path && k.holds(s.track, s.path) {
+        if s.path == r.tracks[s.track].sound.path && r.tracks[s.track].audio == s.audio && k.holds(s.track, s.path) {
             // Back to what it still plays on: whatever is on its way no longer matters.
             k.tickets += 1
             k.seats[s.track].ticket = k.tickets

@@ -91,6 +91,12 @@ pub struct Track {
     cam: Option<Camera> = .None
     /// How tall its lane is.
     lane: f32 = LANE_H
+    /// An audio track plays one WAV file as clips on its lane, and has no notes.
+    audio: bool = false
+    /// Stretches of that file, in order, never covering each other: `daw.song.AudioClip`.
+    audio_clips: Vec<daw.song.AudioClip> = []
+    /// The file `audio_clips` were laid out for: a new file starts again from one clip.
+    audio_for: str = ""
     /// The miniatures of its clips, what they were made for, and whether they are out of date.
     minis: Vec<Mini> = []
     scale: Scale = Scale {}
@@ -111,8 +117,9 @@ pub struct Globals { tempo: u32 = 12000, loop_from: f32 = 0.0, loop_ticks: f32 =
 
 pub struct Step { notes: Vec<Before>, globals: Globals, looks: Vec<Look> = [], mixes: Vec<Mixed> = [], by_program: bool = false }
 
-/// Another instrument for a track, which the window's loop has to fetch.
-pub struct Swap { track: u64, path: str }
+/// Another instrument for a track, which the window's loop has to fetch. `audio` says a WAV file
+/// plays as an audio track and not as a sampler.
+pub struct Swap { track: u64, path: str, audio: bool = false }
 
 pub struct Roll {
     /// Removed tracks stay, so undo can bring them back and the realtime thread's numbers hold.
@@ -259,7 +266,7 @@ fn Roll.globals(r: Roll) -> Globals { Globals { tempo: r.tempo, loop_from: r.loo
 
 /// The tempo, the loop and the tracks as they are now are where undo stops. For a song just read.
 pub fn Roll.settle(mut r: Roll) {
-    for i in 0..r.tracks.len() { r.tracks[i].cover_all() }
+    for i in 0..r.tracks.len() { if !r.tracks[i].audio { r.tracks[i].cover_all() } }
     r.was = r.globals()
     r.lost = true
 }
@@ -290,13 +297,28 @@ pub fn Roll.level_of(r: Roll, i: u64) -> u32 {
     r.tracks[i].level
 }
 
+/// The command that puts slot `k` of track `i`'s audio clip where it is, or leaves it empty.
+pub fn Roll.clip_cmd(r: Roll, i: u64, k: u64) -> daw.song.Cmd {
+    let c = if k < r.tracks[i].audio_clips.len() { r.tracks[i].audio_clips[k] } else { daw.song.AudioClip { start: 0, len: 0, offset: 0 } }
+    .Clip { track: i.to_u8(), slot: k.to_u8(), start: c.start, len: c.len, offset: c.offset }
+}
+
+/// Tells the realtime thread where every clip of an audio track is now.
+pub fn Roll.push_audio_clips(mut r: Roll, i: u64) {
+    for k in 0..daw.song.MAX_CLIPS {
+        let c = r.clip_cmd(i, k)
+        r.outbox.push(c)
+    }
+}
+
 /// Everything the realtime thread needs to know of this song, before it starts.
 pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
     for i in 0..r.tracks.len() {
         for k in 0..r.tracks[i].notes.len() { s.apply(.Set { track: i.to_u8(), slot: k.to_u32(), note: r.tracks[i].notes[k] }) }
+        if r.tracks[i].audio { for k in 0..daw.song.MAX_CLIPS { s.apply(r.clip_cmd(i, k)) } }
         for c in r.strip_of(i) { s.apply(c) }
         // The others get theirs once the plugins' thread has them ready.
-        if r.tracks[i].sound.path.is_empty() { for c in r.params_of(i) { s.apply(c) } }
+        if !r.tracks[i].audio && r.tracks[i].sound.path.is_empty() { for c in r.params_of(i) { s.apply(c) } }
     }
     s.apply(.Master { level: r.master })
     s.apply(.Swing { swing: r.swing })
@@ -316,19 +338,21 @@ pub fn Roll.strip_of(r: Roll, i: u64) -> Vec<daw.song.Cmd> {
 /// The controls of its instrument, which the plugins do not have here.
 pub fn Roll.params_of(r: Roll, i: u64) -> Vec<daw.song.Cmd> {
     let out: Vec<daw.song.Cmd> = []
-    if daw.inst.is_plugin(r.tracks[i].sound.path) { return out }
+    if r.tracks[i].audio || daw.inst.is_plugin(r.tracks[i].sound.path) { return out }
     for k in 0..daw.inst.params(daw.inst.Kind.of(r.tracks[i].sound.path)).len() { out.push(.Param { track: i.to_u8(), index: k.to_u8(), value: r.param(i, k) }) }
     out
 }
 
 /// What control `k` of track `i`'s instrument is at.
 pub fn Roll.param(r: Roll, i: u64, k: u64) -> u32 {
+    if r.tracks[i].audio { return 0 }
     if k < r.tracks[i].sound.params.len() { return r.tracks[i].sound.params[k] }
     let all = daw.inst.params(daw.inst.Kind.of(r.tracks[i].sound.path))
     if k < all.len() { all[k].start } else { 0 }
 }
 
 pub fn Roll.set_param(mut r: Roll, i: u64, k: u64, value: u32) {
+    if r.tracks[i].audio { return }
     let v = std.num.min(value, 1000)
     if k >= daw.inst.PARAMS || r.param(i, k) == v { return }
     // The ones before it keep what they had.

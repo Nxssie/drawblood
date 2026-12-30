@@ -194,7 +194,7 @@ priv fn deliver(mut r: Roll, l: daw.song.Link, mut s: daw.song.Song) {
     }
 }
 
-priv fn silent(mut s: daw.song.Song) -> bool {
+priv fn silent(mut s: daw.song.Song) -> bool needs { std.Unsafe } {
     // Two whole loops after a second for the tails to die.
     let mix: Vec<f32> = Vec.filled(256, 0.0)
     for _ in 0..1000u64 { s.render(mut mix, 128) }
@@ -207,6 +207,7 @@ priv fn silent(mut s: daw.song.Song) -> bool {
 }
 
 test "what undo takes away stops sounding, and what redo brings back sounds" {
+    provide { std.Unsafe } {
     let r = Roll { cam: Camera { x: 0.0, y: 40.0, per_tick: 0.05, row: 20.0 } }
     let l = daw.song.Link.new()
     let s = daw.song.Song.new(12000, 30720)
@@ -224,6 +225,7 @@ test "what undo takes away stops sounding, and what redo brings back sounds" {
     deliver(mut r, l, mut s)
     assert s.parts[0].notes[0] == r.tracks[0].notes[0] && s.parts[0].notes[0].len > 0
     assert !silent(mut s)
+    }
 }
 
 /// A roll whose grid has 12 points per sixteenth and 20 per row, from tick 0 and pitch 87.

@@ -19,7 +19,7 @@ pub fn Clip.end(c: Clip) -> u32 { c.start + c.len }
 pub struct Piece { track: u64, clip: Clip, notes: Vec<daw.song.Note> }
 
 /// A track as undo puts it back.
-pub struct Look { track: u64, name: str, clips: Vec<Clip> }
+pub struct Look { track: u64, name: str, clips: Vec<Clip>, audio_clips: Vec<daw.song.AudioClip> }
 
 /// A track being worked on.
 struct Draft { track: u64, notes: Vec<daw.song.Note>, free: Vec<u64>, clips: Vec<Clip> }
@@ -93,7 +93,7 @@ fn Roll.cover_stroke(mut r: Roll) {
 /// To be called before the name or the clips of a track change, for undo.
 fn Roll.touch(mut r: Roll, track: u64) {
     for l in r.looks { if l.track == track { return } }
-    let l = Look { track, name: r.tracks[track].name.clone(), clips: r.tracks[track].clips.clone() }
+    let l = Look { track, name: r.tracks[track].name.clone(), clips: r.tracks[track].clips.clone(), audio_clips: r.tracks[track].audio_clips.clone() }
     r.looks.push(move l)
 }
 
@@ -105,6 +105,10 @@ fn Roll.look_back(mut r: Roll, looks: Vec<Look>) -> Vec<Look> {
         r.touch(l.track)
         r.tracks[l.track].name = l.name.clone()
         r.tracks[l.track].clips = l.clips.clone()
+        if r.tracks[l.track].audio_clips != l.audio_clips {
+            r.tracks[l.track].audio_clips = l.audio_clips.clone()
+            r.push_audio_clips(l.track)
+        }
         r.tracks[l.track].stale = true
         if r.is_alive(l.track) { r.go(l.track) }
     }

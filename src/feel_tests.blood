@@ -18,7 +18,7 @@ test "swing leaves the first of each pair where it is, and is undone" {
 }
 
 /// The frames where the first track starts a note, playing in cycles of `block`.
-priv fn beats_of(s: Song, frames: u64, block: u64) -> Vec<u64> {
+priv fn beats_of(s: Song, frames: u64, block: u64) -> Vec<u64> needs { std.Unsafe } {
     let own = s.clone()
     let mix: Vec<f32> = Vec.filled(block * 2, 0.0)
     let out: Vec<u64> = []
@@ -32,6 +32,7 @@ priv fn beats_of(s: Song, frames: u64, block: u64) -> Vec<u64> {
 }
 
 test "with swing every note sounds once a turn, late when it has to be" {
+    provide { std.Unsafe } {
     let s = Song.new(TEMPO, 1920)
     for i in 0..8u32 { s.apply(.Set { track: 0, slot: i, note: Note { start: i * 240, len: 100, pitch: 60 + i.to_u8() } }) }
     s.apply(.Swing { swing: Swing { part: 67 } })
@@ -42,10 +43,11 @@ test "with swing every note sounds once a turn, late when it has to be" {
         let want = i * 6000 + if i % 2 == 1 { 2025 } else { 0 }
         assert all[i] + 64 > want && all[i] <= want + 64
     }
+    }
 }
 
 /// How loud the track sounds in each of `n` cycles of 128 frames, one with a note held all along.
-priv fn levels(duck: u32, kick: bool, n: u64) -> Vec<f32> {
+priv fn levels(duck: u32, kick: bool, n: u64) -> Vec<f32> needs { std.Unsafe } {
     let s = Song.new(TEMPO, 30720)
     s.apply(.Set { track: 0, slot: 0, note: Note { start: 0, len: 30000, pitch: 57 } })
     s.apply(.Set { track: 1, slot: 0, note: Note { start: 960, len: 100, pitch: if kick { 36 } else { 42 } } })
@@ -64,6 +66,7 @@ priv fn levels(duck: u32, kick: bool, n: u64) -> Vec<f32> {
 }
 
 test "a track gives way to a kick that is not even heard, and comes back" {
+    provide { std.Unsafe } {
     let (plain, ducked, hat) = (levels(0, true, 400), levels(1000, true, 400), levels(1000, false, 400))
     // The kick comes at frame 24000, cycle 187.
     assert plain[..180] == ducked[..180] && hat == plain
@@ -72,4 +75,5 @@ test "a track gives way to a kick that is not even heard, and comes back" {
     assert low < 0.05
     // Three quarters of a beat later, 18000 frames, it is whole again.
     assert ducked[250] < plain[250] && plain[332..] == ducked[332..]
+    }
 }

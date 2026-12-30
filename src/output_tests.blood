@@ -2,7 +2,7 @@
 namespace daw.out
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
-priv fn render_cycles(mut v: Voice, cycles: u64, frames: u64) -> f32 {
+priv fn render_cycles(mut v: Voice, cycles: u64, frames: u64) -> f32 needs { std.Unsafe } {
     let peak: f32 = 0.0
     for _ in 0..cycles {
         v.render(frames)
@@ -15,13 +15,16 @@ priv fn render_cycles(mut v: Voice, cycles: u64, frames: u64) -> f32 {
 }
 
 test "the synth renders two seconds of chords without allocating" {
+    provide { std.Unsafe } {
     let v = Voice.new(.Strings, 0.2)
     let peak = render_cycles(mut v, 750, 128)
     assert peak > 0.001 && peak < 1.0
     assert v.frame == 96000
+    }
 }
 
 test "the tone is 440 Hz whatever the block size" {
+    provide { std.Unsafe } {
     let v = Voice.new(.Tone, 0.5)
     let ups: u64 = 0
     let prev: f32 = 0.0
@@ -33,6 +36,7 @@ test "the tone is 440 Hz whatever the block size" {
         }
     }
     assert ups >= 439 && ups <= 441
+    }
 }
 
 test "C structs have the sizes PipeWire uses" {

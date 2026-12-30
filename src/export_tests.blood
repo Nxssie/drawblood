@@ -88,3 +88,66 @@ test "silence is noise of one step at most" {
     assert sum > -300 && sum < 300
     assert d.round(2.0) == 8388607 && d.round(-2.0) == -8388608
 }
+
+/// A song whose first track is an audio clip of `n` frames, and the frames of its file.
+priv fn audio_song(dir: str, path: str, n: u64) -> (daw.roll.Roll, Vec<f32>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let xs: Vec<f32> = []
+    for i in 0..n {
+        xs.push(((i % 7).to_i64() - 3).to_f32() / 8.0)
+        xs.push(((i % 5).to_i64() - 2).to_f32() / 4.0)
+    }
+    let bytes = audio.encode_wav_f32(audio.Buffer { sample_rate: 48000, samples: xs.clone() }) ?? []
+    std.sys.Fs.write("$dir/given.wav", bytes)?
+    let r = daw.roll.Roll { master: 1000 }
+    r.tracks[0].audio = true
+    r.tracks[0].sound = daw.vein.Sound { path: if path.is_empty() { "$dir/given.wav" } else { path.clone() } }
+    r.tracks[0].audio_clips = [daw.song.AudioClip { start: 0, len: daw.song.ticks_for(n, 12000), offset: 0 }]
+    (r, xs)
+}
+
+priv fn byte_of(at: u64, b: Vec<u8>) -> i64 {
+    let raw = b[at].to_u64() | b[at + 1].to_u64() << 8 | b[at + 2].to_u64() << 16
+    if raw >= 1u64 << 23 { raw.to_i64() - (1i64 << 24) } else { raw.to_i64() }
+}
+
+test "an audio track is exported as its file is, and twice is the same" {
+    provide { std.sys.Host, std.Unsafe, std.tasks.PoolTasks, daw.editor.X } { provide { daw.vst3.Sys, daw.crew.Sys } {
+        let t = std.test.TempDir.with_prefix("drawblood")?
+        defer std.test.TempDir.close_quiet(move t)
+        let (r, xs) = audio_song(t.path(), "", 300)?
+        let (gone, _) = audio_song(t.path(), "${t.path()}/nope.wav", 300)?
+        let asks = std.sync.Channel.unbounded<daw.host.Ask>()
+        defer std.sync.Channel.release(move asks)
+        let told = std.sync.Channel.unbounded<daw.host.Told>()
+        defer std.sync.Channel.release(move told)
+        let loans = std.sync.Channel.unbounded<daw.host.Loan>()
+        defer std.sync.Channel.release(move loans)
+        scope {
+            let a: view std.sync.Channel<daw.host.Ask> = asks
+            let tl: view std.sync.Channel<daw.host.Told> = told
+            let ln: view std.sync.Channel<daw.host.Loan> = loans
+            let host = fork { daw.host.run(a, tl, ln) }
+            let missing = ""
+            let r1 = render(r, "${t.path()}/one.wav", true, asks, loans, 1, mut missing) { _ => true } ?? .None
+            let r2 = render(r, "${t.path()}/two.wav", true, asks, loans, 1, mut missing) { _ => true } ?? .None
+            let why = ""
+            let r3 = render(gone, "${t.path()}/three.wav", true, asks, loans, 1, mut why) { _ => true } ?? .None
+            let _ = asks.send(.Quit)
+            host.join_ok()
+            let n = r1 ?? 0
+            assert missing.is_empty() && n == 300 && r2 == .Some(300) && r3 == .Some(300)
+            assert why == "nope.wav: its file is missing or cannot be read"
+            let first = std.sys.Fs.read("${t.path()}/one.wav")?
+            let second = std.sys.Fs.read("${t.path()}/two.wav")?
+            assert first == second && frames_in(first) == 300
+            // Each sample of the file on its own frame, with the dither the export puts on it.
+            let d = Dither {}
+            for i in 0..300u64 {
+                for ch in 0..2u64 {
+                    let x: f32 = if i < xs.len() / 2 { xs[i * 2 + ch] } else { 0.0 }
+                    assert byte_of(HEADER + (i * 2 + ch) * 3, first) == d.round(x).to_i64()
+                }
+            }
+        }
+    } }
+}

@@ -9,7 +9,7 @@ priv fn with(notes: Vec<Note>, loop_ticks: u64) -> Song {
 }
 
 /// Plays `notes` for `total` frames in cycles of `block`.
-priv fn play(notes: Vec<Note>, loop_ticks: u64, total: u64, block: u64) -> Vec<f32> {
+priv fn play(notes: Vec<Note>, loop_ticks: u64, total: u64, block: u64) -> Vec<f32> needs { std.Unsafe } {
     let s = with(notes, loop_ticks)
     let out: Vec<f32> = Vec.filled(total * 2, 0.0)
     s.apply(.Play)
@@ -24,6 +24,7 @@ priv fn play(notes: Vec<Note>, loop_ticks: u64, total: u64, block: u64) -> Vec<f
 }
 
 test "a note starts on its sample, and the cycle size does not change the sound" {
+    provide { std.Unsafe } {
     let notes: Vec<Note> = [Note { start: 100, len: 200, pitch: 60 }, Note { start: 150, len: 90, pitch: 67 }, Note { start: 240, len: 50, pitch: 67 }]
     let a = play(notes, 960, 30000, 128)
     let first: u64 = 0
@@ -33,9 +34,11 @@ test "a note starts on its sample, and the cycle size does not change the sound"
     assert at >= 2500 && at < 2510
     assert a == play(notes, 960, 30000, 100)
     assert a == play(notes, 960, 30000, 1024)
+    }
 }
 
 test "the loop repeats and nothing hangs after stopping" {
+    provide { std.Unsafe } {
     let s = with([Note { start: 0, len: 400, pitch: 60 }], 480)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
     s.apply(.Play)
@@ -53,9 +56,11 @@ test "the loop repeats and nothing hangs after stopping" {
     s.apply(.Stop)
     for _ in 0..4000u64 { s.render(mut mix, 128) }
     assert s.parts[0].synth.own.active() == false
+    }
 }
 
 test "removing a sounding note releases it" {
+    provide { std.Unsafe } {
     let s = with([Note { start: 0, len: 900, pitch: 60 }], 960)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
     s.apply(.Play)
@@ -63,6 +68,7 @@ test "removing a sounding note releases it" {
     assert s.parts[0].left[60] > 0
     s.apply(.Set { track: 0, slot: 0, note: Note { start: 0, len: 0, pitch: 0 } })
     assert s.parts[0].left[60] == 0
+    }
 }
 
 test "commands come out as they went in, and a full queue says so" {
@@ -99,6 +105,7 @@ test "the playhead shows what is heard, not what is computed" {
 }
 
 test "stretching a sounding note keeps it, and a preview ends by itself" {
+    provide { std.Unsafe } {
     let n = Note { start: 0, len: 100, pitch: 60 }
     let s = with([n], 960)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
@@ -113,9 +120,11 @@ test "stretching a sounding note keeps it, and a preview ends by itself" {
     assert s.parts[0].left[64] > 0
     for _ in 0..75u64 { s.render(mut mix, 128) }
     assert s.parts[0].left[64] == 0 && s.pos() == at
+    }
 }
 
 test "a plugin gets every note of the cycle on its frame" {
+    provide { std.Unsafe } {
     // 25 frames per tick: starts at frame 50, ends at 125.
     let s = with([Note { start: 2, len: 3, pitch: 60, vel: 127 }], 960)
     s.parts[0].synth.hosted = true
@@ -129,10 +138,11 @@ test "a plugin gets every note of the cycle on its frame" {
     s.render(mut mix, 128)
     assert s.parts[0].synth.count == 0
     for x in mix { assert x == 0.0 }
+    }
 }
 
 /// The frame each note of the first track starts on, changing the tempo once at cycle `when`.
-priv fn starts(s: Song, when: u64, tempo: u32, cycles: u64) -> Vec<u64> {
+priv fn starts(s: Song, when: u64, tempo: u32, cycles: u64) -> Vec<u64> needs { std.Unsafe } {
     let s2 = s.clone()
     s2.parts[0].synth.hosted = true
     let mix: Vec<f32> = Vec.filled(256, 0.0)
@@ -150,6 +160,7 @@ priv fn starts(s: Song, when: u64, tempo: u32, cycles: u64) -> Vec<u64> {
 }
 
 test "the tempo moves every note, and changing it never skips or repeats one" {
+    provide { std.Unsafe } {
     let notes: Vec<Note> = []
     for i in 0..16u64 { notes.push(Note { start: (i * 60).to_u32(), len: 30, pitch: (40 + i).to_u8() }) }
     let s = with(notes, 960)
@@ -174,9 +185,11 @@ test "the tempo moves every note, and changing it never skips or repeats one" {
             assert got.len() == (ticks + was + 59) / 60
         }
     }
+    }
 }
 
 test "a shorter loop starts over and the volume slides" {
+    provide { std.Unsafe } {
     let s = with([Note { start: 0, len: 3000, pitch: 60 }], 3840)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
     s.apply(.Play)
@@ -192,9 +205,11 @@ test "a shorter loop starts over and the volume slides" {
         let _ = s.mix(mut mix, 128)
     }
     for x in mix { assert x == 0.0 }
+    }
 }
 
 test "a loop that starts later is run into, and then only it repeats" {
+    provide { std.Unsafe } {
     let notes: Vec<Note> = [Note { start: 0, len: 30, pitch: 60 }, Note { start: 480, len: 30, pitch: 62 }, Note { start: 960, len: 30, pitch: 64 }]
     let s = with(notes, 960)
     s.parts[0].synth.hosted = true
@@ -211,9 +226,11 @@ test "a loop that starts later is run into, and then only it repeats" {
     }
     assert heard == [60u8, 62, 62, 62, 62]
     assert s.pos() == 12000 + (450 * 128 - 12000) % 12000
+    }
 }
 
 test "a key sounds on the armed track until it is let go, even if another is armed" {
+    provide { std.Unsafe } {
     let s = with([], 960)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
     s.apply(.Arm { track: 3 })
@@ -225,9 +242,11 @@ test "a key sounds on the armed track until it is let go, even if another is arm
     assert s.parts[3].left[60] == 0
     let l = Link.new()
     assert l.key(60, 90, true) && l.pop_key() == .Some(.Key { pitch: 60, vel: 90, on: true }) && l.pop_key() is .None
+    }
 }
 
 test "a key that is down outlives a change of tempo and the note it is recording" {
+    provide { std.Unsafe } {
     let n = Note { start: 0, len: 900, pitch: 60 }
     let s = with([n], 960)
     let mix: Vec<f32> = Vec.filled(256, 0.0)
@@ -242,4 +261,81 @@ test "a key that is down outlives a change of tempo and the note it is recording
     assert s.parts[0].keyed(60)
     s.apply(.Key { pitch: 60, vel: 0, on: false })
     assert s.parts[0].left[60] == 0
+    }
+}
+
+/// A WAV file of `n` frames at 48 kHz, each one a different pair.
+priv fn fixture(n: u64) -> (Vec<u8>, Vec<f32>) {
+    let xs: Vec<f32> = []
+    for i in 0..n {
+        xs.push(((i % 13).to_i64() - 6).to_f32() / 8.0)
+        xs.push((((i * 3) % 11).to_i64() - 5).to_f32() / 16.0)
+    }
+    let bytes = audio.encode_wav_f32(audio.Buffer { sample_rate: 48000, samples: xs.clone() }) ?? []
+    (bytes, xs)
+}
+
+test "an audio clip plays its samples on their exact frame and nowhere else" {
+    provide { std.Unsafe } { provide { daw.vst3.Sys, std.sys.MemFs } {
+        let (bytes, xs) = fixture(1001)
+        std.sys.Fs.write("/a.wav", bytes)?
+        let sample = daw.sampler.open("/a.wav")?
+        defer daw.sampler.close(sample.at)
+        let s = Song.new(TEMPO, 1920)
+        s.parts[0].audio = true
+        s.parts[0].sample = sample
+        // 120 ticks are 3000 frames at 120 bpm; 40 ticks are 1000. The file starts at frame 3 and
+        // only has 998 frames left, so the clip is cut there.
+        s.apply(.Clip { track: 0, slot: 0, start: 120, len: 40, offset: 3 })
+        // Slots and tracks that do not exist change nothing.
+        s.apply(.Clip { track: 0, slot: 64, start: 0, len: 10, offset: 0 })
+        s.apply(.Clip { track: 16, slot: 0, start: 0, len: 10, offset: 0 })
+        s.apply(.Play)
+        let mix: Vec<f32> = Vec.filled(256, 0.0)
+        let at: u64 = 0
+        while at < 6000 {
+            let m = std.num.min(128, 6000 - at)
+            s.render(mut mix, m)
+            for i in 0..m * 2 {
+                let f = at + i / 2
+                let want: f32 = if f >= 3000 && f < 3000 + 998 { xs[(f - 3000 + 3) * 2 + i % 2] } else { 0.0 }
+                assert s.parts[0].one[i] == want
+            }
+            at += m
+        }
+        // Stopped, the clip does not sound.
+        s.apply(.Stop)
+        s.render(mut mix, 128)
+        for i in 0..256u64 { assert s.parts[0].one[i] == 0.0 }
+    } }
+}
+
+test "an audio clip starts again with the loop and is silent where there is none" {
+    provide { std.Unsafe } { provide { daw.vst3.Sys, std.sys.MemFs } {
+        let (bytes, xs) = fixture(200)
+        std.sys.Fs.write("/b.wav", bytes)?
+        let sample = daw.sampler.open("/b.wav")?
+        defer daw.sampler.close(sample.at)
+        let s = Song.new(TEMPO, 960)
+        s.parts[0].audio = true
+        s.parts[0].sample = sample
+        // 8 ticks are 200 frames, from the start; 4 ticks are 100 frames from frame 100.
+        s.apply(.Clip { track: 0, slot: 0, start: 0, len: 8, offset: 0 })
+        s.apply(.Clip { track: 0, slot: 1, start: 480, len: 4, offset: 100 })
+        s.apply(.Play)
+        let mix: Vec<f32> = Vec.filled(256, 0.0)
+        let at: u64 = 0
+        while at < 3 * 24000 {
+            let m = std.num.min(96, 3 * 24000 - at)
+            s.render(mut mix, m)
+            for i in 0..m * 2 {
+                let f = (at + i / 2) % 24000
+                let want: f32 = if f < 200 { xs[(f) * 2 + i % 2] }
+                    else if f >= 12000 && f < 12100 { xs[(f - 12000 + 100) * 2 + i % 2] }
+                    else { 0.0 }
+                assert s.parts[0].one[i] == want
+            }
+            at += m
+        }
+    } }
 }

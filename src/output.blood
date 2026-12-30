@@ -73,7 +73,7 @@ pub fn Voice.playing(source: Source, gain: f32, move song: daw.song.Song) -> Voi
 priv const CHORD: [f32; 8] = [48.0, 55.0, 60.0, 64.0, 67.0, 71.0, 74.0, 76.0]
 
 /// Fills `v.mix` with `frames` interleaved stereo frames.
-pub fn Voice.render(mut v: Voice, frames: u64) {
+pub fn Voice.render(mut v: Voice, frames: u64) needs { std.Unsafe } {
     match v.source {
         .Tone => {
             let step: f32 = 440.0 / 48000.0
@@ -129,6 +129,8 @@ pub fn Voice.rehost(mut v: Voice, track: u64, plugin: Option<daw.vst3.Plugin>, k
     v.song.parts[track].silence()
     v.song.parts[track].synth.handed()
     v.song.parts[track].plugin = plugin
+    v.song.parts[track].audio = kind == .Audio
+    v.song.parts[track].sample = sample
     v.song.parts[track].synth.hosted = plugin is .Some(_) || kind == .Sampler
     v.song.parts[track].synth.own.kind = kind
     v.song.parts[track].synth.own.sampler.load(sample)

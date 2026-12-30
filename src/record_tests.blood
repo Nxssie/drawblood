@@ -130,7 +130,7 @@ test "quantise moves what is selected, or everything, in one step" {
 /// A sequencer in cycles of 128 frames whose sound is heard `delay` frames later, and a window that
 /// looks at it every `frame` cycles. The card says its cycles started `skew` frames before they did. Plays the keys of `keys`, each from one frame of the song to
 /// another, and returns the frames at which the track started a note, by a key or by itself.
-priv fn session(delay: u64, skew: u64, frame: u64, keys: [(u64, u64)], cycles: u64) -> (Vec<(u64, bool)>, Vec<daw.song.Note>) {
+priv fn session(delay: u64, skew: u64, frame: u64, keys: [(u64, u64)], cycles: u64) -> (Vec<(u64, bool)>, Vec<daw.song.Note>) needs { std.Unsafe } {
     let r = Roll { loop_ticks: 960.0 }
     let s = daw.song.Song.new(12000, 960)
     s.parts[0].synth.hosted = true
@@ -172,6 +172,7 @@ priv fn session(delay: u64, skew: u64, frame: u64, keys: [(u64, u64)], cycles: u
 }
 
 test "a recorded note does not start again in the pass it is recorded in, and does in the next" {
+    provide { std.Unsafe } {
     // The loop has 24,000 frames. Fast and slow windows, and cards that tell nothing of their delay.
     for delay in [0u64, 128, 256, 2000] {
         for frame in [1u64, 3, 13] {
@@ -189,9 +190,11 @@ test "a recorded note does not start again in the pass it is recorded in, and do
             }
         }
     }
+    }
 }
 
 test "a card with a wrong clock does not make a recorded note start twice" {
+    provide { std.Unsafe } {
     // It claims that up to 20 ms not even computed are being heard already.
     for skew in [100u64, 400, 960] {
         for at in [5000u64, 5120, 17_300] {
@@ -199,13 +202,16 @@ test "a card with a wrong clock does not make a recorded note start twice" {
             assert notes.len() == 1 && starts.len() == 1 && starts[0].1
         }
     }
+    }
 }
 
 test "a key held for a whole turn goes on, and the song takes over when it is let go" {
+    provide { std.Unsafe } {
     let (starts, notes) = session(256, 0, 3, [(29_000, 59_000)], 800)
     assert notes.len() == 1 && notes[0].len == 960
     // At 53,000 the key was still down: the note waited for the turn after that.
     assert starts[0].1 && starts[1].0 > 76_000 && starts[1].0 < 77_000
+    }
 }
 
 test "an old moment is told by the clock of now, also from before the loop turned" {
