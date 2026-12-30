@@ -105,6 +105,8 @@ pub struct Track {
     audio_clips: Vec<daw.song.AudioClip> = []
     /// The file `audio_clips` were laid out for: a new file starts again from one clip.
     audio_for: str = ""
+    /// Frames of its WAV file at 48 kHz, once loaded; 0 while unknown or when the file is missing.
+    audio_frames: u64 = 0
     /// The miniatures of its clips, what they were made for, and whether they are out of date.
     minis: Vec<Mini> = []
     scale: Scale = Scale {}
@@ -265,6 +267,9 @@ pub struct Roll {
     crept: u64 = 0
     /// Clips copied.
     scrap: Vec<Piece> = []
+    /// Audio clips copied, starting at tick 0, and the WAV file they belong to.
+    audio_scrap: Vec<daw.song.AudioClip> = []
+    audio_scrap_path: str = ""
     /// Where clips are pasted, in the current track.
     mark: f32 = 0.0
     /// How the tracks were whose name or clips the stroke in progress changed.

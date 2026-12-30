@@ -363,6 +363,7 @@ pub fn Desk.hear(mut k: Desk, mut r: daw.roll.Roll, move t: Told) needs { std.sy
                 if r.tracks[track].audio != audio { r.dirty = true }
             }
             r.tracks[track].audio = audio
+            r.tracks[track].audio_frames = sample.frames
             if audio && sample.frames > 0 && r.tracks[track].audio_for != r.tracks[track].sound.path {
                 // A new file laid on the track: one clip from the start, as long as it lasts.
                 r.tracks[track].audio_clips = [daw.song.AudioClip { start: 0, len: daw.song.ticks_for(sample.frames, r.tempo.to_u64()), offset: 0 }]

@@ -366,8 +366,13 @@ fn Roll.song_move(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
     if !h.moved { return }
     match h.grip {
         .Clips => {
-            let (by, down) = r.reach((to - h.from).to_i64(), r.row_at(y) - index_of(r.lanes(), h.track))
-            r.hold = .Some(Hold { by, down, copy: mods.cmd && r.audio_clips_picked() == 0, ..h })
+            if mods.cmd && r.audio_clips_picked() > 0 {
+                // Audio copies stay apart from every clip, originals included.
+                r.hold = .Some(Hold { by: r.audio_duplicate_reach((to - h.from).to_i64()), down: 0, copy: true, ..h })
+            } else {
+                let (by, down) = r.reach((to - h.from).to_i64(), r.row_at(y) - index_of(r.lanes(), h.track))
+                r.hold = .Some(Hold { by, down, copy: mods.cmd, ..h })
+            }
         }
         .Left | .Right => r.hold = .Some(Hold { by: r.trim_by((to - h.from).to_i64(), h.grip == .Left, least), ..h })
         .LoopFrom => {
@@ -610,33 +615,54 @@ fn Roll.song_key(mut r: Roll, m: Msg) -> bool {
         }
         .Copy | .Cut => {
             if r.clips_picked() == 0 { return true }
-            if r.audio_clips_picked() > 0 {
-                r.says = "Audio clips cannot be copied yet"
+            let audio = r.audio_clips_picked()
+            let notes = r.note_clips_picked()
+            if audio > 0 && notes > 0 {
+                r.says = "Copy notes or audio clips on their own"
                 return true
             }
-            r.copy_clips()
-            let (from, to) = r.clips_extent()
-            // So pasting goes right after them, on the same tracks.
-            r.mark = (if m is .Cut { from } else { to }).to_f32()
-            let top = r.cur
-            for t in r.lanes() { if r.tracks[t].clips.any({ c => c.picked }) { top = t; break } }
-            r.focus(top)
-            if m is .Cut { r.erase_clips() }
+            if audio > 0 {
+                let track = r.audio_sel_track()
+                if r.copy_audio_clips(track) {
+                    let (from, to) = r.audio_extent_of(track)
+                    // So pasting goes right after them, or where they were cut from.
+                    r.mark = (if m is .Cut { from } else { to }).to_f32()
+                    r.focus(track)
+                    if m is .Cut { r.erase_audio_picked() }
+                }
+            } else {
+                r.copy_clips()
+                let (from, to) = r.clips_extent()
+                // So pasting goes right after them, on the same tracks.
+                r.mark = (if m is .Cut { from } else { to }).to_f32()
+                let top = r.cur
+                for t in r.lanes() { if r.tracks[t].clips.any({ c => c.picked }) { top = t; break } }
+                r.focus(top)
+                if m is .Cut { r.erase_clips() }
+            }
         }
         .Paste => {
             let from = r.mark
-            r.paste_clips()
+            if !r.audio_scrap.is_empty() { r.paste_audio_clips() } else { r.paste_clips() }
             r.song_reveal(from, r.mark)
         }
         .Again => {
             if r.clips_picked() == 0 { return true }
-            if r.audio_clips_picked() > 0 {
-                r.says = "Audio clips cannot be repeated yet"
+            let audio = r.audio_clips_picked()
+            let notes = r.note_clips_picked()
+            if audio > 0 && notes > 0 {
+                r.says = "Repeat notes or audio clips on their own"
                 return true
             }
-            let (from, to) = r.clips_extent()
-            r.move_clips((to - from).to_i64(), 0, true)
-            r.song_reveal(to.to_f32(), (to + (to - from)).to_f32())
+            if audio > 0 {
+                let track = r.audio_sel_track()
+                let (from, to) = r.audio_extent_of(track)
+                if r.repeat_audio_clips() { r.song_reveal(to.to_f32(), (to + (to - from)).to_f32()) }
+            } else {
+                let (from, to) = r.clips_extent()
+                r.move_clips((to - from).to_i64(), 0, true)
+                r.song_reveal(to.to_f32(), (to + (to - from)).to_f32())
+            }
         }
         .Delete => r.erase_clips()
         .Nudge { ticks, pitch } => {
