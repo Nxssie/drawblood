@@ -15,6 +15,8 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - Scales: new and moved notes land on the one you choose, and one click can draw a whole chord.
 - Swing, and a key that makes notes a little less exact.
 - A mixer with volume, pan, reverb, delay, distortion, compression, and tracks that give way to the kick.
+- One VST3 insert effect per track: pick it in the mixer, bypass it, and open its own window. It is
+  saved in the song with its state.
 - Automation for any knob, of a track, the master, the effects or the instrument.
 - Named markers on the ruler, to jump between sections.
 - An AI can write in the open song through MCP, if you set it up. Every change can be undone.
@@ -133,7 +135,11 @@ The key, the scale, the chords and the swing are over the piano roll. What is al
 moves by itself: "Move the notes to it", in the list of scales, does that. Turn up "Duck" in the mixer
 and the track gives way each time the kick plays; right click on it to choose another track.
 Turn up "Comp" on a track and its peaks come down, up to 8:1, while a loud signal keeps about its
-loudness; a quiet one is left alone and at 0 the compressor is bypassed.
+loudness; a quiet one is left alone and at 0 the compressor is bypassed. Under the instrument name
+each strip has an FX cell: click it with no effect to choose a VST3 effect (or right click it),
+click it with one to open its window, and right click it to pick another, bypass it or remove it.
+The effect's state is saved in the song; if its file is missing the song opens with that track
+playing without it and says so. A plugin's latency is not compensated.
 
 For automation, right click a knob in the mixer, or press A: a band appears under the tracks in the
 song view. Click in it to add a point, drag a point to move it and right click one to take it away.
@@ -188,7 +194,8 @@ Settings are kept in `~/.config/drawblood/settings`, one per line.
 ## Limits
 
 - A plugin runs inside the program: if it crashes, so does drawblood. The recovery copy remains.
-- Only VST3 instruments. No effect plugins, no CLAP, no LV2.
+- VST3 instruments, and one VST3 insert effect per track. No CLAP, no LV2, and effect latency is
+  not compensated.
 - No automation.
 - Audio tracks play one WAV file per track, without time-stretching: changing the tempo moves where
   its clips start and end in time, it does not stretch the sound. Audio clips are moved, trimmed,
