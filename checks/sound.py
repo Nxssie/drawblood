@@ -33,19 +33,23 @@ print('DUCK 1000/700/500: gain around the kicks')
 fr=48000*60/122
 kicks=sorted({int(l.split()[1]) for l in tr[0].split('\n') if l.startswith('note') and l.split()[3]=='36'})
 for n,v in [('Pad',700),('Bass',500),('Pad',1000)]:
-    a,_=song([n],{},name='a'); b,_=song([n],{n:{'duck':v}},name='b'); 
+    a,_=song([n],{},name='a'); b,_=song([n],{n:{'duck':v}},name='b')
     m=min(len(a),len(b)); a,b=a[:m,0],b[:m,0]
-    ok=np.abs(a)>1e-3; g=np.where(ok,b/np.where(ok,a,1),np.nan)
+    # RMS in blocks of 1 ms: the ratio is the gain the duck applied, away from zeros.
+    B=48
     lows=[];back=[];step=[]
     for k in kicks:
-        s=int(k/960*fr); 
-        if s+15000>m: continue
-        w=g[s:s+int(fr*.9)]
-        if np.isnan(w).mean()>.5: continue
-        lows.append(np.nanmin(w)); 
-        q=np.where(w>.99)[0]; q=q[q>600]; back.append(q[0]/48 if len(q) else np.nan)
-        # medians of 1 ms blocks: how fast gain moves
-        z=[np.nanmedian(w[i:i+48]) if (~np.isnan(w[i:i+48])).any() else np.nan for i in range(0,14000,48)]; step.append(np.nanmax(np.abs(np.diff(z))))
+        s0=int(k/960*fr)
+        if s0+15000>m: continue
+        xa=a[s0:s0+int(fr*.9)]; xb=b[s0:s0+int(fr*.9)]
+        nb=len(xa)//B
+        ra=np.sqrt((xa[:nb*B].reshape(nb,B)**2).mean(axis=1)); rb=np.sqrt((xb[:nb*B].reshape(nb,B)**2).mean(axis=1))
+        good=ra>0.002
+        if good.sum()<20: continue
+        g=np.where(good, rb/np.where(good,ra,1), np.nan)
+        lows.append(np.nanmin(g))
+        q=np.where(g[12:]>0.99)[0]; back.append((q[0]+12) if len(q) else np.nan)
+        step.append(np.nanmax(np.abs(np.diff(g))))
     print(n,v,'kicks',len(lows),'deepest',np.round(min(lows),3),'back ms',np.round(np.nanmedian(back),0),'max change per ms',np.round(max(step),3),'')
 print('SWING: a hat on every sixteenth')
 import re as _r
