@@ -119,3 +119,34 @@ test "the schemas are JSON" {
 
 @derive(std.Json)
 struct Loose { required: Vec<str> }
+
+test "automation is set, read and taken away, and a curve that is wrong changes nothing" {
+    let r = song()
+    let said = good(mut r, "set_automation", r#"{"target":"track 1 drive","points":[[0,0.2],[4,1]]}"#)
+    assert said == "Automation of track 1 drive: 2 notes"
+    assert r.curves.len() == 1 && r.curves[0].target == 4 && r.curves[0].points[0].tick == 0 && r.curves[0].points[0].value == 200 && r.curves[0].points[1].value == 1000
+    assert r.outbox.any({ c => c == .ClearCurve { target: 4 } }) && r.outbox.any({ c => c == .Curve { target: 4, slot: 1, tick: 3840, value: 1000 } })
+    let seen = good(mut r, "get_song", "{}")
+    assert seen.contains("\"automation\":[{\"target\":\"track 1 drive\",\"points\":[[0.0,0.2],[4.0,1.0]]}]")
+    let _ = good(mut r, "undo", "{}")
+    assert r.curves.is_empty() && r.outbox.any({ c => c is .Drive { track: 0, value: 0 } })
+    let _ = good(mut r, "undo", "{}")
+    let _ = good(mut r, "add_track", r#"{"name":"Lead"}"#)
+    let _ = good(mut r, "set_automation", r#"{"target":"track 2 pan","points":[[0,0.25]]}"#)
+    let _ = good(mut r, "set_automation", r#"{"target":"master","points":[[0,0.5]]}"#)
+    let _ = good(mut r, "set_automation", r#"{"target":"delay repeat","points":[[0,0.5]]}"#)
+    assert r.curves.len() == 3 && r.curves.any({ c => c.target == 7 }) && r.curves.any({ c => c.target == 96 }) && r.curves.any({ c => c.target == 101 })
+    for bad in [
+        r#"{"target":"track 1 drive","points":[[0,2]]}"#,
+        r#"{"target":"track 1 drive","points":[[4,0.5],[4,0.6]]}"#,
+        r#"{"target":"track 9 drive","points":[[0,0.5]]}"#,
+        r#"{"target":"track 1 nonsense","points":[[0,0.5]]}"#,
+        r#"{"target":"reverb nope","points":[[0,0.5]]}"#,
+        r#"{"target":"track 1 drive","points":[[0,0.5,1]]}"#,
+        r#"{"target":"master","points":[[-1,0.5]]}"#,
+    ] {
+        let (ok, why) = run(mut r, "set_automation", bad)
+        assert !ok && !why.is_empty()
+    }
+    assert r.curves.len() == 3
+}

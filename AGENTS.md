@@ -96,6 +96,7 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - `Roll.alone`: se oye solo la pista elegida, sin tocar M ni S, hasta parar (Mayús+Espacio o el botón junto a su nombre). No es parte de la canción: `snapshot` lo quita al exportar.
 - Los iconos (`icons`) se dibujan al final de cada parte: el texto que va después no se ve.
 - `Duck` se recupera en tres cuartos de negra. En una pista floja no se oye en la mezcla: en la demo, el pad entero son 0,1 dB; pruébalo en el bajo o los acordes.
+- Automatización (`src/auto.blood`): una curva por mando, numerada en `src/curve.blood` (0..95 mandos de pista, 96 master, 97..102 efectos, 103.. mandos del instrumento). La ventana manda la curva entera en `Cmd.ClearCurve` y `Cmd.Curve` (la cola de `Link` es de 3 palabras desde entonces), y el motor la evalúa en `Song.mix` sobre `Song.curves` (`Auto`, con puntos ya reservados: nada aloca en el hilo de audio). `Roll.curves` va en `Step.curves` para deshacer; al quitar una curva se devuelven los mandos estáticos. La banda se edita bajo las pistas (tecla A, o clic derecho en un mando del mezclador); `vein 5` escribe `curve <target> <tick> <value>...`.
 - `yabridge` 5.1.1 con Wine 11.23 funciona sin cambios: Dexed para Windows suena. Su ventana, sin probar.
 
 ## Entorno (2026-12-28)

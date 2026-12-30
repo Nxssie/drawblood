@@ -1,0 +1,425 @@
+/// Automation: a curve for any knob of a track, of the master, of the effects or of its instrument.
+/// In the song view, under the last lane, a band shows the curve chosen: click to add a point, drag
+/// it, right click to take it away. Every change is one step of undo, like a note.
+namespace daw.roll
+
+/// How tall the band is, when there is one.
+pub const AUTO_H: f32 = 72.0
+/// Room above and below a value of 1000 and of 0.
+const AUTO_PAD: f32 = 8.0
+/// A point is this near in x to be taken by the mouse.
+const AUTO_GRAB: f32 = 7.0
+
+/// The names of the six controls of every track, in the order of their targets.
+const TRACK_CONTROLS: [str; 6] = ["Level", "Pan", "Rev", "Dly", "Drive", "Duck"]
+/// The names of the effects' controls, from target 97 up.
+const EFFECT_CONTROLS: [str; 6] = ["Size", "Damp", "Level", "Time", "Repeat", "Level"]
+
+/// The curve of `target` in the song's list, if it has any points.
+fn Roll.curve_idx(r: Roll, target: u32) -> Option<u64> {
+    r.curves.find_index({ c => c.target == target })
+}
+
+/// What the control at `target` is in the mixer now, from 0 to 1000.
+pub fn Roll.auto_static(r: Roll, target: u32) -> u32 {
+    if target < 96 {
+        let k = target / 6
+        if k >= r.tracks.len() { return 0 }
+        let c = target % 6
+        let t = r.tracks[k]
+        if c == 0 { return t.level } else if c == 1 { return t.pan / 2 } else if c == 2 { return t.reverb } else if c == 3 { return t.delay } else if c == 4 { return t.drive } else { return t.duck }
+    }
+    if target == 96 { return r.master }
+    if target <= 102 {
+        let k = (target - 97).to_u64()
+        return r.effects[k] * 1000 / daw.mix.most(k)
+    }
+    let p = (target - 103).to_u64()
+    let (k, index) = (p / 24, p % 24)
+    if k < r.tracks.len() && index < 24 { return r.param(k, index) }
+    0
+}
+
+/// What a knob of the window sets this curve to.
+pub fn aim_target(a: Aim) -> u32 {
+    match a {
+        .Level { track } => (track * 6).to_u32()
+        .Pan { track } => (track * 6 + 1).to_u32()
+        .Reverb { track } => (track * 6 + 2).to_u32()
+        .Delay { track } => (track * 6 + 3).to_u32()
+        .Drive { track } => (track * 6 + 4).to_u32()
+        .Duck { track } => (track * 6 + 5).to_u32()
+        .Master => 96
+        .Effect { index } => (97 + index).to_u32()
+        .Param { track, index } => (103 + track * 24 + index).to_u32()
+    }
+}
+
+/// What an automation target is called, for menus and notices: "Bass · Drive".
+pub fn Roll.auto_name(r: Roll, target: u32) -> str {
+    if target < 96 {
+        let k = target / 6
+        let n = if k < r.tracks.len() { r.tracks[k].name.clone() } else { "Track" }
+        "$n · ${TRACK_CONTROLS[(target % 6).to_u64()].clone()}"
+    } else if target == 96 { "Master" }
+    else if target <= 102 {
+        let k = target - 97
+        let group = if k < 3 { "Reverb" } else { "Delay" }
+        "$group · ${EFFECT_CONTROLS[k.to_u64()].clone()}"
+    } else {
+        let p = (target - 103).to_u64()
+        let (k, index) = (p / 24, p % 24)
+        if k >= r.tracks.len() { return "Automation" }
+        let name = r.tracks[k].name.clone()
+        let all = daw.inst.params(daw.inst.Kind.of(r.tracks[k].sound.path))
+        let p = if index < all.len() && index < 24 { all[index].name.clone() } else { "Control ${index + 1}".clone() }
+        "$name · $p"
+    }
+}
+
+/// The target the current track's controls have, to start with.
+fn default_auto(r: Roll) -> u32 { (r.cur * 6).to_u32() }
+
+/// Shows the band with this curve, and brings it into view.
+pub fn Roll.show_auto(mut r: Roll, target: u32) {
+    r.auto = .Some(target)
+    r.auto_at = target
+    if target < 96 { r.focus((target / 6).to_u64()) }
+    else if target >= 103 && ((target - 103) / 24).to_u64() < r.tracks.len() { r.focus(((target - 103) / 24).to_u64()) }
+    r.song.y = std.f32.INFINITY
+    r.song_fit()
+}
+
+/// The band, or away. Remembers which curve was showing.
+fn Roll.toggle_auto(mut r: Roll) {
+    if r.auto is .Some(_) { r.auto = .None } else { r.show_auto(r.auto_at) }
+}
+
+/// Every target the list offers: the controls of the track being shown and of its instrument, the
+/// master and the effects.
+fn Roll.auto_choices(r: Roll) -> Vec<(str, u32)> {
+    let out: Vec<(str, u32)> = []
+    if r.cur < r.tracks.len() {
+        for c in 0..6u32 { out.push((r.auto_name(r.cur.to_u32() * 6 + c), r.cur.to_u32() * 6 + c)) }
+        let all = daw.inst.params(daw.inst.Kind.of(r.tracks[r.cur].sound.path))
+        if !daw.inst.is_plugin(r.tracks[r.cur].sound.path) {
+            for k in 0..all.len() { out.push((r.auto_name(r.cur.to_u32() * 24 + k.to_u32() + 103), r.cur.to_u32() * 24 + k.to_u32() + 103)) }
+        }
+    }
+    out.push(("Master", 96))
+    for k in 0..6u32 { out.push((r.auto_name(97 + k), 97 + k)) }
+    out
+}
+
+/// Puts a point in a curve: at the same tick, it is moved; between two, the curve bends there. Keeps
+/// the points in order and says whether anything changed.
+fn Roll.curve_put(mut r: Roll, target: u32, tick: u32, value: u16) -> bool {
+    let v = std.num.min(value, 1000)
+    let idx = r.curve_idx(target) ?? 0
+    if r.curve_idx(target) is .None {
+        r.curves.push(daw.curve.Curve.new(target))
+    }
+    let n = r.curves[idx].points.len()
+    for k in 0..n {
+        if r.curves[idx].points[k].tick == tick {
+            if r.curves[idx].points[k].value == v { return false }
+            r.curves[idx].points[k].value = v
+            return true
+        }
+    }
+    if n >= daw.curve.MAX_POINTS { return false }
+    let at = n
+    for k in 0..n { if r.curves[idx].points[k].tick > tick { at = k; break } }
+    r.curves[idx].points.push(daw.curve.Point { tick, value: v })
+    let k = n
+    while k > at {
+        r.curves[idx].points[k] = r.curves[idx].points[k - 1]
+        k -= 1
+    }
+    r.curves[idx].points[at] = daw.curve.Point { tick, value: v }
+    true
+}
+
+/// Moves the point at `from` to `tick` with `value`. If there is another there, it is the one moved
+/// and the one there goes.
+fn Roll.curve_move(mut r: Roll, target: u32, from: u32, tick: u32, value: u16) -> bool {
+    let idx = r.curve_idx(target) ?? return false
+    let k: Option<u64> = .None
+    for j in 0..r.curves[idx].points.len() { if r.curves[idx].points[j].tick == from { k = .Some(j) } }
+    let .Some(at_from) = k else { return false }
+    if from != tick {
+        let other: Option<u64> = .None
+        for j in 0..r.curves[idx].points.len() { if r.curves[idx].points[j].tick == tick { other = .Some(j) } }
+        if other is .Some(o) {
+            let _ = r.curves[idx].points.try_remove(o)
+        }
+    }
+    try_remove_from(mut r.curves[idx].points, from)
+    // Put it in its new place, in order.
+    let p = daw.curve.Point { tick, value: std.num.min(value, 1000) }
+    let n = r.curves[idx].points.len()
+    let at = n
+    for j in 0..n { if r.curves[idx].points[j].tick > tick { at = j; break } }
+    r.curves[idx].points.push(p)
+    let j = n
+    while j > at {
+        r.curves[idx].points[j] = r.curves[idx].points[j - 1]
+        j -= 1
+    }
+    r.curves[idx].points[at] = p
+    true
+}
+
+/// Takes the point at `from` away from `points`; says whether it was there.
+fn try_remove_from(mut pts: Vec<daw.curve.Point>, from: u32) -> bool {
+    for j in 0..pts.len() {
+        if pts[j].tick == from {
+            let _ = pts.try_remove(j)
+            return true
+        }
+    }
+    false
+}
+
+/// Takes the point at `tick` away.
+fn Roll.curve_drop(mut r: Roll, target: u32, tick: u32) -> bool {
+    let idx = r.curve_idx(target) ?? return false
+    let at: Option<u64> = .None
+    for j in 0..r.curves[idx].points.len() { if r.curves[idx].points[j].tick == tick { at = .Some(j) } }
+    let .Some(k) = at else { return false }
+    let _ = r.curves[idx].points.try_remove(k)
+    if r.curves[idx].points.is_empty() { let _ = r.curves.try_remove(idx) }
+    true
+}
+
+/// The point of a curve nearest to `x` that is within reach of it, if any.
+fn Roll.curve_near(r: Roll, target: u32, x: f32) -> Option<u32> {
+    let .Some(i) = r.curve_idx(target) else { return .None }
+    let best: f32 = AUTO_GRAB + 1.0
+    let out: Option<u32> = .None
+    for p in r.curves[i].points {
+        let d = (r.song.x_of(p.tick.to_f32()) - x).abs()
+        if d <= AUTO_GRAB && d < best {
+            best = d
+            out = .Some(p.tick)
+        }
+    }
+    out
+}
+
+/// The commands that give the realtime thread this curve whole: it is emptied first.
+fn Roll.curve_cmds(r: Roll, target: u32) -> Vec<daw.song.Cmd> {
+    let out: Vec<daw.song.Cmd> = [.ClearCurve { target: target.to_u16() }]
+    if r.curve_idx(target) is .Some(i) {
+        for k in 0..r.curves[i].points.len() {
+            out.push(.Curve { target: target.to_u16(), slot: k.to_u8(), tick: r.curves[i].points[k].tick, value: r.curves[i].points[k].value })
+        }
+    }
+    out
+}
+
+/// Tells the realtime thread what a curve is now.
+fn Roll.send_curve(mut r: Roll, target: u32) {
+    for c in r.curve_cmds(target) { r.outbox.push(c) }
+}
+
+/// What the realtime thread should have for a control once its curve is gone.
+fn Roll.static_cmds(r: Roll, target: u32) -> Vec<daw.song.Cmd> {
+    if target < 96 {
+        let k = (target / 6).to_u64()
+        if k < r.tracks.len() { return r.strip_of(k) }
+        return []
+    }
+    if target == 96 { return [.Master { level: r.master }] }
+    if target <= 102 {
+        let k = (target - 97).to_u64()
+        return [.Effect { index: k.to_u8(), value: r.effects[k] }]
+    }
+    let p = (target - 103).to_u64()
+    let (k, index) = (p / 24, p % 24)
+    if k < r.tracks.len() && index < 24 { return [.Param { track: k.to_u8(), index: index.to_u8(), value: r.param(k, index) }] }
+    []
+}
+
+/// Puts the curves as they were, as undo and redo ask, and tells the realtime thread only what
+/// changed. Returns the ones there were before.
+fn Roll.curves_back(mut r: Roll, wanted: Vec<daw.curve.Curve>) -> Vec<daw.curve.Curve> {
+    let old = r.curves.clone()
+    let targets: Vec<u32> = []
+    for c in old { if !targets.contains(c.target) { targets.push(c.target) } }
+    for c in wanted { if !targets.contains(c.target) { targets.push(c.target) } }
+    r.curves = wanted.clone()
+    for t in targets {
+        let had = old.any({ c => c.target == t && !c.points.is_empty() })
+        let has = wanted.any({ c => c.target == t && !c.points.is_empty() })
+        if had || has {
+            for c in r.curve_cmds(t) { r.outbox.push(c) }
+            // The controls its curve was moving go back to the knobs.
+            if !has { for c in r.static_cmds(t) { r.outbox.push(c) } }
+        }
+    }
+    old
+}
+
+/// What the curves are at a tick, for the MCP tool and for a label.
+fn Roll.curve_at(r: Roll, target: u32, tick: u32) -> u32 {
+    let .Some(i) = r.curve_idx(target) else { return r.auto_static(target) }
+    match r.curves[i].at(tick.to_u64()) { .Some(v) => (v * 1000.0 + 0.5).to_u32(), _ => r.auto_static(target) }
+}
+
+/// Where a value sits in the band, in the points of the song view.
+pub fn Roll.auto_y(r: Roll, value: f32) -> f32 {
+    let top = r.tracks_h() - r.song.y + AUTO_PAD
+    top + (AUTO_H - AUTO_PAD * 2.0) * (1.0 - std.num.clamp(value, 0.0, 1.0))
+}
+
+/// The value the band's `y` is at, from 0 to 1000.
+fn Roll.auto_value(r: Roll, y: f32) -> u16 {
+    let top = SONG_TOP - r.song.y + r.tracks_h() + AUTO_PAD
+    let f = 1.0 - (y - top) / (AUTO_H - AUTO_PAD * 2.0)
+    (std.num.clamp(f, 0.0, 1.0) * 1000.0 + 0.5).to_u16()
+}
+
+/// Whether `y` is in the band.
+fn Roll.auto_part(r: Roll, y: f32) -> Option<bool> {
+    if r.auto is .None { return .None }
+    let top = SONG_TOP - r.song.y + r.tracks_h()
+    if y >= top && y < top + AUTO_H { .Some(true) } else { .None }
+}
+
+/// A button in the band went down: adds or takes a point, or starts moving one.
+fn Roll.auto_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
+    let .Some(target) = r.auto else { return }
+    let snapped = std.num.max(r.song.snap(r.song.tick_at(x), mods.opt), 0.0).to_u32()
+    if right {
+        // The one nearest, if it is in reach; nowhere else takes anything away.
+        let .Some(at) = r.curve_near(target, x) else { return }
+        if r.curve_drop(target, at) {
+            r.send_curve(target)
+            r.finish()
+        }
+        return
+    }
+    let value = r.auto_value(y)
+    let hit = r.curve_near(target, x)
+    let at = hit ?? snapped
+    let changed = if hit is .Some(_) { r.curve_put(target, at, value) } else { r.curve_put(target, snapped, value) }
+    if changed { r.send_curve(target) }
+    r.hold = .Some(Hold { grip: .AutoPoint, track: target.to_u64(), x, y, tick: r.song.tick_at(x), from: r.auto_static(target).to_f32(), auto_tick: at })
+}
+
+/// The pointer moved with the button down in the band.
+fn Roll.auto_move(mut r: Roll, h: Hold, x: f32, y: f32, mods: ui.Mods) {
+    let .Some(target) = r.auto else { return }
+    let snapped = std.num.max(r.song.snap(r.song.tick_at(x), mods.opt), 0.0).to_u32()
+    let value = r.auto_value(y)
+    if r.curve_move(target, h.auto_tick, snapped, value) {
+        r.send_curve(target)
+        r.hold = .Some(Hold { auto_tick: snapped, ..h })
+    }
+}
+
+/// One straight piece of a curve, drawn in steps of two points.
+fn auto_seg(mut v: ui.View<Msg>, x0: f32, y0: f32, x1: f32, y1: f32, c: ui.Color) {
+    let dx = x1 - x0
+    let n = std.num.max(dx.abs() / 2.0, 1.0)
+    let i: u64 = 0
+    while i < n.to_u64() {
+        let t = i.to_f32() / n
+        fill(mut v, std.num.min(x0 + dx * t, x1), y0 + (y1 - y0) * t - 1.0, 2.4, 2.4, c)
+        i += 1
+    }
+}
+
+/// The automation band in the lanes: the curve, the line of what the knob is now before its first
+/// point, and the points.
+fn auto_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, target: u32) {
+    let top = r.tracks_h() - r.song.y
+    if top >= h || top + AUTO_H <= 0.0 { return }
+    fill(mut v, 0.0, top, sw, AUTO_H - 1.0, over(SURFACE, STRONG, 0.04))
+    fill(mut v, 0.0, top, sw, 1.0, rgb(LINE))
+    let c = r.song
+    // The grid of the song, as in the lanes.
+    let wide = std.num.max(c.step() * 4.0, BAR)
+    let t = std.f32.floor(c.x / (wide * 2.0)) * wide * 2.0 + wide
+    while c.x_of(t) < sw {
+        let x = std.num.max(c.x_of(t), 0.0)
+        fill(mut v, x, top + 1.0, std.num.min(c.x_of(t + wide), sw) - x, AUTO_H - 2.0, rgb(ROW_BLACK))
+        t += wide * 2.0
+    }
+    // Value 500, halfway.
+    fill(mut v, 0.0, r.auto_y(0.5), sw, 1.0, rgb(GRID_BEAT))
+    let n = if r.curve_idx(target) is .Some(i) { r.curves[i].points.len() } else { 0 }
+    let ink = rgb(ACCENT)
+    let flat = rgb(GRID_BEAT)
+    // Before the first point the control stays at its knob.
+    let start = r.auto_static(target).to_f32() / 1000.0
+    if n == 0 {
+        fill(mut v, 0.0, r.auto_y(start) - 1.0, sw, 2.0, flat)
+        words(mut v, "Click here to add the first point", 8.0, top + 10.0, std.num.min(sw - 16.0, 220.0), 16.0, SMALL, FAINT, .Left)
+        return
+    }
+    let .Some(i) = r.curve_idx(target) else { return }
+    let p0 = r.curves[i].points[0]
+    let x0 = c.x_of(p0.tick.to_f32())
+    let y0 = r.auto_y(p0.value.to_f32() / 1000.0)
+    if x0 > 0.0 { auto_seg(mut v, 0.0, r.auto_y(start), x0, y0, flat) }
+    for k in 0..n - 1 {
+        let (a, b) = (r.curves[i].points[k], r.curves[i].points[k + 1])
+        let (ax, ay, bx, by) = (c.x_of(a.tick.to_f32()), r.auto_y(a.value.to_f32() / 1000.0), c.x_of(b.tick.to_f32()), r.auto_y(b.value.to_f32() / 1000.0))
+        if bx < 0.0 || ax > sw { continue }
+        auto_seg(mut v, std.num.max(ax, 0.0), ay, std.num.min(bx, sw), by, ink)
+    }
+    let last = r.curves[i].points[n - 1]
+    let xl = c.x_of(last.tick.to_f32())
+    let yl = r.auto_y(last.value.to_f32() / 1000.0)
+    if xl < sw { auto_seg(mut v, xl, yl, sw, yl, ink) }
+    let drag = r.hold is .Some(hl) && hl.grip == .AutoPoint
+    for k in 0..n {
+        let p = r.curves[i].points[k]
+        let (x, y) = (c.x_of(p.tick.to_f32()), r.auto_y(p.value.to_f32() / 1000.0))
+        if x < -8.0 || x > sw + 8.0 { continue }
+        fill(mut v, x - 3.5, y - 3.5, 7.0, 7.0, rgb(if drag && r.hold is .Some(hd) && hd.auto_tick == p.tick { STRONG } else if k == 0 || k == n - 1 { ACCENT } else { TEXT }))
+    }
+    if drag {
+        if r.hold is .Some(hd) {
+            for k in 0..n {
+                let p = r.curves[i].points[k]
+                if p.tick != hd.auto_tick { continue }
+                let (x, y) = (c.x_of(p.tick.to_f32()), r.auto_y(p.value.to_f32() / 1000.0))
+                let label = "${p.value}"
+                let w = 34.0
+                let lx = std.num.clamp(x + 9.0, 2.0, std.num.max(sw - w - 2.0, 2.0))
+                let ly = std.num.clamp(y - 20.0, top + 2.0, top + AUTO_H - 20.0)
+                fill(mut v, lx, ly, w, 15.0, rgb(WELL))
+                words(mut v, label, lx, ly, w, 15.0, SMALL, STRONG, .Center)
+            }
+        }
+    }
+}
+
+/// The head of the band: which curve it is. A click chooses another.
+fn auto_head_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, at: Place) {
+    let .Some(target) = r.auto else { return }
+    let top = r.tracks_h() - r.song.y
+    if top >= h || top + AUTO_H <= 0.0 { return }
+    let hot = at is .AutoHead
+    fill(mut v, 0.0, top, w, AUTO_H - 1.0, rgb(if hot { RAISED } else { PANEL }))
+    fill(mut v, 0.0, top, 1.0, AUTO_H - 1.0, rgb(LINE))
+    words(mut v, "Automation", 6.0, top + 4.0, w - 12.0, 15.0, SMALL, if hot { STRONG } else { FAINT }, .Left)
+    words(mut v, r.auto_name(target).clone(), 6.0, top + 20.0, w - 12.0, 18.0, BIG, if hot { STRONG } else { TEXT }, .Left)
+    words(mut v, "${r.curve_at(target, r.head.to_u32())} at the playhead · click to choose", 6.0, top + 40.0, w - 12.0, 15.0, TINY, FAINT, .Left)
+}
+
+/// Puts a curve whole, as the MCP tool does: the one there was for this target is replaced, and
+/// with no points at all it is taken away. Tells the realtime thread.
+pub fn Roll.put_curve(mut r: Roll, target: u32, points: Vec<daw.curve.Point>) {
+    if r.curve_idx(target) is .Some(i) { let _ = r.curves.try_remove(i) }
+    if !points.is_empty() {
+        let c = daw.curve.Curve.new(target)
+        for p in points { c.points.push(p) }
+        r.curves.push(move c)
+    }
+    r.send_curve(target)
+    if r.curve_idx(target) is .None { for c in r.static_cmds(target) { r.outbox.push(c) } }
+}

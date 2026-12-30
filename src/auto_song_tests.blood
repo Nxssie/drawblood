@@ -1,0 +1,63 @@
+/// Automation as the realtime thread plays it.
+namespace daw.song
+
+priv fn put(mut s: Song, target: u16, pts: Vec<(u32, u16)>) {
+    s.apply(.ClearCurve { target })
+    for i in 0..pts.len() { s.apply(.Curve { target, slot: i.to_u8(), tick: pts[i].0, value: pts[i].1 }) }
+}
+
+priv fn run(mut s: Song, n: u64) -> Vec<f32> {
+    let mix: Vec<f32> = Vec.filled(256, 0.0)
+    let out: Vec<f32> = []
+    for _ in 0..n {
+        for i in 0..256u64 { mix[i] = 0.0 }
+        s.render(mut mix, 128)
+        out.push(s.mix(mut mix, 128))
+    }
+    out
+}
+
+test "a level curve moves a track along the song, and taking it away gives it back to the fader" {
+    let s = Song.new(TEMPO, 30720)
+    s.apply(.Set { track: 0, slot: 0, note: Note { start: 0, len: 30000, pitch: 57 } })
+    put(mut s, 0, [(0, 1000), (480, 100)])
+    assert s.curves[0].count == 2 && s.curves[0].target == 0 && s.curves[0].points[1].value == 100
+    s.apply(.Play)
+    let peaks = run(mut s, 110)
+    assert s.parts[0].strip.auto < 0.2 && s.parts[0].strip.auto > 0.05
+    // Cycle 4 is at tick 10, value 980; cycle 95 at tick 486, value 103.
+    assert peaks[4] > 0.005 && peaks[95] * 3.0 < peaks[4]
+    s.apply(.Stop)
+    s.apply(.ClearCurve { target: 0 })
+    s.apply(.Level { track: 0, level: 800 })
+    s.apply(.Play)
+    let again = run(mut s, 10)
+    assert again[5] > peaks[95] * 2.0
+}
+
+test "master, effects and the instrument follow their curves too" {
+    let s = Song.new(TEMPO, 30720)
+    put(mut s, 96, [(0, 500)])
+    put(mut s, 99, [(0, 300)])
+    put(mut s, 103, [(0, 250)])
+    s.apply(.Play)
+    let _ = run(mut s, 3)
+    assert (s.bus.level - 0.5).abs() < 0.001
+    assert s.bus.effects.reverb_level == 300
+    s.apply(.Stop)
+    put(mut s, 96, [(0, 1000), (960, 200)])
+    s.apply(.ClearCurve { target: 96 })
+    s.apply(.Master { level: 700 })
+    s.apply(.Play)
+    let _ = run(mut s, 3)
+    assert (s.bus.level - 0.7).abs() < 0.001
+}
+
+test "curves come out of the queue as they went in" {
+    let l = Link.new()
+    let c: Cmd = .Curve { target: 486, slot: 255, tick: 999_999_999, value: 1000 }
+    assert l.push(c) && l.pop() == .Some(c)
+    assert l.push(.ClearCurve { target: 486 }) && l.push(.Set { track: 15, slot: 16383, note: Note { start: 1_000_000_000, len: 2, pitch: 1, vel: 2 } })
+    assert l.pop() == .Some(.ClearCurve { target: 486 })
+    assert l.pop() == .Some(.Set { track: 15, slot: 16383, note: Note { start: 1_000_000_000, len: 2, pitch: 1, vel: 2 } })
+}

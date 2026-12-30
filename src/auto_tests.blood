@@ -1,0 +1,133 @@
+/// The automation band: choosing a curve, adding, moving and taking away points, and undo.
+namespace daw.roll
+
+priv fn board() -> Roll {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Closed, tracks: [Track { name: "Bass" }, Track { name: "Lead" }], alive: 3 }
+    r.settle()
+    r.show_auto(0)
+    r
+}
+
+priv fn y_at(r: Roll, value: f32) -> f32 {
+    SONG_TOP - r.song.y + r.tracks_h() + AUTO_PAD + (AUTO_H - AUTO_PAD * 2.0) * (1.0 - value)
+}
+
+priv fn x_at(r: Roll, tick: f32) -> f32 { r.song.x_of(tick) }
+
+test "curves read what is between their points, and keep their ends" {
+    let c = daw.curve.Curve.new(0)
+    assert c.at(100) is .None
+    c.points.push(daw.curve.Point { tick: 960, value: 200 })
+    c.points.push(daw.curve.Point { tick: 1920, value: 1000 })
+    assert c.at(0) == .Some(0.2) && c.at(960) == .Some(0.2) && c.at(1440) == .Some(0.6) && c.at(99_999) == .Some(1.0)
+}
+
+test "the band adds points where it is clicked, snaps them, and every change is one step of undo" {
+    let r = board()
+    assert r.auto == .Some(0) && r.lines(.Auto).any({ l => l.0 == "Bass · Level" && l.1 })
+    let at = r.song_at(x_at(r, 960.0), y_at(r, 0.5))
+    assert at == .AutoBody && r.song_at(x_at(r, 960.0) + r.song_w() + 10.0, y_at(r, 0.5)) == .AutoHead
+    r.auto_down(x_at(r, 950.0), y_at(r, 0.5), ui.Mods {}, false)
+    r.hold = .None
+    r.finish()
+    assert r.curves.len() == 1 && r.curves[0].target == 0 && r.curves[0].points.len() == 1
+    let p = r.curves[0].points[0]
+    assert p.tick == 960 && p.value == 500
+    assert r.outbox.any({ c => c == .ClearCurve { target: 0 } }) && r.outbox.any({ c => c == .Curve { target: 0, slot: 0, tick: 960, value: 500 } })
+    assert r.undo.len() == 1 && r.dirty
+    r.step_back(false)
+    assert r.curves.is_empty()
+    assert r.outbox.any({ c => c is .Level { track: 0, .. } })
+    r.step_back(true)
+    assert r.curves[0].points.len() == 1
+    // Dragging that point moves it, one step.
+    r.outbox = []
+    r.auto_down(x_at(r, 960.0), y_at(r, 0.5), ui.Mods {}, false)
+    let .Some(h) = r.hold else { assert false; return }
+    r.auto_move(h, x_at(r, 1920.0), y_at(r, 0.75), ui.Mods {})
+    r.hold = .None
+    r.finish()
+    let q = r.curves[0].points[0]
+    assert r.curves[0].points.len() == 1 && q.tick == 1920 && q.value == 750
+    r.step_back(false)
+    assert r.curves[0].points[0].tick == 960 && r.curves[0].points[0].value == 500
+    // A right click on it takes it away.
+    r.auto_down(x_at(r, 960.0), y_at(r, 0.5), ui.Mods {}, true)
+    assert r.curves.is_empty() && r.hold is .None
+}
+
+test "the list chooses the master and the controls of any track" {
+    let r = board()
+    let all = r.auto_choices()
+    assert all[0].1 == 0 && all[1].1 == 1 && all[5].1 == 5
+    let master = all.find_index({ c => c.1 == 96 }) ?? 99
+    assert master < all.len() && all[master].0 == "Master"
+    let _ = r.menu_pick(.Auto, master)
+    assert r.auto == .Some(96)
+    let drive = all.find_index({ c => c.1 == 4 }) ?? 99
+    let _ = r.menu_pick(.Auto, drive)
+    assert r.auto == .Some(4) && 4 == aim_target(Aim.Drive { track: 0 })
+    // One of another track goes to that track.
+    r.show_auto(10)
+    assert r.auto == .Some(10) && r.cur == 1 && r.auto_name(10) == "Lead · Drive"
+    // Away and back remembers it.
+    r.toggle_auto()
+    assert r.auto is .None && r.song_at(x_at(r, 960.0), y_at(r, 0.5)) != .AutoBody
+    r.toggle_auto()
+    assert r.auto == .Some(10)
+}
+
+test "curves are saved in the song, with the version that understands them" {
+    let r = board()
+    r.put_curve(6, [daw.curve.Point { tick: 0, value: 1000 }, daw.curve.Point { tick: 3840, value: 400 }])
+    r.put_curve(96, [daw.curve.Point { tick: 960, value: 250 }])
+    let text = daw.vein.write(r)
+    assert text.contains("vein 5") && text.contains("curve 6 0 1000 3840 400") && text.contains("curve 96 960 250")
+    let back = daw.vein.read(text)?
+    assert back.curves.len() == 2
+    assert back.curve_at(6, 1920) == 700 && back.curve_at(96, 0) == 250
+    assert daw.vein.write(back) == text
+    // Nothing new, version 3.
+    let plain = Roll { w: 1280.0, h: 800.0 }
+    assert daw.vein.write(plain).starts_with("vein 3")
+}
+
+
+test "the band is clicked, dragged and erased through the window's messages" {
+    let r = Roll { w: 1280.0, h: 800.0, layout: .Split, view: .Song, detail: .Closed, tracks: [Track { name: "Bass" }] }
+    r.settle()
+    tell(mut r, .Automate)
+    assert r.auto == .Some(0) && r.undo.is_empty()
+    let p = r.place(.Song)
+    let top = p.y + SONG_TOP - r.song.y + r.tracks_h()
+    // Values go down the band: 0 is the bottom, 1 the top.
+    let y25 = top + AUTO_PAD + (AUTO_H - AUTO_PAD * 2.0) * 0.75
+    let y75 = top + AUTO_PAD + (AUTO_H - AUTO_PAD * 2.0) * 0.25
+    let x950 = p.x + r.song.x_of(950.0)
+    let x960 = p.x + r.song.x_of(960.0)
+    let x1920 = p.x + r.song.x_of(1920.0)
+    // A click adds a point, snapped to the grid, one step of undo.
+    tell(mut r, .Point { x: x950, y: y25, mods: ui.Mods {} })
+    tell(mut r, .Press { x: x950, y: y25, mods: ui.Mods {}, clicks: 1 })
+    tell(mut r, .Release)
+    assert r.curves.len() == 1 && r.curves[0].points.len() == 1
+    let first = r.curves[0].points[0]
+    assert first.tick == 960 && (first.value.to_i64() - 250).abs() <= 2
+    assert r.undo.len() == 1
+    // Dragged, it moves; still one step.
+    tell(mut r, .Press { x: x960, y: y25, mods: ui.Mods {}, clicks: 1 })
+    tell(mut r, .Point { x: x1920, y: y75, mods: ui.Mods {} })
+    tell(mut r, .Release)
+    let moved = r.curves[0].points[0]
+    assert r.curves[0].points.len() == 1 && moved.tick == 1920 && (moved.value.to_i64() - 750).abs() <= 2
+    assert r.undo.len() == 2
+    // Right click takes it away.
+    tell(mut r, .Erase { x: x1920, y: y75 })
+    assert r.curves.is_empty() && r.undo.len() == 3
+    // Undo brings it back; the found messages reach the engine's queue.
+    tell(mut r, .Undo)
+    assert r.curves.len() == 1 && r.curves[0].points[0].tick == 1920
+    r.outbox = []
+    tell(mut r, .Redo)
+    assert r.curves.is_empty() && r.outbox.any({ c => c == .ClearCurve { target: 0 } }) && r.outbox.any({ c => c is .Level { track: 0, .. } })
+}

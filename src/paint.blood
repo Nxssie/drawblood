@@ -428,6 +428,7 @@ pub fn draw(r: Roll, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.PageUp, none, .Turn { by: -1 })
     v.key(ui.KeyIn.PageDown, none, .Turn { by: 1 })
     v.key(ui.KeyIn.Char { ch: 'a' }, ctrl, .All)
+    v.key(ui.KeyIn.Char { ch: 'a' }, none, .Automate)
     v.key(ui.KeyIn.Char { ch: 'c' }, ctrl, .Copy)
     v.key(ui.KeyIn.Char { ch: 'x' }, ctrl, .Cut)
     v.key(ui.KeyIn.Char { ch: 'v' }, ctrl, .Paste)

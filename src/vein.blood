@@ -1,6 +1,6 @@
 /// `.vein` files. Plain text: a version line, the tempo, the loop and the tracks, in ticks:
 ///
-///     vein 4
+///     vein 5
 ///     bpm 120
 ///     loop 30720
 ///     from 3840
@@ -8,6 +8,7 @@
 ///     effects 500 400 700 4 450 700
 ///     scale C# Minor
 ///     swing 58 16
+///     curve 6 0 1000 3840 400 7680 1000
 ///     track NAME
 ///     level 1000
 ///     pan 1000
@@ -32,15 +33,17 @@
 /// starts. `effects` has the controls of the reverb and the delay, in the order of
 /// `daw.mix.Effects`.
 /// `swing` is how much of each pair the first note takes, in hundredths, and whether of sixteenths
-/// or eighths. `drive` is a track's distortion, `duck` how much it gives way when the track with
+/// or eighths. `curve` is the automation of one control: its target (`src/curve.blood`: 0..95 the
+/// controls of each track, six each; 96 master; 97..102 the effects; 103.. the instrument's of each
+/// track, 24 each) and then a tick and a value from 0 to 1000 for each point, in order. `drive` is a track's distortion, `duck` how much it gives way when the track with
 /// `key` plays.
 /// What is at its usual value is left out. Version 1 had one track and no `track` line. A song that
 /// uses nothing newer is written as version 3, which drawblood 0.1 opens.
 namespace daw.vein
 
-const VERSION: u64 = 4
+const VERSION: u64 = 5
 /// No note ends after this tick, more than a day at 120 bpm. It keeps every sum in 32 bits.
-const MAX_TICK: u32 = 1_000_000_000
+pub const MAX_TICK: u32 = 1_000_000_000
 
 /// Why a file was refused, and on which line.
 @derive(Eq, Show)
@@ -53,6 +56,7 @@ pub struct Sound { path: str = "", state: str = "", params: Vec<u32> = [] }
 pub fn write(r: daw.roll.Roll) -> str {
     let newer = r.tune.kind != 0 || r.swing.part != 50
     for i in 0..r.tracks.len() { if r.is_alive(i) && (r.tracks[i].drive > 0 || r.tracks[i].duck > 0 || r.key == .Some(i)) { newer = true } }
+    for c in r.curves { if !c.points.is_empty() { newer = true } }
     let lines: Vec<str> = ["vein ${if newer { VERSION } else { 3 }}", "bpm ${daw.roll.decimal(r.tempo)}", "loop ${r.loop_ticks.to_u32()}"]
     if r.loop_from > 0.0 { lines.push("from ${r.loop_from.to_u32()}") }
     lines.push("master ${r.master}")
@@ -63,6 +67,12 @@ pub fn write(r: daw.roll.Roll) -> str {
     }
     if r.tune.kind != 0 { lines.push("scale ${daw.roll.ROOTS[r.tune.root.to_u64()]} ${daw.roll.scale_names()[r.tune.kind.to_u64()]}") }
     if r.swing.part != 50 { lines.push("swing ${r.swing.part} ${if r.swing.eighths { "8" } else { "16" }}") }
+    for c in r.curves {
+        if c.points.is_empty() { continue }
+        let l = "curve ${c.target}"
+        for p in c.points { l.push(" ${p.tick} ${p.value}") }
+        lines.push(l)
+    }
     for i in 0..r.tracks.len() {
         if !r.is_alive(i) { continue }
         lines.push("track ${r.tracks[i].name}")
@@ -137,6 +147,22 @@ pub fn read(text: str) -> daw.roll.Roll fails { Bad } {
             r.tune = daw.roll.Tune { root: (root ?? 0).to_u32(), kind: (kind ?? 0).to_u32() }
         } else if w[0] == "swing" && w.len() == 3 && (w[2] == "8" || w[2] == "16") {
             r.swing = daw.song.Swing { part: number(w[1], 50, 75, line)?, eighths: w[2] == "8" }
+        } else if w[0] == "curve" && w.len() >= 4 && w.len() % 2 == 0 {
+            let target = number(w[1], 0, (daw.song.CURVE_SLOTS - 1).to_u32(), line)?
+            if r.curves.any({ c => c.target == target && !c.points.is_empty() }) { fail Bad { line, why: "\"$l\" repeats a curve" } }
+            if w.len() / 2 - 1 > daw.curve.MAX_POINTS { fail Bad { line, why: "a curve holds at most ${daw.curve.MAX_POINTS} points" } }
+            let c = daw.curve.Curve.new(target)
+            let last: u64 = 0
+            let k = 2
+            while k < w.len() {
+                let tick = number(w[k], 0, MAX_TICK, line)?
+                let value = number(w[k + 1], 0, 1000, line)?.to_u16()
+                if k > 2 && tick <= last { fail Bad { line, why: "the points of a curve go in order" } }
+                c.points.push(daw.curve.Point { tick, value })
+                last = tick.to_u64()
+                k += 2
+            }
+            r.curves.push(move c)
         } else if w[0] == "drive" && w.len() == 2 {
             r.tracks[t].drive = number(w[1], 0, 1000, line)?
         } else if w[0] == "duck" && w.len() == 2 {

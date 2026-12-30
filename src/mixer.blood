@@ -131,7 +131,15 @@ fn Aim.track(a: Aim) -> Option<u64> { match a { .Level { track } | .Pan { track 
 /// A button went down here. `right` is the right one.
 fn Roll.mixer_down(mut r: Roll, x: f32, y: f32, _mods: ui.Mods, right: bool) {
     if right {
-        if r.mixer_at(x, y) is .Turn { aim } && aim is .Duck { .. } { r.open_menu(.Key, r.place(.Mixer).x + x, r.place(.Mixer).y + y) }
+        if r.mixer_at(x, y) is .Turn { aim } {
+            if aim is .Duck { .. } {
+                if aim.track() is .Some(t) { r.focus(t) }
+                r.open_menu(.Key, r.place(.Mixer).x + x, r.place(.Mixer).y + y)
+            } else {
+                r.show_auto(aim_target(aim))
+                r.says = "Automation of ${r.auto_name(aim_target(aim))}. Click in the band under the lanes"
+            }
+        }
         return
     }
     match r.mixer_at(x, y) {

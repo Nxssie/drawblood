@@ -2,11 +2,11 @@
 namespace daw.roll
 
 /// Each group with its keys. The ones of the README, in the same words.
-const KEYS_LEFT: [(str, str); 21] = [
+const KEYS_LEFT: [(str, str); 22] = [
     ("Play", ""), ("Space", "Play or stop"), ("Shift+Space", "Play only this track"), ("Home", "Go to the start"), ("R", "Record"), ("Ctrl+K", "Play with the letters")
     ("Notes and clips", ""), ("Click, double click", "Draw a note, make a clip"), ("Right click", "Erase"), ("Ctrl+drag", "Select"), ("Alt+drag", "Ignore grid and scale")
     ("Ctrl+A, C, X, V", "Select all, copy, cut, paste"), ("Ctrl+B", "Repeat after itself"), ("Arrows", "Move"), ("Shift+Up, Down", "Move by an octave")
-    ("Ctrl+E", "Split a clip"), ("Q", "Move to the grid"), ("H", "Humanise"), ("Delete", "Erase what is selected"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("F2", "Name a clip or a track")
+    ("Ctrl+E", "Split a clip"), ("Q", "Move to the grid"), ("H", "Humanise"), ("A", "Automation band"), ("Delete", "Erase what is selected"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("F2", "Name a clip or a track")
 ]
 const KEYS_RIGHT: [(str, str); 18] = [
     ("Look around", ""), ("Ctrl+wheel", "Zoom"), ("Middle drag", "Move the view"), ("Tab", "Change view"), ("Shift+Tab", "Notes or sound"), ("Ctrl+M", "Mixer")

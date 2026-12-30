@@ -24,6 +24,7 @@ pub fn list() -> Vec<Tool> {
         Tool { name: "add_track", about: "Adds a track at the end, and says its number. One step of undo.", schema: schema("\"name\":{\"type\":\"string\"},\"instrument\":{\"type\":\"string\",\"description\":\"One of those in get_song\"},\"preset\":{\"type\":\"string\"}", "") }
         Tool { name: "set_track", about: "Changes what is given of a track and leaves the rest: its name, its instrument and preset, and how it is mixed. duck is how much it gives way each time the kick plays. One step of undo.", schema: schema("$TRACK,\"name\":{\"type\":\"string\"},\"instrument\":{\"type\":\"string\",\"description\":\"One of those in get_song\"},\"preset\":{\"type\":\"string\"},\"volume_db\":{\"type\":\"number\",\"maximum\":1.9},\"pan\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"reverb\":$PART,\"delay\":$PART,\"drive\":$PART,\"duck\":$PART,\"mute\":{\"type\":\"boolean\"},\"solo\":{\"type\":\"boolean\"}", "\"track\"") }
         Tool { name: "set_song", about: "Changes what is given of the song and leaves the rest. scale is a root and a name, such as \"C# Minor\", or \"none\"; it changes no note that is already there. swing goes from 50, none, to 75; 67 is a triplet. One step of undo.", schema: schema("\"tempo\":{\"type\":\"number\",\"minimum\":20,\"maximum\":999},\"loop_start\":{\"type\":\"number\",\"minimum\":0},\"loop_beats\":{\"type\":\"number\",\"minimum\":0.25},\"scale\":{\"type\":\"string\"},\"swing\":{\"type\":\"integer\",\"minimum\":50,\"maximum\":75},\"swing_of\":{\"type\":\"string\",\"enum\":[\"1/16\",\"1/8\"]}", "") }
+        Tool { name: "set_automation", about: "Draws the automation of a control along the song: target is \"master\", \"reverb size\", \"delay repeat\" and so on, or \"track 2 drive\": track N with level, pan, rev, dly, drive, duck or the name of a control of its instrument. points is [[beat, value], ...] in order, value from 0 to 1 (pan 0 left, 0.5 center, 1 right); an empty list takes the automation away. One step of undo.", schema: schema("\"target\":{\"type\":\"string\"},\"points\":{\"type\":\"array\",\"maxItems\":256,\"items\":{\"type\":\"array\",\"minItems\":2,\"maxItems\":2,\"items\":{\"type\":\"number\"}}}", "\"target\",\"points\"") }
         Tool { name: "play", about: "Plays or stops the song, for the person at the computer to hear. You cannot hear it.", schema: schema("\"playing\":{\"type\":\"boolean\"},\"from\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Beat to go to first\"}", "\"playing\"") }
         Tool { name: "undo", about: "Takes back your last change. Not possible once the person has changed something after it.", schema: schema("", "") }
     ]
@@ -40,10 +41,14 @@ struct SeenTrack { track: u64, name: str, instrument: str, preset: Option<str>, 
 struct SeenInstrument { name: str, presets: Vec<str> }
 
 @derive(std.Json)
+struct SeenCurve { target: str, points: Vec<Vec<f64>> }
+
+@derive(std.Json)
 struct Seen {
     tempo: f64, beats_in_a_bar: u64 = 4, loop_start: f64, loop_beats: f64, scale: str, swing: u32, swing_of: str
     playing: bool, playhead: f64, selected_track: u64, gives_way_to_track: Option<u64>
     tracks: Vec<SeenTrack>, instruments: Vec<SeenInstrument>, scales: Vec<str>, drum_kit: str
+    automation: Vec<SeenCurve>
 }
 
 @derive(Copy, std.Json) @std.Json(deny_unknown_fields)
@@ -76,6 +81,9 @@ struct SongChanged { tempo: Option<f64>, loop_start: Option<f64>, loop_beats: Op
 @derive(Copy, std.Json) @std.Json(deny_unknown_fields)
 struct Playing { playing: bool, from: Option<f64> }
 
+@derive(std.Json) @std.Json(deny_unknown_fields)
+struct AutoSet { target: str, points: Vec<Vec<f64>> }
+
 const BEAT: f64 = 960.0
 /// The last beat a note can start on.
 const LAST: f64 = 1_000_000.0
@@ -101,6 +109,50 @@ fn presets_of(path: str) -> Vec<str> {
     let out: Vec<str> = []
     if !daw.inst.is_plugin(path) { for p in daw.inst.presets(daw.inst.Kind.of(path)) { out.push(p.name.clone()) } }
     out
+}
+
+const CTRL: [str; 6] = ["level", "pan", "rev", "dly", "drive", "duck"]
+
+/// What an automation target is called to a program: "track 2 drive", "master", "delay repeat"...
+fn target_text(r: daw.roll.Roll, target: u32) -> str {
+    if target < 96 {
+        "track ${number_of(r, (target / 6).to_u64())} ${CTRL[(target % 6).to_u64()]}"
+    } else if target == 96 { "master" }
+    else if target <= 102 {
+        let k = target - 97
+        if k < 3 { "reverb ${CTRL_EFFECTS[k.to_u64()]}" } else { "delay ${CTRL_EFFECTS[(k - 3).to_u64()]}" }
+    } else {
+        let p = (target - 103).to_u64()
+        let (k, index) = (p / 24, p % 24)
+        let all = daw.inst.params(daw.inst.Kind.of(r.tracks[k].sound.path))
+        let name = if index < all.len() { std.text.ascii_lower_str(all[index].name) } else { "control" }
+        "track ${number_of(r, k)} $name"
+    }
+}
+
+const CTRL_EFFECTS: [str; 3] = ["size", "damp", "level"]
+
+fn target_of(r: daw.roll.Roll, s: str) -> u32 fails { Bad } {
+    let words = std.text.split(std.text.ascii_lower_str(std.text.trim(s)), " ")
+    if words.len() == 1 && words[0] == "master" { return 96 }
+    if words.len() == 2 && words[0] == "reverb" {
+        for k in 0..3u64 { if words[1] == CTRL_EFFECTS[k] { return (97 + k).to_u32() } }
+    }
+    if words.len() == 2 && words[0] == "delay" {
+        if words[1] == "time" { return 100 } else if words[1] == "repeat" || words[1] == "feedback" { return 101 } else if words[1] == "level" { return 102 }
+    }
+    if words.len() >= 3 && words[0] == "track" {
+        let n = try { std.num.parse_u64(words[1])? } catch { _ => fail Bad { why: "\"${words[1]}\" is not the number of a track" } }
+        let i = seen(r, n)?
+        let rest = std.text.join(words[2..words.len()].to_vec(), " ")
+        let named: [str; 6] = ["level", "pan", "rev", "dly", "drive", "duck"]
+        for k in 0..6u64 { if rest == named[k] || rest == "reverb" && k == 2 || rest == "delay" && k == 3 { return (i * 6 + k).to_u32() } }
+        if !daw.inst.is_plugin(r.tracks[i].sound.path) {
+            let all = daw.inst.params(daw.inst.Kind.of(r.tracks[i].sound.path))
+            for k in 0..all.len() { if std.text.ascii_lower_str(all[k].name) == rest { return (103 + i * 24 + k).to_u32() } }
+        }
+    }
+    fail Bad { why: "\"$s\" is not an automation target. Write master; reverb or delay and size, damp, level, time or repeat; or track N and level, pan, rev, dly, drive, duck, or the name of a control of its instrument" }
 }
 
 fn scale_text(t: daw.roll.Tune) -> str { if t.kind == 0 { "none" } else { "${daw.roll.ROOTS[t.root.to_u64()]} ${daw.roll.scale_names()[t.kind.to_u64()]}" } }
@@ -136,11 +188,18 @@ fn look(r: daw.roll.Roll) -> str {
         let name = daw.drums.pad(p.to_u8())
         if !name.is_empty() { kit.push("$p $name") }
     }
+    let automation: Vec<SeenCurve> = []
+    for c in r.curves {
+        if c.points.is_empty() { continue }
+        let pts: Vec<Vec<f64>> = []
+        for p in c.points { pts.push([beats(p.tick.to_f64()), p.value.to_f64() / 1000.0]) }
+        automation.push(SeenCurve { target: target_text(r, c.target), points: pts })
+    }
     std.json.encode(Seen {
         tempo: r.tempo.to_f64() / 100.0, loop_start: beats(r.loop_from.to_f64()), loop_beats: beats(r.loop_ticks.to_f64()), scale: scale_text(r.tune)
         swing: r.swing.part, swing_of: if r.swing.eighths { "1/8" } else { "1/16" }, playing: r.playing, playhead: beats(r.head.to_f64()), selected_track: number_of(r, r.cur)
         gives_way_to_track: if r.key_track() is .Some(k) { .Some(number_of(r, k)) } else { .None }
-        tracks, instruments, scales: daw.roll.scale_names()[1..daw.roll.scale_names().len()].to_vec(), drum_kit: std.text.join(kit, ", ")
+        tracks, instruments, scales: daw.roll.scale_names()[1..daw.roll.scale_names().len()].to_vec(), drum_kit: std.text.join(kit, ", "), automation
     })
 }
 
@@ -295,6 +354,25 @@ fn change_song(mut r: daw.roll.Roll, a: SongChanged) -> str fails { Bad } {
     "The song is at ${daw.roll.decimal(r.tempo)} bpm, scale ${scale_text(r.tune)}, swing ${r.swing.part} %, and loops ${beats(r.loop_ticks.to_f64())} beats from beat ${beats(r.loop_from.to_f64())}"
 }
 
+fn automate(mut r: daw.roll.Roll, a: AutoSet) -> str fails { Bad } {
+    let target = target_of(r, a.target)?
+    if a.points.len() > daw.curve.MAX_POINTS { fail Bad { why: "a curve holds ${daw.curve.MAX_POINTS} points at most" } }
+    let pts: Vec<daw.curve.Point> = []
+    let last: u32 = 0
+    for p in a.points {
+        if p.len() != 2 { fail Bad { why: "a point is [beat, value]" } }
+        let tick = ticks("beat", p[0])?
+        if !pts.is_empty() && tick <= last { fail Bad { why: "the points go in order, each after the one before" } }
+        if !(p[1] >= 0.0 && p[1] <= 1.0) { fail Bad { why: "a value goes from 0 to 1" } }
+        pts.push(daw.curve.Point { tick, value: (p[1] * 1000.0 + 0.5).to_u16() })
+        last = tick
+    }
+    let name = target_text(r, target)
+    let n = pts.len()
+    r.put_curve(target, pts)
+    if n == 0 { "Automation of $name taken away" } else { "Automation of $name: ${count(n)}" }
+}
+
 fn transport(mut r: daw.roll.Roll, a: Playing) -> str fails { Bad } {
     if a.from is .Some(b) { r.seek(ticks("from", b)?.to_f32()) }
     if a.playing != r.playing { daw.roll.play(mut r) }
@@ -305,7 +383,7 @@ fn transport(mut r: daw.roll.Roll, a: Playing) -> str fails { Bad } {
 pub fn run(mut r: daw.roll.Roll, name: str, args: str) -> (bool, str) {
     // What is being recorded is a step of its own.
     r.cut_tape()
-    let changes = name == "write_notes" || name == "erase_notes" || name == "add_track" || name == "set_track" || name == "set_song"
+    let changes = name == "write_notes" || name == "erase_notes" || name == "add_track" || name == "set_track" || name == "set_song" || name == "set_automation"
     try {
         let said = if name == "get_song" {
             let _ = std.json.decode<Nothing>(args)?
@@ -320,6 +398,7 @@ pub fn run(mut r: daw.roll.Roll, name: str, args: str) -> (bool, str) {
         } else if name == "add_track" { add(mut r, std.json.decode<Added>(args)?)? }
         else if name == "set_track" { change(mut r, std.json.decode<Changed>(args)?)? }
         else if name == "set_song" { change_song(mut r, std.json.decode<SongChanged>(args)?)? }
+        else if name == "set_automation" { automate(mut r, std.json.decode<AutoSet>(args)?)? }
         else if name == "play" { transport(mut r, std.json.decode<Playing>(args)?)? }
         else if name == "undo" {
             let _ = std.json.decode<Nothing>(args)?

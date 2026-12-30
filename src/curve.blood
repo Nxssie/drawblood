@@ -1,0 +1,41 @@
+/// The automation of one control of a track (or of master and effects): what it is at each tick.
+/// The points are written in ticks and values from 0 to 1000, in order, with nothing before the
+/// first nor after the last: until the first, the control stays where the user put it, and after
+/// the last it keeps the last point. A curve that is not playing never touches the control.
+namespace daw.curve
+
+/// The controls a curve can draw. Names are those of the strip and its lists.
+pub const TARGETS: [str; 15] = ["Level", "Pan", "Rev", "Dly", "Drive", "Duck", "Size", "Damp", "Reverb", "Time", "Repeat", "Echo", "Master", "CutOff", "Reso"]
+/// Up to this many points in one curve.
+pub const MAX_POINTS: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub struct Point { tick: u32, value: u16 }
+
+@derive(Eq, Show)
+pub struct Curve {
+    /// 0..15 the controls of each track, numbered `track * 6 + n`; from 96, master and the effects
+    /// of `daw.roll.Roll`'s own numbering: 6 is master, 7..12 the effects, 13.. the instrument's.
+    target: u32
+    points: Vec<Point>
+}
+
+pub fn Curve.new(target: u32) -> Curve { Curve { target, points: [] } }
+
+/// What it is at `tick`, if it has any point yet. Linear between two; before the first and after
+/// the last, the nearest.
+pub fn Curve.at(c: Curve, tick: u64) -> Option<f32> {
+    let n = c.points.len()
+    if n == 0 { return .None }
+    if tick <= c.points[0].tick.to_u64() { return .Some(c.points[0].value.to_f32() / 1000.0) }
+    if tick >= c.points[n - 1].tick.to_u64() { return .Some(c.points[n - 1].value.to_f32() / 1000.0) }
+    // The last point that is not past it.
+    let (lo, hi) = (0u64, n - 1)
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if c.points[mid].tick.to_u64() <= tick { lo = mid } else { hi = mid }
+    }
+    let (a, b) = (c.points[lo], c.points[hi])
+    let t = (tick - a.tick.to_u64()).to_f32() / (b.tick.to_u64() - a.tick.to_u64()).to_f32()
+    .Some((a.value.to_f32() + (b.value.to_f32() - a.value.to_f32()) * t) / 1000.0)
+}

@@ -10,6 +10,31 @@ pub const TEMPO: u64 = 12000
 pub const MIN_TEMPO: u64 = 2000
 pub const MAX_TEMPO: u64 = 99900
 pub const MAX_TRACKS: u64 = 16
+/// Automation curves, one for each control there can be: `src/curve.blood` numbers them.
+pub const CURVE_SLOTS: u64 = 103 + MAX_TRACKS * 24
+
+/// An automation curve as the realtime thread keeps it: room for all its points from the start, so
+/// that adding one never allocates.
+pub struct Auto { target: u32 = 0, count: u64 = 0, points: Vec<daw.curve.Point> }
+
+fn Auto.new() -> Auto { Auto { points: Vec.filled(daw.curve.MAX_POINTS, daw.curve.Point { tick: 0, value: 0 }) } }
+
+/// What it is at `tick`: linear between two points, the nearest before the first and after the last.
+@budget(max_heap_allocs: 0)
+fn Auto.at(c: Auto, tick: u64) -> Option<f32> {
+    let n = c.count
+    if n == 0 { return .None }
+    if tick <= c.points[0].tick.to_u64() { return .Some(c.points[0].value.to_f32() / 1000.0) }
+    if tick >= c.points[n - 1].tick.to_u64() { return .Some(c.points[n - 1].value.to_f32() / 1000.0) }
+    let (lo, hi) = (0u64, n - 1)
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if c.points[mid].tick.to_u64() <= tick { lo = mid } else { hi = mid }
+    }
+    let (a, b) = (c.points[lo], c.points[hi])
+    let t = (tick - a.tick.to_u64()).to_f32() / (b.tick.to_u64() - a.tick.to_u64()).to_f32()
+    .Some((a.value.to_f32() + (b.value.to_f32() - a.value.to_f32()) * t) / 1000.0)
+}
 /// How many notes a track can hold.
 pub const MAX_NOTES: u64 = 16384
 /// Most notes of a track that can start in one cycle; the synth has 16 voices.
@@ -108,6 +133,11 @@ pub enum Cmd {
     Effect { index: u8, value: u32 }
     /// Plays the whole song left in `Link.song` from now on, and leaves there the one it had.
     Load
+    /// A curve of `src/curve.blood`, numbered as its targets: 0..95 the controls of each track,
+    /// 96 master, 97..102 the effects, 103.. the instrument's of each track.
+    Curve { target: u16, slot: u8, tick: u32, value: u16 }
+    /// Empties a curve.
+    ClearCurve { target: u16 }
 }
 
 /// What a track plays on: one of our instruments, or a plugin. A plugin wants the notes of a whole cycle
@@ -332,6 +362,9 @@ pub struct Song {
     armed: u64 = 0
     click: Click = Click {}
     bus: daw.mix.Bus
+    /// The automation: a curve for each target, and whether any draws a control of an instrument.
+    curves: Vec<Auto>
+    params_used: bool = false
     /// The track the others give way to, or one there is not, and whether only its kick counts.
     key: u64 = 255
     kick: bool = false
@@ -355,7 +388,9 @@ pub fn Part.new(slots: u64) -> Part {
 pub fn Song.new(tempo: u64, loop_ticks: u64) -> Song {
     let parts: Vec<Part> = []
     for _ in 0..MAX_TRACKS { parts.push(Part.new(MAX_NOTES)) }
-    Song { parts, tempo, loop_ticks, loop_len: frames_of(loop_ticks, tempo), bus: daw.mix.Bus.new(), duck: daw.duck.Duck.new() }
+    let curves: Vec<Auto> = []
+    for _ in 0..CURVE_SLOTS { curves.push(Auto.new()) }
+    Song { parts, tempo, loop_ticks, loop_len: frames_of(loop_ticks, tempo), bus: daw.mix.Bus.new(), duck: daw.duck.Duck.new(), curves }
 }
 
 @budget(max_heap_allocs: 0)
@@ -452,6 +487,28 @@ pub fn Song.apply(mut s: Song, c: Cmd) {
         .Param { track, index, value } => s.parts[track.to_u64() % MAX_TRACKS].synth.own.set(index.to_u64(), value)
         .Host { .. } | .Load => {}
         .Effect { index, value } => s.bus.set(index.to_u64(), value)
+        .Curve { target, slot, tick, value } => {
+            if target.to_u64() >= CURVE_SLOTS || slot.to_u64() >= daw.curve.MAX_POINTS { return }
+            let t = target.to_u64()
+            let i = slot.to_u64()
+            if slot == 0 {
+                s.curves[t].count = 0
+                s.curves[t].target = target.to_u32()
+            }
+            // A batch comes in order, from slot 0.
+            if s.curves[t].target != target.to_u32() || s.curves[t].count != i { return }
+            s.curves[t].points[i] = daw.curve.Point { tick, value }
+            s.curves[t].count += 1
+            if target >= 103 { s.params_used = true }
+        }
+        .ClearCurve { target } => {
+            if target.to_u64() >= CURVE_SLOTS { return }
+            let t = target.to_u64()
+            s.curves[t].count = 0
+            s.curves[t].target = target.to_u32()
+            // A level curve stood in place of the fader: without it, the fader is back.
+            if target < 96 && target % 6 == 0 { s.parts[(target / 6).to_u64()].strip.auto = -1.0 }
+        }
         .Click { on } => s.click.on = on
         .Arm { track } => {
             // The keys that are down stay with the track they started on.
@@ -587,17 +644,54 @@ fn Click.sound(mut c: Click, mut mix: [f32], frames: u64) {
 @budget(max_heap_allocs: 0)
 pub fn Song.mix(mut s: Song, mut mix: [f32], frames: u64) -> f32 {
     s.bus.start(frames)
+    // What the curves say at the middle of this cycle.
+    let at = tick_from(s.pos() + frames / 2, s.tempo)
     let beats: u64 = if s.key < MAX_TRACKS { s.parts[s.key].beats[if s.kick { 1 } else { 0 }] } else { 0 }
     s.duck.follow(beats, frames, s.tempo)
     for k in 0..MAX_TRACKS {
         s.parts[k].beats = [0u64; 2]
+        let strip = s.parts[k].strip
+        // What the last cycle slid to is also what this one starts from. Nothing is copied here.
+        let next = strip
+        let base = k * 6
+        for o in 0..6u64 {
+            if s.curves[base + o].count == 0 { continue }
+            let .Some(v) = s.curves[base + o].at(at) else { continue }
+            if o == 0 { next.auto = v }
+            else if o == 1 { next.pan = v * 2.0 - 1.0 }
+            else if o == 2 { next.reverb = v }
+            else if o == 3 { next.delay = v }
+            else if o == 4 { s.parts[k].grit.set((v * 1000.0 + 0.5).to_u32()) }
+            else if o == 5 { next.duck = v }
+        }
         if s.parts[k].silent < frames {
             // It would only give way to itself.
-            if k != s.key { s.duck.press(mut s.parts[k].one, s.parts[k].now.duck, s.parts[k].strip.duck, frames) }
-            let peak = s.bus.add(s.parts[k].one, s.parts[k].now, s.parts[k].strip, mut mix, frames)
+            if k != s.key { s.duck.press(mut s.parts[k].one, s.parts[k].now.duck, next.duck, frames) }
+            let peak = s.bus.add(s.parts[k].one, daw.mix.Strip.at(s.parts[k].now, s.parts[k].now.level), daw.mix.Strip.at(next, next.level), mut mix, frames)
             s.parts[k].peak = std.num.max(s.parts[k].peak, peak)
         }
-        s.parts[k].now = s.parts[k].strip
+        s.parts[k].now = next
+        s.parts[k].strip = next
+    }
+    // Master and the effects.
+    for t in 96..103u64 {
+        if s.curves[t].count == 0 { continue }
+        let .Some(v) = s.curves[t].at(at) else { continue }
+        if t == 96 { s.bus.level = v }
+        else {
+            let k = t - 97
+            s.bus.set(k, (v * daw.mix.most(k).to_f32() + 0.5).to_u32())
+        }
+    }
+    // The controls of each track's instrument, only if a curve draws any of them.
+    if s.params_used {
+        for t in 103..CURVE_SLOTS {
+            if s.curves[t].count == 0 { continue }
+            let .Some(v) = s.curves[t].at(at) else { continue }
+            let p = t - 103
+            let (k, index) = (p / 24, p % 24)
+            if k < MAX_TRACKS { s.parts[k].synth.own.set(index, (v * 1000.0 + 0.5).to_u32()) }
+        }
     }
     s.bus.finish(mut mix, frames, s.tempo)
 }
@@ -652,7 +746,7 @@ fn zero() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
 
 pub fn Link.new() -> Link {
     Link {
-        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), song: zero(), words: Vec.zeroed_atomic_u64(QUEUE * 2), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
+        hosts: Vec.zeroed_atomic_u64(MAX_TRACKS * 5), song: zero(), words: Vec.zeroed_atomic_u64(QUEUE * 3), head: zero(), tail: zero(), seq: zero(), playing: zero(), loop_at: zero()
         keys: Vec.zeroed_atomic_u64(KEYS), keys_head: zero(), keys_tail: zero(), peaks: Vec.zeroed_atomic_u64(MAX_TRACKS + 1)
         origin: zero(), played: zero(), when: zero(), delay: zero(), tempo: std.sync.Atomic.new(TEMPO), loop_len: std.sync.Atomic.new(1u64)
     }
@@ -695,34 +789,37 @@ pub fn Link.read_meter(l: Link, i: u64) -> f32 { std.f32.from_bits(l.peaks[i].sw
 pub fn Link.push(l: Link, c: Cmd) -> bool {
     let tail = l.tail.load(.Relaxed)
     if tail - l.head.load(.Acquire) == QUEUE { return false }
-    let (a, b): (u64, u64) = match c {
-        .Set { track, slot, note } => (track.to_u64() << 56 | slot.to_u64() << 32 | note.pitch.to_u64() << 16 | note.vel.to_u64() << 8, note.start.to_u64() << 32 | note.len.to_u64())
-        .Play => (1, 0)
-        .Stop => (2, 0)
-        .Seek { tick } => (3, tick.to_u64())
-        .Preview { track, pitch, vel } => (4, track.to_u64() << 16 | pitch.to_u64() << 8 | vel.to_u64())
-        .Tempo { tempo } => (5, tempo.to_u64())
-        .Loop { from, ticks } => (6, from.to_u64() << 32 | ticks.to_u64())
-        .Level { track, level } => (7, track.to_u64() << 32 | level.to_u64())
-        .Host { track } => (8, track.to_u64())
-        .Pan { track, pan } => (9, track.to_u64() << 32 | pan.to_u64())
-        .Reverb { track, send } => (10, track.to_u64() << 32 | send.to_u64())
-        .Delay { track, send } => (11, track.to_u64() << 32 | send.to_u64())
-        .Master { level } => (12, level.to_u64())
-        .Param { track, index, value } => (13, track.to_u64() << 40 | index.to_u64() << 32 | value.to_u64())
-        .Click { on } => (14, if on { 1 } else { 0 })
-        .Arm { track } => (15, track.to_u64())
-        .Key { pitch, vel, on } => (16, key_word(pitch, vel, on))
-        .Effect { index, value } => (17, index.to_u64() << 32 | value.to_u64())
-        .Load => (18, 0)
-        .Drive { track, value } => (20, track.to_u64() << 32 | value.to_u64())
-        .Duck { track, value } => (21, track.to_u64() << 32 | value.to_u64())
-        .KeyTrack { track, kick } => (22, track.to_u64() << 1 | if kick { 1 } else { 0 })
-        .Swing { swing } => (19, swing.part.to_u64() << 1 | if swing.eighths { 1 } else { 0 })
+    let (a, b, d): (u64, u64, u64) = match c {
+        .Set { track, slot, note } => (track.to_u64() << 56 | slot.to_u64() << 32 | note.pitch.to_u64() << 16 | note.vel.to_u64() << 8, note.start.to_u64(), note.len.to_u64())
+        .Play => (1, 0, 0)
+        .Stop => (2, 0, 0)
+        .Seek { tick } => (3, tick.to_u64(), 0)
+        .Preview { track, pitch, vel } => (4, track.to_u64() << 16 | pitch.to_u64() << 8 | vel.to_u64(), 0)
+        .Tempo { tempo } => (5, tempo.to_u64(), 0)
+        .Loop { from, ticks } => (6, from.to_u64() << 32 | ticks.to_u64(), 0)
+        .Level { track, level } => (7, track.to_u64() << 32 | level.to_u64(), 0)
+        .Host { track } => (8, track.to_u64(), 0)
+        .Pan { track, pan } => (9, track.to_u64() << 32 | pan.to_u64(), 0)
+        .Reverb { track, send } => (10, track.to_u64() << 32 | send.to_u64(), 0)
+        .Delay { track, send } => (11, track.to_u64() << 32 | send.to_u64(), 0)
+        .Master { level } => (12, level.to_u64(), 0)
+        .Param { track, index, value } => (13, track.to_u64() << 40 | index.to_u64() << 32 | value.to_u64(), 0)
+        .Click { on } => (14, if on { 1 } else { 0 }, 0)
+        .Arm { track } => (15, track.to_u64(), 0)
+        .Key { pitch, vel, on } => (16, key_word(pitch, vel, on), 0)
+        .Effect { index, value } => (17, index.to_u64() << 32 | value.to_u64(), 0)
+        .Load => (18, 0, 0)
+        .Drive { track, value } => (20, track.to_u64() << 32 | value.to_u64(), 0)
+        .Duck { track, value } => (21, track.to_u64() << 32 | value.to_u64(), 0)
+        .KeyTrack { track, kick } => (22, track.to_u64() << 1 | if kick { 1 } else { 0 }, 0)
+        .Curve { target, slot, tick, value } => (23 | target.to_u64() << 8 | slot.to_u64() << 24 | tick.to_u64() << 32, 0, value.to_u64())
+        .ClearCurve { target } => (24 | target.to_u64() << 8, 0, 0)
+        .Swing { swing } => (19, swing.part.to_u64() << 1 | if swing.eighths { 1 } else { 0 }, 0)
     }
-    let i = tail % QUEUE * 2
+    let i = tail % QUEUE * 3
     l.words[i].store(a, .Relaxed)
     l.words[i + 1].store(b, .Relaxed)
+    l.words[i + 2].store(d, .Relaxed)
     l.tail.store(tail + 1, .Release)
     true
 }
@@ -732,14 +829,14 @@ pub fn Link.push(l: Link, c: Cmd) -> bool {
 pub fn Link.pop(l: Link) -> Option<Cmd> {
     let head = l.head.load(.Relaxed)
     if head == l.tail.load(.Acquire) { return .None }
-    let i = head % QUEUE * 2
+    let i = head % QUEUE * 3
     let a = l.words[i].load(.Relaxed)
-    let b = l.words[i + 1].load(.Relaxed)
+    let (b, d) = (l.words[i + 1].load(.Relaxed), l.words[i + 2].load(.Relaxed))
     l.head.store(head + 1, .Release)
     .Some(match a & 0xff {
         0 => .Set {
-            track: (a >> 56).to_u8(), slot: (a >> 32 & 0xff_ffff).to_u32()
-            note: Note { start: (b >> 32).to_u32(), len: (b & 0xffff_ffff).to_u32(), pitch: (a >> 16 & 0xff).to_u8(), vel: (a >> 8 & 0xff).to_u8() }
+            track: (a >> 56).to_u8(), slot: (a >> 32 & 0x7f_ffff).to_u32()
+            note: Note { start: b.to_u32(), len: d.to_u32(), pitch: (a >> 16 & 0xff).to_u8(), vel: (a >> 8 & 0xff).to_u8() }
         }
         1 => .Play
         2 => .Stop
@@ -761,6 +858,8 @@ pub fn Link.pop(l: Link) -> Option<Cmd> {
         20 => .Drive { track: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
         21 => .Duck { track: (b >> 32).to_u8(), value: (b & 0xffff_ffff).to_u32() }
         22 => .KeyTrack { track: (b >> 1).to_u8(), kick: b & 1 == 1 }
+        23 => .Curve { target: ((a >> 8) & 0xffff).to_u16(), slot: ((a >> 24) & 0xff).to_u8(), tick: (a >> 32).to_u32(), value: (d & 0xffff).to_u16() }
+        24 => .ClearCurve { target: ((a >> 8) & 0xffff).to_u16() }
         19 => .Swing { swing: Swing { part: (b >> 1).to_u32(), eighths: b & 1 == 1 } }
         _ => .Host { track: b.to_u8() }
     })

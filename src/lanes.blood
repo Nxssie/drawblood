@@ -213,6 +213,7 @@ fn lanes_paint(r: Roll, mut v: ui.View<Msg>, sw: f32, h: f32, at: Place) {
     if !any && !lanes.is_empty() {
         words(mut v, "Double click to make a clip", SONG_L + 8.0, r.lane_y(r.cur) - SONG_TOP, 176.0, r.tracks[r.cur].lane, BIG, FAINT, .Left)
     }
+    if r.auto is .Some(target) { auto_paint(r, mut v, sw, h, target) }
 }
 
 /// The marker and the playhead, and what is being dragged.
@@ -287,6 +288,7 @@ fn heads_paint(r: Roll, mut v: ui.View<Msg>, w: f32, h: f32, at: Place) {
         let grown = r.hold is .Some(b) && b.grip == .Height && b.track == t
         fill(mut v, 0.0, y + lane - 1.0, w, 1.0, rgb(if grown || at is .HeadEdge { track } && track == t { ACCENT } else { LINE }))
     }
+    auto_head_paint(r, mut v, w, h, at)
     let y = r.lanes_h() - r.song.y
     if y < h {
         fill(mut v, 0.0, y, w, ADD_H - 1.0, rgb(if at is .Add { RAISED } else { PANEL }))

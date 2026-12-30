@@ -68,7 +68,26 @@ priv fn fuzz_song(mut seed: u64) -> daw.roll.Roll {
         tune: daw.roll.Tune { root: fuzz_rnd(mut seed, 12).to_u32(), kind: fuzz_rnd(mut seed, 13).to_u32() }
         swing: daw.song.Swing { part: fuzz_range(mut seed, 50, 75).to_u32(), eighths: fuzz_rnd(mut seed, 2) == 1 }
         key: if fuzz_rnd(mut seed, 2) == 0 { .None } else { .Some(fuzz_rnd(mut seed, count)) }
+        curves: fuzz_curves(mut seed)
     }
+}
+
+priv fn fuzz_curves(mut seed: u64) -> Vec<daw.curve.Curve> {
+    let out: Vec<daw.curve.Curve> = []
+    let count = fuzz_rnd(mut seed, 4)
+    for _ in 0..count {
+        let target = fuzz_range(mut seed, 0, daw.song.CURVE_SLOTS - 1).to_u32()
+        if out.any({ c => c.target == target }) { continue }
+        let c = daw.curve.Curve.new(target)
+        let n = fuzz_range(mut seed, 1, 6)
+        let tick: u64 = 0
+        for _ in 0..n {
+            tick += fuzz_range(mut seed, 1, 50_000)
+            c.points.push(daw.curve.Point { tick: tick.to_u32(), value: fuzz_range(mut seed, 0, 1000).to_u16() })
+        }
+        out.push(move c)
+    }
+    out
 }
 
 test "random songs survive two writes and a read" {
@@ -81,6 +100,10 @@ test "random songs survive two writes and a read" {
         let second = write(back)
         assert second == first
         assert (r.tune.kind == 0 || back.tune == r.tune) && back.swing.part == r.swing.part && back.key == r.key
+        assert back.curves.len() == r.curves.len()
+        for i in 0..r.curves.len() {
+            assert back.curves[i].target == r.curves[i].target && back.curves[i].points == r.curves[i].points
+        }
     }
 }
 

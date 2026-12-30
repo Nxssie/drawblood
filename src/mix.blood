@@ -19,7 +19,13 @@ pub struct Strip {
     delay: f32 = 0.0
     /// How much it gives way: `src/duck.blood`.
     duck: f32 = 0.0
+    /// What the automation of the level wants this cycle, when there is one: `src/curve.blood`.
+    auto: f32 = -1.0
 }
+
+/// The strip with the level its automation asks for, if any, instead of the one it has.
+@budget(max_heap_allocs: 0)
+pub fn Strip.at(s: Strip, level: f32) -> Strip { Strip { level: if s.auto >= 0.0 { s.auto } else { s.level }, ..s } }
 
 /// The controls of the reverb and the delay, from 0 to 1000. `delay_time` counts in `times()`.
 @derive(Copy, Eq, Show)
@@ -176,6 +182,7 @@ pub fn Bus.add(mut b: Bus, one: [f32], was: Strip, to: Strip, mut mix: [f32], fr
     // A broken plugin is left out, so it can not take the other tracks with it.
     if peak == 0.0 || peak > BROKEN { return 0.0 }
     let (from, on) = (was.sides(), to.sides())
+    // The pan and duck of a track can be drawn too; what it is at is in `to`.
     if was.reverb > 0.0 || to.reverb > 0.0 {
         let _ = pour(one, from.by(was.reverb), on.by(to.reverb), mut b.reverb, frames)
         b.to_reverb = true

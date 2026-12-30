@@ -53,7 +53,8 @@ fn place(mut clips: Vec<Clip>, move c: Clip) {
 fn cover(mut clips: Vec<Clip>, n: daw.song.Note) -> bool {
     if clip_in(clips, n.start) is .Some(_) { return false }
     let from = n.start / BAR_T * BAR_T
-    let to = (n.start + n.len + BAR_T - 1) / BAR_T * BAR_T
+    // Never past the last tick a song can have, or the file would not open again.
+    let to = std.num.min((n.start + n.len + BAR_T - 1) / BAR_T * BAR_T, daw.vein.MAX_TICK)
     let next: u64 = 0
     while next < clips.len() && clips[next].start <= n.start { next += 1 }
     if next < clips.len() { to = std.num.min(to, clips[next].start) }

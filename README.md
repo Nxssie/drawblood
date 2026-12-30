@@ -14,6 +14,7 @@ A small native studio for Linux: an arrangement with clips, a piano roll and a m
 - Scales: new and moved notes land on the one you choose, and one click can draw a whole chord.
 - Swing, and a key that makes notes a little less exact.
 - A mixer with volume, pan, reverb, delay, distortion, and tracks that give way to the kick.
+- Automation for any knob, of a track, the master, the effects or the instrument.
 - An AI can write in the open song through MCP, if you set it up. Every change can be undone.
 - Songs are `.vein` files: plain text that you can read and compare.
 - A browser with instruments, presets, plugins and samples to drag onto a track.
@@ -104,6 +105,12 @@ The key, the scale, the chords and the swing are over the piano roll. What is al
 moves by itself: "Move the notes to it", in the list of scales, does that. Turn up "Duck" in the mixer
 and the track gives way each time the kick plays; right click on it to choose another track.
 
+For automation, right click a knob in the mixer, or press A: a band appears under the tracks in the
+song view. Click in it to add a point, drag a point to move it and right click one to take it away.
+Click the name in its head to draw another curve: the controls of the track being shown, the master
+and the effects. Before the first point a knob stays where you left it; after the last it keeps the
+last one. It is saved in the `.vein` file and an AI can draw it with MCP.
+
 | Keys | |
 |---|---|
 | Space, Home | Play or stop, go to the start |
@@ -115,6 +122,7 @@ and the track gives way each time the kick plays; right click on it to choose an
 | Ctrl+E, F2 | Split a clip, name it or its track |
 | R | Record |
 | Q, H | Move to the grid, make it less exact |
+| A | Show or hide the automation band |
 | Ctrl+K | Play with the letters: A to P are notes, Z and X change the octave, C and V how hard |
 | Ctrl+Alt+B, Ctrl+F | Show the browser, search in it |
 | Alt | Ignore the grid and the scale |

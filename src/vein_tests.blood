@@ -41,7 +41,7 @@ priv fn why(text: str) -> str {
 test "broken files say what is wrong and where" {
     assert why("") == "1: the file is empty"
     assert why("hello\n") == "1: this is not a .vein file"
-    assert why("vein 5\n") == "1: a newer drawblood wrote this file"
+    assert why("vein 6\n") == "1: a newer drawblood wrote this file"
     assert why("vein 1\nbpm 9\n") == "2: the tempo must be between 20 and 999"
     assert why("vein 1\nbpm nan\n") != "read" && why("vein 2\nbpm 90.5\n") == "read"
     assert why("vein 1\n\nnote 0 240 128 100\n") == "3: 128 is not between 0 and 127"

@@ -18,6 +18,8 @@ pub enum Menus {
     Swing
     /// Which track the others give way to.
     Key
+    /// Which control the automation band draws: `src/auto.blood`.
+    Auto
 }
 
 /// An open list and the point of the window it grows from: down, or up if there is no room.
@@ -71,7 +73,9 @@ pub fn Roll.lines(r: Roll, what: Menus) -> Vec<(str, bool)> {
             out.push(("Move the notes to it", false))
         }
         .Chord => for i in 0..CHORDS.len { out.push((CHORDS[i].0.clone(), r.chord == i)) }
+        .Auto => for c in r.auto_choices() { out.push((c.0.clone(), r.auto == .Some(c.1))) }
         .Key => {
+            out.push(("Automate Duck", r.auto == .Some(aim_target(Aim.Duck { track: r.cur }))))
             out.push(("Give way to the drum kit", r.key is .None))
             for i in r.lanes() { out.push(("Give way to ${r.tracks[i].name}", r.key == .Some(i))) }
         }
@@ -134,9 +138,16 @@ fn Roll.menu_pick(mut r: Roll, what: Menus, i: u64) -> Option<Msg> {
             r.finish()
         }
         .Chord => r.chord = std.num.min(i, CHORDS.len - 1)
-        .Key => {
+        .Auto => {
+            let all = r.auto_choices()
+            if i < all.len() { r.show_auto(all[i].1) }
+        }
+        .Key => if i == 0 {
+            r.show_auto(aim_target(Aim.Duck { track: r.cur }))
+        } else {
             let all = r.lanes()
-            r.key = if i == 0 || i > all.len() { .None } else { .Some(all[i - 1]) }
+            let j = i - 1
+            r.key = if j == 0 || j > all.len() { .None } else { .Some(all[j - 1]) }
             r.dirty = true
         }
         .Swing => if i < SWINGS.len {

@@ -57,6 +57,9 @@ pub enum Place {
     Lane { track: u64 }
     /// Under the last lane.
     Below
+    /// The band of automation, under the lanes: its head or its body.
+    AutoHead
+    AutoBody
     Head { track: u64, spot: Spot }
     /// The line under a head, which makes the lane taller.
     HeadEdge { track: u64 }
@@ -68,7 +71,7 @@ pub enum Place {
 pub enum Edge { None, Left, Right }
 
 @derive(Copy, Eq, Show)
-pub enum Grip { Clips, Left, Right, Box, Scrub, LoopFrom, LoopTo, LoopBody, Height, Level, Erase }
+pub enum Grip { Clips, Left, Right, Box, Scrub, LoopFrom, LoopTo, LoopBody, Height, Level, Erase, AutoPoint }
 
 /// A drag in progress, which started at `x`, `y` and `tick`. `from` is what the edge, the loop,
 /// the volume or the height was then; for a box, how far down in the lanes.
@@ -83,6 +86,8 @@ pub struct Hold {
     moved: bool = false
     /// The clip was selected already.
     was: bool = false
+    /// The tick of the automation point being dragged.
+    auto_tick: u32 = 0
     /// Where it would leave the clips: ticks later and tracks lower. As copies, with Ctrl.
     by: i64 = 0
     down: i64 = 0
@@ -92,11 +97,14 @@ pub struct Hold {
 
 pub fn Roll.song_w(r: Roll) -> f32 { std.num.max(r.place(.Song).w - HEAD_W, 100.0) }
 
-fn Roll.lanes_h(r: Roll) -> f32 {
+/// How tall the lanes of the tracks are, without the automation band.
+fn Roll.tracks_h(r: Roll) -> f32 {
     let h: f32 = 0.0
     for t in r.lanes() { h += r.tracks[t].lane }
     h
 }
+
+fn Roll.lanes_h(r: Roll) -> f32 { r.tracks_h() + if r.auto is .Some(_) { AUTO_H } else { 0.0 } }
 
 /// The top of a track's lane, in the arrangement.
 pub fn Roll.lane_y(r: Roll, track: u64) -> f32 {
@@ -147,6 +155,7 @@ pub fn Roll.song_at(r: Roll, x: f32, y: f32) -> Place {
         }
         return .Ruler
     }
+    if r.auto_part(y) is .Some(_) { return if x >= w { .AutoHead } else { .AutoBody } }
     let .Some(t) = r.lane_at(y) else {
         let under = y - (SONG_TOP - r.song.y + r.lanes_h())
         return if x >= w && under >= 0.0 && under < ADD_H { .Add } else if x >= w { .Corner } else { .Below }
@@ -181,6 +190,14 @@ fn Roll.song_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
     let at = r.song_at(x, y)
     let more = mods.shift || mods.cmd
     let hold = Hold { grip: .Box, track: r.cur, x, y, tick, from: y + r.song.y, mods }
+    if at is .AutoHead {
+        if !right { let p = r.place(.Song); r.open_menu(.Auto, p.x + x, p.y + y) }
+        return
+    }
+    if at is .AutoBody {
+        r.auto_down(x, y, mods, right)
+        return
+    }
     if right {
         if at is .Clip { .. } | .Lane { .. } | .Below {
             r.hold = .Some(Hold { grip: .Erase, ..hold })
@@ -189,7 +206,7 @@ fn Roll.song_down(mut r: Roll, x: f32, y: f32, mods: ui.Mods, right: bool) {
         return
     }
     match at {
-        .Corner => {}
+        .Corner | .AutoHead | .AutoBody => {}
         .Ruler => {
             r.hold = .Some(Hold { grip: .Scrub, ..hold })
             r.song_move(x, y, mods)
@@ -302,6 +319,7 @@ fn Roll.song_move(mut r: Roll, x: f32, y: f32, mods: ui.Mods) {
         .LoopBody => r.set_loop(to, r.loop_ticks)
         .Height => r.tracks[h.track].lane = std.num.clamp(h.from + y - h.y, LANE_LEAST, LANE_MOST)
         .Level => r.set_level(h.track, h.from + (x - h.x) / LEVEL_CELL.w * LOUDEST * if mods.opt { 0.2 } else { 1.0 })
+        .AutoPoint => r.auto_move(h, x, y, mods)
         .Box | .Scrub | .Erase => {}
     }
 }
@@ -333,6 +351,10 @@ fn Roll.song_up(mut r: Roll) {
             } else if h.was { r.tracks[h.track].clips[i].picked = false }
         }
         .Left | .Right => r.trim_clips(h.by, h.grip == .Left, 1)
+        .AutoPoint => {
+            r.finish()
+            return
+        }
         .Box => {
             if h.moved {
                 r.attend()

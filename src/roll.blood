@@ -109,7 +109,7 @@ pub fn Track.hear(mut t: Track, state: str) -> bool {
 @derive(Copy, Eq)
 pub struct Globals { tempo: u32 = 12000, loop_from: f32 = 0.0, loop_ticks: f32 = 30720.0, alive: u32 = 1, tune: Tune = Tune {}, swing: daw.song.Swing = daw.song.Swing {} }
 
-pub struct Step { notes: Vec<Before>, globals: Globals, looks: Vec<Look> = [], mixes: Vec<Mixed> = [], by_program: bool = false }
+pub struct Step { notes: Vec<Before>, globals: Globals, looks: Vec<Look> = [], mixes: Vec<Mixed> = [], curves: Vec<daw.curve.Curve> = [], by_program: bool = false }
 
 /// Another instrument for a track, which the window's loop has to fetch.
 pub struct Swap { track: u64, path: str }
@@ -246,6 +246,12 @@ pub struct Roll {
     looks: Vec<Look> = []
     /// How those were mixed that a program changed: `src/remix.blood`.
     mixes: Vec<Mixed> = []
+    /// The automation curves, and how they were at the last step of undo: `src/auto.blood`.
+    curves: Vec<daw.curve.Curve> = []
+    was_curves: Vec<daw.curve.Curve> = []
+    /// Which curve the band under the lanes shows, and the last one shown.
+    auto: Option<u32> = .None
+    auto_at: u32 = 0
     /// Clips and not notes get the keys, because that was the last part clicked.
     on_song: bool = true
     browser: Browser = Browser {}
@@ -261,6 +267,7 @@ fn Roll.globals(r: Roll) -> Globals { Globals { tempo: r.tempo, loop_from: r.loo
 pub fn Roll.settle(mut r: Roll) {
     for i in 0..r.tracks.len() { r.tracks[i].cover_all() }
     r.was = r.globals()
+    r.was_curves = r.curves.clone()
     r.lost = true
 }
 
@@ -305,6 +312,7 @@ pub fn Roll.give(r: Roll, mut s: daw.song.Song) {
     s.apply(.Arm { track: r.cur.to_u8() })
     s.apply(.Click { on: r.click })
     s.apply(.Loop { from: r.loop_from.to_u32(), ticks: r.loop_ticks.to_u32() })
+    for c in r.curves { for cmd in r.curve_cmds(c.target) { s.apply(cmd) } }
 }
 
 /// How track `i` is mixed.
@@ -410,6 +418,8 @@ pub enum Msg {
     PlayStop
     /// Only the track that is shown.
     PlayAlone
+    /// Shows or hides the automation band.
+    Automate
     Rewind
     Show { view: View }
     Open { detail: Detail }
@@ -584,6 +594,7 @@ pub fn update(mut r: Roll, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Editor => r.editor = true
         .PlayStop => play(mut r)
         .PlayAlone => r.play_alone()
+        .Automate => r.toggle_auto()
         .Rewind => {
             r.seek(0.0)
             r.cam.x = 0.0
