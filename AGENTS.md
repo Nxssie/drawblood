@@ -119,7 +119,7 @@ Fuera del experimento: plugins, mixer y guardar proyectos (esto último ya está
 - Usa la skill `blood` antes de tocar `.blood`.
 - El callback de audio no aloca, no bloquea y no hace I/O.
 - Pregunta antes de instalar paquetes del sistema.
-- OpenCode Zen (`opencode/...`) solo se usa con permiso y supervisión explícitos del usuario: nunca por iniciativa propia, ni aunque Codex o Claude estén al límite o Go no tenga el modelo. La capa gratuita (`*-free`) no gasta saldo y sigue la regla de los clankers de DeepSeek.
+- OpenCode Zen (`opencode/...`) solo se usa con permiso y supervisión explícitos del usuario: nunca por iniciativa propia, ni aunque Codex o Claude estén al límite o Go no tenga el modelo. La capa gratuita (`*-free`) no gasta saldo y sigue la regla de los clankers de DeepSeek. Si se agota la ventana de 5 h de un proveedor (p. ej. Codex), retoma con Claude (suscripción) o con DeepSeek Flash de OpenCode Go; nunca con Zen sin permiso.
 
 ## Sonido, escucha y jam (2026-12-30, rama `v0.2-sound`)
 
